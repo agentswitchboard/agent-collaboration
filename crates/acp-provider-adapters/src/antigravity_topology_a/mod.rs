@@ -47,7 +47,8 @@ use std::{
     path::{Path, PathBuf},
 };
 pub use symlinks::{
-    TopologyASymlinkReport, canonical_destination, ensure_profile_topology_a_symlinks,
+    TopologyASymlinkReport, any_profile_has_unmigrated_data, canonical_destination,
+    ensure_profile_topology_a_symlinks, verify_profile_topology_a_safety,
 };
 const HISTORY: &str = "history.jsonl";
 pub const TOPOLOGY_A_SHARED_ENTRIES: [&str; 10] = [

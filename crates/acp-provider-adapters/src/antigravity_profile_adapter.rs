@@ -448,10 +448,17 @@ pub fn prepare_profile_for_launch(
     root: &Path,
     home: &Path,
     shared: Option<&Path>,
+    allow_linking: bool,
 ) -> Result<(), ProbeUnavailable> {
-    use crate::antigravity_topology_a::{TopologyAError, ensure_profile_topology_a_symlinks};
+    use crate::antigravity_topology_a::{
+        TopologyAError, ensure_profile_topology_a_symlinks, verify_profile_topology_a_safety,
+    };
     ensure_profile_acp_settings(home)?;
-    if let Some(shared) = shared {
+    if let Some(shared) = shared
+        && !allow_linking
+    {
+        verify_profile_topology_a_safety(home, shared).map_err(|_| ProbeUnavailable)?;
+    } else if let Some(shared) = shared {
         match ensure_profile_topology_a_symlinks(home, shared) {
             Ok(report) => tracing::debug!(?report, "prepared shared Antigravity profile"),
             Err(TopologyAError::UnmigratedExistingData { entries }) => tracing::warn!(

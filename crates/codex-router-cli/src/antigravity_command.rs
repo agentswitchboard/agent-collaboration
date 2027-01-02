@@ -329,9 +329,8 @@ async fn execute(
             let profile = AntigravityProfileHome::parse(&home)?;
             let directory = File::open(&home)?;
             directory.try_lock_exclusive()?;
-            if store
-                .antigravity_accounts()
-                .await?
+            let registered = store.antigravity_accounts().await?;
+            if registered
                 .iter()
                 .any(|a| a.label == name || a.profile_home == profile)
             {
@@ -340,7 +339,13 @@ async fn execute(
                 ));
             }
             if let Some(shared) = host_shared() {
-                match topology::ensure_profile_topology_a_symlinks(&home, &shared) {
+                let homes = registered.iter().map(|account| account.profile_home.path());
+                let result = if topology::any_profile_has_unmigrated_data(homes, &shared) {
+                    topology::verify_profile_topology_a_safety(&home, &shared)
+                } else {
+                    topology::ensure_profile_topology_a_symlinks(&home, &shared).map(drop)
+                };
+                match result {
                     Ok(_)
                     | Err(
                         TopologyAError::UnmigratedExistingData { .. }

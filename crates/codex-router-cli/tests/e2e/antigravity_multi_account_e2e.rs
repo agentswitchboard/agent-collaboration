@@ -575,6 +575,62 @@ fn merge_shared_accepts_agy_skills_before_and_after_enrollment() {
     }
 }
 #[test]
+fn enrollment_waits_for_legacy_profiles_without_trusting_foreign_links() {
+    let f = Fixture::new();
+    let prepare = |label: &str| {
+        let home = f.profile(label);
+        let data = home.join(".gemini/antigravity-cli");
+        fs::create_dir_all(&data).unwrap();
+        fs::set_permissions(&home, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::write(home.join("principal"), label).unwrap();
+        data
+    };
+    let enroll = |label: &str, ok| {
+        f.invoke(
+            f.command("add")
+                .args(["--label", label, "--profile-home"])
+                .arg(f.profile(label)),
+            ok,
+        )
+    };
+    let legacy = prepare("legacy");
+    fs::write(legacy.join("history.jsonl"), "original\n").unwrap();
+    enroll("legacy", true);
+    let rogue = prepare("rogue");
+    std::os::unix::fs::symlink(f.root(), rogue.join("plugin_data")).unwrap();
+    let refused = enroll("rogue", false);
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("Conflicting symlink"));
+    f.add("second", "second", "2", "0.5", true);
+    let second = f.profile("second").join(".gemini/antigravity-cli");
+    assert!(!second.exists() || fs::read_dir(&second).unwrap().next().is_none());
+    f.invoke(
+        f.command("merge-shared")
+            .args(["--label", "legacy", "--apply"]),
+        true,
+    );
+    f.add("third", "third", "3", "0.4", true);
+    let third = f.profile("third").join(".gemini/antigravity-cli");
+    let shared = f
+        .root()
+        .join(".gemini/antigravity-cli")
+        .canonicalize()
+        .unwrap();
+    for name in [
+        "conversations",
+        "brain",
+        "annotations",
+        "implicit",
+        "media_cas",
+        "knowledge",
+        "history.jsonl",
+        "skills",
+        "chapter_titles",
+        "plugin_data",
+    ] {
+        assert_eq!(fs::read_link(third.join(name)).unwrap(), shared.join(name));
+    }
+}
+#[test]
 fn split_skills_allow_enrollment_but_block_both_merge_modes() {
     let f = Fixture::new();
     let home = f.profile("first");

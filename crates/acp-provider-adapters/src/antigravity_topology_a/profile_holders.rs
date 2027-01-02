@@ -51,14 +51,14 @@ fn scan(mut visit: impl FnMut(u32, &str, &Path)) -> io::Result<()> {
             }
             Ok(())
         })();
-        if let Err(e) = inspect
-            && (pid == std::process::id()
-                || !matches!(
-                    e.kind(),
-                    io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
-                ))
-        {
-            return Err(e);
+        if let Err(error) = inspect {
+            // Linux may return ESRCH after discovery when another process exits.
+            let exited = error.kind() == io::ErrorKind::NotFound || error.raw_os_error() == Some(3);
+            if pid == std::process::id()
+                || (!exited && error.kind() != io::ErrorKind::PermissionDenied)
+            {
+                return Err(error);
+            }
         }
     }
     Ok(())

@@ -104,6 +104,36 @@ async fn boot(stack: &mut V10Stack, shared: bool) -> String {
 }
 
 #[tokio::test]
+async fn manual_switch_used_to_fresh_succeeds_after_shared_boot() {
+    let (mut stack, _, [(_, first), (b, second)]) = Box::pin(start(false)).await;
+    let target = chat(&stack, 801, "before upgrade").await;
+    let session = String::from(target.session_id.clone());
+    stack.stop().await;
+    let ticket = Box::pin(boot(&mut stack, true)).await;
+    let dir = ".gemini/antigravity-cli/conversations";
+    let linked = [first.join(dir).is_symlink(), second.join(dir).is_symlink()];
+    let outcome = call(
+        &stack,
+        &ticket,
+        "session_account_switch",
+        json!({
+            "address": stack.address_of(&session), "requestId": id(805), "targetProfileId": b,
+            "timing": "atTurnEnd", "readVersion": 3
+        }),
+    )
+    .await;
+    assert_eq!(outcome["kind"], "switched", "{outcome} links {linked:?}");
+    assert_eq!(linked, [false, false]);
+    prompt(&stack, &target, &id(806), "after switch").await;
+    assert!(
+        fs::read_to_string(second.join("answers"))
+            .unwrap()
+            .lines()
+            .any(|line| line == format!("{session}:before upgrade"))
+    );
+    stack.stop().await;
+}
+#[tokio::test]
 async fn manual_switch_boot_preserves_profiles_with_split_skills() {
     let (mut stack, _, [(_, first), (_, second)]) = Box::pin(start(false)).await;
     stack.stop().await;
@@ -133,39 +163,61 @@ async fn manual_switch_boot_preserves_profiles_with_split_skills() {
 #[tokio::test]
 async fn manual_switch_boot_accepts_agy_relocated_skills() {
     use std::os::unix::fs::symlink;
+    for used in [true, false] {
+        let (mut stack, _, [(_, first), (_, second)]) = Box::pin(start(false)).await;
+        if used {
+            chat(&stack, 701, "before relocation").await;
+        }
+        stack.stop().await;
+        let config = stack.work_directory().join("config/skills");
+        let shared = stack.work_directory().join("shared");
+        fs::create_dir_all(&config).unwrap();
+        fs::create_dir_all(&shared).unwrap();
+        symlink(&config, first.join(".gemini/antigravity-cli/skills")).unwrap();
+        if used {
+            symlink(&config, second.join(".gemini/antigravity-cli/skills")).unwrap();
+        }
+        symlink(&config, shared.join("skills")).unwrap();
+        for home in [&first, &second] {
+            fs::remove_file(home.join("starts")).unwrap();
+        }
+        Box::pin(boot(&mut stack, true)).await;
+        for home in [&first, &second] {
+            assert!(home.join("starts").is_file());
+            assert_eq!(
+                home.join(".gemini/antigravity-cli/skills")
+                    .canonicalize()
+                    .unwrap(),
+                config.canonicalize().unwrap()
+            );
+        }
+        for home in [&first, &second] {
+            assert_eq!(
+                home.join(".gemini/antigravity-cli/conversations")
+                    .is_symlink(),
+                !used
+            );
+        }
+        chat(&stack, 703, "after relocation").await;
+        stack.stop().await;
+    }
+}
+#[tokio::test]
+async fn manual_switch_deferred_linking_still_rejects_foreign_links() {
     let (mut stack, _, [(_, first), (_, second)]) = Box::pin(start(false)).await;
-    chat(&stack, 701, "before relocation").await;
+    chat(&stack, 811, "legacy").await;
     stack.stop().await;
-    let config = stack.work_directory().join("config/skills");
-    let shared = stack.work_directory().join("shared");
-    fs::create_dir_all(&config).unwrap();
-    fs::create_dir_all(&shared).unwrap();
-    symlink(&config, first.join(".gemini/antigravity-cli/skills")).unwrap();
-    symlink(&config, shared.join("skills")).unwrap();
     for home in [&first, &second] {
         fs::remove_file(home.join("starts")).unwrap();
     }
+    std::os::unix::fs::symlink(
+        stack.work_directory(),
+        second.join(".gemini/antigravity-cli/plugin_data"),
+    )
+    .unwrap();
     Box::pin(boot(&mut stack, true)).await;
-    for home in [&first, &second] {
-        assert!(home.join("starts").is_file());
-        assert_eq!(
-            home.join(".gemini/antigravity-cli/skills")
-                .canonicalize()
-                .unwrap(),
-            config.canonicalize().unwrap()
-        );
-    }
-    assert!(
-        !first
-            .join(".gemini/antigravity-cli/conversations")
-            .is_symlink()
-    );
-    assert!(
-        second
-            .join(".gemini/antigravity-cli/conversations")
-            .is_symlink()
-    );
-    chat(&stack, 703, "after relocation").await;
+    assert!(first.join("starts").exists());
+    assert!(!second.join("starts").exists());
     stack.stop().await;
 }
 async fn chat(stack: &V10Stack, n: u32, text: &str) -> SessionRef {
@@ -500,9 +552,21 @@ async fn manual_switch_defer_until_legacy_rollback_finishes() {
     let dir = ".gemini/antigravity-cli/conversations";
     assert!(!second.join(dir).is_symlink());
     stack.stop().await;
-    Box::pin(boot(&mut stack, true)).await;
-    assert!(second.join(dir).is_symlink());
+    let ticket = Box::pin(boot(&mut stack, true)).await;
+    assert!(!second.join(dir).is_symlink());
     assert!(!first.join(dir).is_symlink());
     assert!(first.join(dir).join(format!("{session}.db")).is_file());
+    let result = call(
+        &stack,
+        &ticket,
+        "session_account_switch",
+        json!({
+            "address":stack.address_of(&session),"requestId":id(609),"targetProfileId":b,
+            "timing":"atTurnEnd","readVersion":3
+        }),
+    )
+    .await;
+    assert_eq!(result["kind"], "switched", "{result}");
+    assert!(second.join(dir).join(format!("{session}.db")).is_file());
     stack.stop().await;
 }

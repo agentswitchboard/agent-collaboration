@@ -2,6 +2,69 @@ use super::*;
 use crate::antigravity_topology_a::TOPOLOGY_A_SHARED_ENTRIES;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::fs::symlink;
+
+#[test]
+fn history_preserves_target_prefix_and_appends_only_missing_lines() {
+    // Walk all 16 x 16 pairs in a fixed seeded permutation.
+    let histories = [
+        "",
+        "a",
+        "a\n",
+        "b\r\n",
+        "a\na",
+        "a\nb\n",
+        "b\na",
+        "\n",
+        "\r\n",
+        "ö",
+        "雨\n",
+        "雨\r\na",
+        "a\n\nb",
+        "ö\nö\n",
+        "b\r\n雨\r\n",
+        "a\nb\nö\n雨",
+    ];
+    let mut seed = 73_u8;
+    let mut visited = std::collections::BTreeSet::new();
+    for _ in 0..256 {
+        seed = seed.wrapping_mul(5).wrapping_add(1);
+        let target = histories[usize::from(seed >> 4)];
+        let source = histories[usize::from(seed & 15)];
+        let mut plan = MergePlan::default();
+        let merged = merge_plan::history(target.to_owned(), source, &mut plan);
+        assert!(merged.starts_with(target));
+        let expected: Vec<_> = target
+            .lines()
+            .chain(
+                source
+                    .lines()
+                    .filter(|line| !target.lines().any(|old| old == *line)),
+            )
+            .collect();
+        assert_eq!(
+            merged.lines().collect::<Vec<_>>(),
+            expected,
+            "{target:?} + {source:?}"
+        );
+        assert_eq!(plan.target_lines_kept, target.lines().count());
+        assert_eq!(
+            plan.target_lines_kept + plan.source_lines_appended,
+            merged.lines().count()
+        );
+        assert_eq!(
+            plan.source_lines_appended + plan.source_lines_already_present,
+            source.lines().count()
+        );
+        let mut retry = MergePlan::default();
+        assert_eq!(
+            merge_plan::history(merged.clone(), source, &mut retry),
+            merged
+        );
+        assert_eq!(retry.source_lines_appended, 0);
+        visited.insert((target, source));
+    }
+    assert_eq!(visited.len(), 256);
+}
 fn snapshot(path: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     let mut tree = BTreeMap::new();
     for entry in fs::read_dir(path).unwrap() {

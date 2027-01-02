@@ -123,10 +123,15 @@ fn ensure_target(path: &Path, file: bool) -> Result<(), Error> {
         Err(Error::UnsafeEntry(path.into()))
     }
 }
-pub fn ensure_profile_topology_a_symlinks(
-    home: &Path,
-    shared: &Path,
-) -> Result<TopologyASymlinkReport, Error> {
+struct ProvisioningPlan {
+    source: PathBuf,
+    target: PathBuf,
+    skills: PathBuf,
+    report: TopologyASymlinkReport,
+    changes: Vec<(PathBuf, PathBuf, Option<bool>)>,
+}
+
+fn inspect_profile(home: &Path, shared: &Path) -> Result<ProvisioningPlan, Error> {
     let (source, target) = roots(home, shared)?;
     // Split skills block provisioning, but every other link still needs inspection.
     let (skills, mut entries) = match skills_destination(&source, &target) {
@@ -169,6 +174,45 @@ pub fn ensure_profile_topology_a_symlinks(
     let Some(skills) = skills.filter(|_| entries.is_empty()) else {
         return Err(Error::UnmigratedExistingData { entries });
     };
+    Ok(ProvisioningPlan {
+        source,
+        target,
+        skills,
+        report,
+        changes,
+    })
+}
+
+pub fn any_profile_has_unmigrated_data<'a>(
+    homes: impl IntoIterator<Item = &'a Path>,
+    shared: &Path,
+) -> bool {
+    homes.into_iter().any(|home| {
+        matches!(
+            inspect_profile(home, shared),
+            Err(Error::UnmigratedExistingData { .. })
+        )
+    })
+}
+
+pub fn verify_profile_topology_a_safety(home: &Path, shared: &Path) -> Result<(), Error> {
+    match inspect_profile(home, shared) {
+        Ok(_) | Err(Error::UnmigratedExistingData { .. } | Error::SameAsSharedTarget) => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+pub fn ensure_profile_topology_a_symlinks(
+    home: &Path,
+    shared: &Path,
+) -> Result<TopologyASymlinkReport, Error> {
+    let ProvisioningPlan {
+        source,
+        target,
+        skills,
+        mut report,
+        changes,
+    } = inspect_profile(home, shared)?;
     create_tree(&source)?;
     ensure_target(&target, false)?;
     for name in TOPOLOGY_A_SHARED_ENTRIES {

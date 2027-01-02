@@ -6,12 +6,12 @@ use super::{
 use acp_provider_adapters::antigravity_profile_adapter::{
     AntigravityCliPort, NativeAntigravityCli, prepare_profile_for_launch,
 };
-use codex_router_antigravity_pool::{AntigravityAccountPool, PoolError};
+use acp_provider_adapters::antigravity_topology_a::any_profile_has_unmigrated_data;
+use codex_router_antigravity_pool::{AntigravityAccountPool, DoorEpoch, PoolError};
 use router_clock::RuntimeClock;
 use uuid::Uuid;
 
 use crate::external_provider_supervisor::{AccountDoorStarter, ProfileLaunch, StartedAccountDoor};
-use codex_router_antigravity_pool::DoorEpoch;
 use std::{future::Future, path::PathBuf, pin::Pin};
 
 struct NativeAccountStarter {
@@ -19,6 +19,7 @@ struct NativeAccountStarter {
     cli: Arc<NativeAntigravityCli>,
     root: PathBuf,
     shared_app_data_dir: Option<PathBuf>,
+    allow_linking: bool,
     #[cfg(any(test, feature = "test-support", feature = "runtime-test-support"))]
     fixture_arguments: Option<Vec<String>>,
     servers: Vec<acp_client_runtime::McpHttpServer>,
@@ -41,11 +42,12 @@ impl ProfileLaunch {
 impl NativeAccountStarter {
     async fn launch_profile(&self, id: Uuid) -> Result<ExternalProviderRuntime, PoolError> {
         let account = self.pool.account(id)?;
-        let profile_home = account.profile_home.path().to_owned();
-        let router_root = self.root.clone();
+        let home = account.profile_home.path().to_owned();
+        let root = self.root.clone();
         let shared = self.shared_app_data_dir.clone();
+        let allow_linking = self.allow_linking;
         tokio::task::spawn_blocking(move || {
-            prepare_profile_for_launch(&router_root, &profile_home, shared.as_deref())
+            prepare_profile_for_launch(&root, &home, shared.as_deref(), allow_linking)
         })
         .await
         .map_err(|_| PoolError::Unavailable)?
@@ -109,10 +111,9 @@ pub(crate) async fn start_profiles(
     hub_endpoint: message_board::SessionEndpointRef,
     clock: Arc<dyn RuntimeClock>,
 ) -> Result<Vec<(ExternalProviderRuntime, ProfileLaunch)>, PoolError> {
-    let root = binding
-        .antigravity_root
-        .clone()
-        .ok_or(PoolError::Unavailable)?;
+    let Some(root) = binding.antigravity_root.clone() else {
+        return Err(PoolError::Unavailable);
+    };
     let cli = Arc::new(NativeAntigravityCli {
         executable: binding.launch.executable.clone(),
     });
@@ -124,22 +125,22 @@ pub(crate) async fn start_profiles(
         probes
     };
     let pool = AntigravityAccountPool::open(root.clone(), clock.clone(), probes).await?;
-    let mut operations = store.lock().await;
-    let active = operations
-        .active_account_switches()
-        .await
-        .map_err(|_| PoolError::Unavailable)?;
-    let sessions = operations
-        .list_sessions(endpoint)
-        .await
-        .map_err(|_| PoolError::Unavailable)?;
-    drop(operations);
+    let mut db = store.lock().await;
+    let unavailable = |_| PoolError::Unavailable;
+    let active = db.active_account_switches().await.map_err(unavailable)?;
+    let sessions = db.list_sessions(endpoint).await.map_err(unavailable)?;
+    drop(db);
     let mut shared_app_data_dir = binding.antigravity_shared_app_data_dir.clone();
     if active.iter().any(|(_, id, _)| id == "antigravity-local") {
-        tracing::warn!(
-            "deferring automatic Antigravity Topology A symlink provisioning while an Antigravity account switch recovery is pending"
-        );
+        tracing::warn!("Deferring Antigravity links during switch recovery");
         shared_app_data_dir = None;
+    }
+    let homes = pool.accounts().map(|a| a.profile_home.path());
+    let allow_linking = shared_app_data_dir
+        .as_deref()
+        .is_some_and(|dir| !any_profile_has_unmigrated_data(homes, dir));
+    if shared_app_data_dir.is_some() && !allow_linking {
+        tracing::warn!("Deferring Antigravity links while an enrolled profile has unmigrated data");
     }
     for session in sessions {
         let Some(account_id) = session.antigravity_account_id else {
@@ -152,6 +153,7 @@ pub(crate) async fn start_profiles(
         pool.record_pin(String::from(session.target.session_id), account_id)?;
     }
     let starter = Arc::new(NativeAccountStarter {
+        allow_linking,
         shared_app_data_dir,
         pool: pool.clone(),
         cli,
