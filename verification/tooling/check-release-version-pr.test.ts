@@ -218,7 +218,7 @@ test("pure guard evaluator rejects mixed, partial, downgraded, or inconsistent b
   }
 });
 
-test("CLI guard passes on ordinary feature PRs (including dependency edits and new inheriting crates)", (t): void => {
+test("CLI guard passes on ordinary feature PRs with dependency edits", (t): void => {
   const repo = createTempRepo(t);
   repo.git("switch", "-c", "feature/ordinary");
   repo.write("app/src/lib.rs", "pub fn ok() -> bool { false }\n");
