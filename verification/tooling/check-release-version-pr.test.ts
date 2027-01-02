@@ -9,6 +9,7 @@ import {
   evaluateReleaseVersionPrGuard,
   RELEASE_VERSION_PR_HINT,
 } from "./check-release-version-pr.ts";
+import { isVerifiedPureReleaseVersionBump } from "./select-ci-plan.ts";
 import {
   PROVIDER_OBSERVATION_SCHEMA_PATH,
   RELEASE_VERSION_FILES,
@@ -406,7 +407,7 @@ test("stale base.sha on 2-parent merge commit passes ordinary feature PR and pla
     assert.deepEqual(parsed.changedPaths, ["app/src/lib.rs"]);
   }
 
-  // Case 2: main advances with a feature commit after base.sha; pure release-cut PR merges onto new main.
+  // Case 2: main advances with a Cargo.toml dependency edit after base.sha; pure release-cut PR merges onto new main.
   {
     const repo = createTempRepo(t);
     const staleBase = repo.baseSha;
@@ -416,7 +417,8 @@ test("stale base.sha on 2-parent merge commit passes ordinary feature PR and pla
 
     repo.git("switch", "--quiet", "main");
     repo.write("app/src/lib.rs", "pub fn ok() -> bool { false }\n");
-    repo.commitAll("main feature commit");
+    repo.write("Cargo.toml", baseManifest.replace('serde = "1.0"', 'serde = "1.0.9"'));
+    repo.commitAll("main feature commit with workspace dependency update");
 
     repo.git("merge", "--no-ff", "-m", "synthetic release PR merge", "release/v1.0.1");
     const mergeHead = repo.git("rev-parse", "HEAD");
@@ -441,4 +443,149 @@ test("stale base.sha on 2-parent merge commit passes ordinary feature PR and pla
     assert.equal(planRun.status, 0, planRun.stderr);
     assert.match(readFileSync(outputPath, "utf8"), /^mode=version_only$/mu);
   }
+});
+
+test("CLI guard allows migrating an explicit-version crate to version.workspace = true without a release bump", (t): void => {
+  const repo = createTempRepo(t);
+  repo.git("switch", "--quiet", "-c", "feature/inherit-workspace-version");
+  repo.write(
+    "fixed/Cargo.toml",
+    '[package]\nname = "sqlx-durable-object"\nversion.workspace = true\n',
+  );
+  repo.write(
+    "Cargo.lock",
+    baseLock.replace(
+      'name = "sqlx-durable-object"\nversion = "0.2.0"',
+      'name = "sqlx-durable-object"\nversion = "1.0.0"',
+    ),
+  );
+  const headSha = repo.commitAll("migrate fixed crate to workspace version");
+  const result = repo.runGuard(repo.baseSha, headSha, "pull_request");
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /no workspace release version change/u);
+});
+
+test("CLI guard rejects a version bump in any single release file alone", (t): void => {
+  const cases = [
+    [
+      "Cargo.toml only",
+      "Cargo.toml",
+      baseManifest.replace('version = "1.0.0"', 'version = "1.0.1"'),
+    ],
+    [
+      "provider_observation.schema.json only",
+      PROVIDER_OBSERVATION_SCHEMA_PATH,
+      baseSchema.replace('"x-router-version":"1.0.0"', '"x-router-version":"1.0.1"'),
+    ],
+    [
+      "Cargo.lock inheriting member only",
+      "Cargo.lock",
+      baseLock.replace('name = "app"\nversion = "1.0.0"', 'name = "app"\nversion = "1.0.1"'),
+    ],
+  ] as const;
+
+  for (const [label, relPath, nextContent] of cases) {
+    const repo = createTempRepo(t);
+    repo.git("switch", "--quiet", "-c", "single-file-bump");
+    repo.write(relPath, nextContent);
+    const headSha = repo.commitAll(label);
+    const result = repo.runGuard(repo.baseSha, headSha, "pull_request");
+    assert.equal(result.status, 1, label);
+    assert.match(result.stderr, /missing required release file/u, label);
+    assert.match(result.stderr, /release:version -- <version>/u, label);
+  }
+});
+
+test("planner CLI selects needs_cargo=true and mode=version_only on merge_group for a pure release cut", (t): void => {
+  const repo = createTempRepo(t);
+  repo.runBumper("1.0.1");
+  const headSha = repo.commitAll("pure release cut v1.0.1");
+
+  const precheckOutput = join(repo.root, "mg-precheck.out");
+  writeFileSync(precheckOutput, "");
+  const precheck = spawnSync(process.execPath, [plannerScript, "--precheck"], {
+    cwd: repo.root,
+    env: {
+      ...process.env,
+      CI_EVENT_NAME: "merge_group",
+      CI_DIFF_BASE: repo.baseSha,
+      CI_DIFF_HEAD: headSha,
+      GITHUB_OUTPUT: precheckOutput,
+    },
+    encoding: "utf8",
+  });
+  assert.equal(precheck.status, 0, precheck.stderr);
+  assert.match(readFileSync(precheckOutput, "utf8"), /^needs_cargo=true$/mu);
+
+  const planOutput = join(repo.root, "mg-plan.out");
+  writeFileSync(planOutput, "");
+  const planRun = spawnSync(process.execPath, [plannerScript, "--plan"], {
+    cwd: repo.root,
+    env: {
+      ...process.env,
+      CI_EVENT_NAME: "merge_group",
+      CI_DIFF_BASE: repo.baseSha,
+      CI_DIFF_HEAD: headSha,
+      GITHUB_OUTPUT: planOutput,
+    },
+    encoding: "utf8",
+  });
+  assert.equal(planRun.status, 0, planRun.stderr);
+  const outputText = readFileSync(planOutput, "utf8");
+  assert.match(outputText, /^mode=version_only$/mu);
+  assert.match(outputText, /^run_rust=false$/mu);
+  assert.match(outputText, /^run_ts=false$/mu);
+  assert.match(outputText, /^run_tests=false$/mu);
+});
+
+test("isVerifiedPureReleaseVersionBump rejects wrong lock head/base versions and empty inheriting sets", (): void => {
+  const baseInput = {
+    changedPaths: RELEASE_VERSION_FILES,
+    workspaceManifest: {
+      kind: "version_only",
+      baseVersion: "1.0.0",
+      headVersion: "1.0.1",
+    } as const,
+    observationSchema: {
+      kind: "version_only",
+      baseVersion: "1.0.0",
+      headVersion: "1.0.1",
+    } as const,
+    inheritingMemberNames: new Set(["app"]),
+  };
+
+  assert.equal(
+    isVerifiedPureReleaseVersionBump({
+      ...baseInput,
+      lockfile: {
+        kind: "local_versions_only",
+        changedMemberVersions: new Map([["app", "1.0.2"]]),
+        changedMemberBaseVersions: new Map([["app", "1.0.0"]]),
+      },
+    }),
+    false,
+  );
+  assert.equal(
+    isVerifiedPureReleaseVersionBump({
+      ...baseInput,
+      lockfile: {
+        kind: "local_versions_only",
+        changedMemberVersions: new Map([["app", "1.0.1"]]),
+        changedMemberBaseVersions: new Map([["app", "0.9.0"]]),
+      },
+    }),
+    false,
+  );
+  assert.equal(
+    isVerifiedPureReleaseVersionBump({
+      ...baseInput,
+      inheritingMemberNames: new Set(),
+      lockfile: {
+        kind: "local_versions_only",
+        changedMemberVersions: new Map(),
+        changedMemberBaseVersions: new Map(),
+      },
+    }),
+    false,
+  );
 });

@@ -49,6 +49,7 @@ export interface ReleaseVersionPrGuardInput {
   readonly headObservationSchemaText: string | undefined;
   readonly workspaceMemberNames: ReadonlySet<string>;
   readonly inheritingMemberNames: ReadonlySet<string>;
+  readonly baseInheritingMemberNames?: ReadonlySet<string> | undefined;
   readonly headConsistencyError?: string | undefined;
 }
 
@@ -104,6 +105,14 @@ function hasAnyReleaseVersionSignal(
       input.baseObservationSchemaText,
       input.headObservationSchemaText,
     );
+  const commonInheritingMemberNames =
+    input.baseInheritingMemberNames === undefined
+      ? input.inheritingMemberNames
+      : new Set(
+          [...input.inheritingMemberNames].filter((name) =>
+            input.baseInheritingMemberNames?.has(name),
+          ),
+        );
   const lockVersionChanged =
     uniquePaths.includes("Cargo.lock") &&
     input.baseLockText !== undefined &&
@@ -111,7 +120,7 @@ function hasAnyReleaseVersionSignal(
     didAnyInheritingLockVersionChange(
       input.baseLockText,
       input.headLockText,
-      input.inheritingMemberNames,
+      commonInheritingMemberNames,
     );
   return manifestVersionChanged || schemaVersionChanged || lockVersionChanged;
 }
@@ -251,23 +260,23 @@ function readGitBlob(directory: string, revision: string, filePath: string): str
   return result.status === 0 ? result.stdout : undefined;
 }
 
-function collectHeadWorkspaceMembers(
+function collectWorkspaceMembers(
   directory: string,
-  headRevision: string,
-  headManifestText: string,
+  revision: string,
+  manifestText: string,
 ): {
   readonly workspaceMemberNames: Set<string>;
   readonly inheritingMemberNames: Set<string>;
-  readonly headVersion: string;
+  readonly workspaceVersion: string;
 } {
-  const parsed = rootManifestSchema.parse(parseToml(headManifestText));
+  const parsed = rootManifestSchema.parse(parseToml(manifestText));
   const workspaceMemberNames = new Set<string>();
   const inheritingMemberNames = new Set<string>();
   for (const memberDirectory of parsed.workspace.members) {
-    const memberText = readGitBlob(directory, headRevision, `${memberDirectory}/Cargo.toml`);
+    const memberText = readGitBlob(directory, revision, `${memberDirectory}/Cargo.toml`);
     if (memberText === undefined) {
       throw new Error(
-        `Missing workspace member manifest ${memberDirectory}/Cargo.toml at ${headRevision}`,
+        `Missing workspace member manifest ${memberDirectory}/Cargo.toml at ${revision}`,
       );
     }
     const { name } = memberManifestSchema.parse(parseToml(memberText)).package;
@@ -277,8 +286,21 @@ function collectHeadWorkspaceMembers(
   return {
     workspaceMemberNames,
     inheritingMemberNames,
-    headVersion: parsed.workspace.package.version,
+    workspaceVersion: parsed.workspace.package.version,
   };
+}
+
+function collectBaseInheritingMembers(
+  directory: string,
+  baseRevision: string,
+  baseManifestText: string | undefined,
+): Set<string> | undefined {
+  if (baseManifestText === undefined) return undefined;
+  try {
+    return collectWorkspaceMembers(directory, baseRevision, baseManifestText).inheritingMemberNames;
+  } catch {
+    return undefined;
+  }
 }
 
 function checkHeadConsistencyFromBlobs(input: {
@@ -391,10 +413,15 @@ function runGuardForRepository(input: {
   if (headManifestText === undefined) {
     throw new Error(`Missing Cargo.toml at ${input.headRevision}`);
   }
-  const { workspaceMemberNames, inheritingMemberNames, headVersion } = collectHeadWorkspaceMembers(
+  const {
+    workspaceMemberNames,
+    inheritingMemberNames,
+    workspaceVersion: headVersion,
+  } = collectWorkspaceMembers(input.repositoryRoot, input.headRevision, headManifestText);
+  const baseInheritingMemberNames = collectBaseInheritingMembers(
     input.repositoryRoot,
-    input.headRevision,
-    headManifestText,
+    effectiveBase,
+    baseManifestText,
   );
 
   const headConsistencyError = isPureReleaseVersionFileSet(changedPaths)
@@ -418,6 +445,7 @@ function runGuardForRepository(input: {
     headObservationSchemaText,
     workspaceMemberNames,
     inheritingMemberNames,
+    baseInheritingMemberNames,
     headConsistencyError,
   });
 }

@@ -45,6 +45,10 @@ test("checks-version-only runs read-only cached release checks only when mode is
 });
 
 test("ci-gate accepts version_only on pull_request and merge_group and enforces strict invariants", (): void => {
+  const gateJob = job("ci-gate");
+  assert.match(gateJob, /^    needs: \[[^\]]*\bchecks-version-only\b[^\]]*\]$/mu);
+  assert.ok(gateJob.includes("VERSION_ONLY_RESULT: ${{ needs.checks-version-only.result }}"));
+
   const { empty, ts, versionOnly, scoped, variants, warm, full } = gatePlans;
   const validSha = "4b704182a7d0a4e60d31bebb29ebb04e97233326";
 
