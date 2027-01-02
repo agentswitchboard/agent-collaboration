@@ -260,7 +260,7 @@ fn an_antigravity_entry_without_executable_starts_agy_acp_under_its_endpoint() {
             every_minutes: 23,
             max_pings: 2,
         }),
-        "Antigravity without a setting carries its 25m / 3h default"
+        "Antigravity warming defaults to disabled without an explicit setting"
     );
 }
 

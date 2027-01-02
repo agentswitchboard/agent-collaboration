@@ -11,6 +11,7 @@ use super::{
 async fn stale_warm_submission_completion_cannot_clear_newer_submission_fence() {
     struct GatedSubmitter {
         call_num: AtomicUsize,
+        first_input: StdMutex<Option<InputId>>,
         first_entered: Notify,
         first_finished: AtomicBool,
         first_release: StdMutex<Option<oneshot::Receiver<()>>>,
@@ -25,20 +26,22 @@ async fn stale_warm_submission_completion_cannot_clear_newer_submission_fence() 
             _target: SessionRef,
             _run: WarmRun,
             _previous_pings: u32,
-            _input_id: InputId,
+            input_id: InputId,
             fence: CancellationToken,
             _model: WarmModelFence,
         ) -> WarmPromptFuture<'_> {
             let n = self.call_num.fetch_add(1, Ordering::SeqCst);
             Box::pin(async move {
                 if n == 0 {
+                    *lock(&self.first_input) = Some(input_id);
                     self.first_entered.notify_one();
                     let rx = lock(&self.first_release).take();
                     if let Some(rx) = rx {
                         let _ = rx.await;
                     }
                     self.first_finished.store(true, Ordering::SeqCst);
-                    Err(WarmPromptRefusalReason::SessionBusy)
+                    // The owner published the turn, but the caller lost its receipt.
+                    Err(WarmPromptRefusalReason::Unknown)
                 } else {
                     *lock(&self.second_fence) = Some(fence);
                     self.second_entered.notify_one();
@@ -56,6 +59,7 @@ async fn stale_warm_submission_completion_cannot_clear_newer_submission_fence() 
     let (tx2, rx2) = oneshot::channel();
     let submitter = Arc::new(GatedSubmitter {
         call_num: AtomicUsize::new(0),
+        first_input: StdMutex::new(None),
         first_entered: Notify::new(),
         first_finished: AtomicBool::new(false),
         first_release: StdMutex::new(Some(rx1)),
@@ -107,15 +111,45 @@ async fn stale_warm_submission_completion_cannot_clear_newer_submission_fence() 
     clock.advance(Duration::from_secs(4 * 60)).expect("advance");
     submitter.first_entered.notified().await;
 
-    // Local mutation refreshes policy (cancelling attempt #1's fence) and immediately re-arms
-    // at 4m (already elapsed -> fires attempt #2 immediately on next tick).
+    // Refresh while the first submission's acceptance is still unknown.
     warm.notify_policy_changed(&WarmChangeNotice {
         scope: WarmChangeScope::Session("central-a".to_owned()),
         harness: WarmHarness::Claude,
     });
+    for _ in 0..16 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        submitter.call_num.load(Ordering::SeqCst),
+        1,
+        "refresh must not overlap submissions"
+    );
+
+    // The owner can publish the first turn before its acceptance receipt returns.
+    let input_id = lock(&submitter.first_input).take().expect("first ping");
+    warm.observe_live_event(
+        "session-a",
+        run,
+        &SessionEvent::TurnStarted {
+            turn_id: "ping".into(),
+            input_id,
+        },
+    );
+    warm.observe_turn_end("session-a", run, None);
+    clock
+        .advance(Duration::from_secs(4 * 60))
+        .expect("next cadence");
+    for _ in 0..16 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        submitter.call_num.load(Ordering::SeqCst),
+        2,
+        "next ping after completion"
+    );
     submitter.second_entered.notified().await;
 
-    // Attempt #1 must STILL be in flight while attempt #2 has already entered Warming!
+    // The first receipt must still be outstanding when the next fence is installed.
     assert!(
         !submitter.first_finished.load(Ordering::SeqCst),
         "attempt #1 must settle AFTER attempt #2 enters Warming so the attempt_id guard is exercised"

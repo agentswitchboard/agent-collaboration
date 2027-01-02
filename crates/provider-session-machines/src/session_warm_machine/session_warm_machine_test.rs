@@ -392,3 +392,322 @@ fn only_late_timers_are_dropped_when_wall_and_monotonic_time_diverge() {
         );
     }
 }
+
+fn managed_chain(max_pings: u32) -> SessionWarm {
+    let mut machine = SessionWarm::new(PolicySlot::Unresolved {
+        fallback: Some(cadence(max_pings)),
+    });
+    machine.apply(Event::TurnStarted { input: None });
+    machine.apply(ended(0, None));
+    machine.apply(Event::PolicyResolved {
+        epoch: machine.epoch,
+        resolved: Some(Some(cadence(max_pings))),
+        now: at(0),
+    });
+    machine
+}
+
+#[test]
+fn pending_submission_spends_the_last_slot_during_policy_refresh() {
+    for limit in [1, 2] {
+        let mut machine = managed_chain(limit);
+        let first = machine.apply(fire(machine.epoch, 60));
+        assert_eq!(
+            first,
+            [Effect::SubmitWarm {
+                input: input(),
+                previous_pings: 0
+            }]
+        );
+        machine.apply(Event::PolicyInvalidated);
+        let refresh = machine.apply(Event::PolicyResolved {
+            epoch: machine.epoch,
+            resolved: Some(Some(cadence(limit))),
+            now: at(60),
+        });
+        if limit == 1 {
+            assert_eq!(
+                refresh,
+                [Effect::Disarm],
+                "a pending ping already occupies the only slot"
+            );
+            assert!(matches!(
+                machine.phase,
+                Phase::Cold {
+                    reason: Reason::PingBudgetExhausted { pings_sent: 0 },
+                    ..
+                }
+            ));
+        }
+        let second = machine.apply(Event::TimerFired {
+            epoch: machine.epoch,
+            input: InputId::new("second").unwrap(),
+            now: at(60),
+        });
+        assert!(
+            !second
+                .iter()
+                .any(|effect| matches!(effect, Effect::SubmitWarm { .. })),
+            "a pending ping cannot overlap another submission"
+        );
+        if limit == 2 {
+            assert!(matches!(
+                machine.phase,
+                Phase::Cold {
+                    reason: Reason::WarmRefused,
+                    ..
+                }
+            ));
+        }
+    }
+}
+
+#[test]
+fn fire_rechecks_pending_spend_even_if_the_timer_is_already_armed() {
+    let mut machine = managed_chain(2);
+    let prior = IdleAnchor {
+        pings_sent: 1,
+        ..anchor()
+    };
+    machine.phase = Phase::Armed {
+        deadline: at(60).mono,
+        anchor: prior,
+    };
+    machine
+        .pending
+        .push((input(), Duration::from_secs(60), prior));
+    let effects = machine.apply(fire(machine.epoch, 60));
+    assert_eq!(effects, [Effect::Disarm]);
+    assert!(matches!(
+        machine.phase,
+        Phase::Cold {
+            reason: Reason::PingBudgetExhausted { pings_sent: 1 },
+            ..
+        }
+    ));
+}
+
+#[test]
+fn late_timer_disarms_without_a_dead_history_write() {
+    let mut machine = managed_chain(1);
+    assert_eq!(machine.apply(fire(machine.epoch, 76)), [Effect::Disarm]);
+    assert!(matches!(
+        machine.phase,
+        Phase::Cold {
+            reason: Reason::LatePingDropped,
+            ..
+        }
+    ));
+}
+
+#[derive(Clone, Copy, Debug)]
+enum ManagedAction {
+    RealStart,
+    WarmStart,
+    EndUnknown,
+    EndHit,
+    EndMiss,
+    Invalidate,
+    Enable,
+    Disable,
+    UnavailableUnconfirmed,
+    Fire,
+    LateFire,
+    Refuse,
+    Steer,
+    Restore,
+    Gone,
+}
+
+impl ManagedAction {
+    const ALL: [Self; 15] = [
+        Self::RealStart,
+        Self::WarmStart,
+        Self::EndUnknown,
+        Self::EndHit,
+        Self::EndMiss,
+        Self::Invalidate,
+        Self::Enable,
+        Self::Disable,
+        Self::UnavailableUnconfirmed,
+        Self::Fire,
+        Self::LateFire,
+        Self::Refuse,
+        Self::Steer,
+        Self::Restore,
+        Self::Gone,
+    ];
+}
+
+#[hegel::test(test_cases = 256)]
+fn managed_policy_changes_never_double_spend_or_restart_a_stopped_chain(case: hegel::TestCase) {
+    use ManagedAction as Action;
+    use hegel::generators as gs;
+    let limit = case.draw(gs::integers::<u32>().min_value(1).max_value(4));
+    let mut machine = SessionWarm::new(PolicySlot::Unresolved {
+        fallback: Some(cadence(limit)),
+    });
+    let mut now = 0;
+    let mut outstanding: Option<InputId> = None;
+    let mut completed = 0u32;
+    let mut stopped = false;
+    let mut active = None;
+    // Exercise a pending admission on both the last slot and a larger budget.
+    let race = [
+        Action::RealStart,
+        Action::EndUnknown,
+        Action::Enable,
+        Action::Fire,
+        Action::Invalidate,
+        Action::Enable,
+        Action::Fire,
+    ];
+    let prefix = if case.draw(gs::booleans()) {
+        race.as_slice()
+    } else {
+        &[]
+    };
+    let steps = case.draw(gs::integers::<usize>().min_value(15).max_value(80));
+    for step in 0..steps {
+        let action = prefix
+            .get(step)
+            .copied()
+            .unwrap_or_else(|| case.draw(gs::sampled_from(Action::ALL.to_vec())));
+        let epoch = machine.epoch;
+        let event = match action {
+            Action::RealStart => Event::TurnStarted { input: None },
+            Action::WarmStart => Event::TurnStarted {
+                input: outstanding.clone(),
+            },
+            Action::EndUnknown => ended(now, None),
+            Action::EndHit | Action::EndMiss => ended(
+                now,
+                Some(TurnTokenUsage {
+                    cached_read_tokens: Some(if matches!(action, Action::EndHit) {
+                        90
+                    } else {
+                        0
+                    }),
+                    input_tokens: Some(10),
+                    ..Default::default()
+                }),
+            ),
+            Action::Enable => Event::PolicyResolved {
+                epoch,
+                now: at(now),
+                resolved: Some(Some(cadence(if step < prefix.len() {
+                    limit
+                } else {
+                    case.draw(gs::integers::<u32>().min_value(1).max_value(4))
+                }))),
+            },
+            Action::Disable => Event::PolicyResolved {
+                epoch,
+                resolved: Some(None),
+                now: at(now),
+            },
+            // The runtime supplies None for a lookup without a confirmed answer.
+            Action::UnavailableUnconfirmed => Event::PolicyResolved {
+                epoch,
+                resolved: None,
+                now: at(now),
+            },
+            Action::Fire | Action::LateFire => {
+                if step >= prefix.len() || step == 3 {
+                    now += if matches!(action, Action::LateFire) {
+                        76
+                    } else {
+                        60
+                    };
+                }
+                Event::TimerFired {
+                    epoch,
+                    now: at(now),
+                    input: InputId::new(format!("ping-{step}")).unwrap(),
+                }
+            }
+            Action::Invalidate => Event::PolicyInvalidated,
+            Action::Refuse => Event::WarmRefused {
+                input: outstanding.clone().unwrap_or_else(input),
+            },
+            Action::Steer => Event::InputJoined {
+                input: InputId::new("real-steer").unwrap(),
+            },
+            Action::Gone => Event::SessionGone,
+            Action::Restore => Event::HistoryRestored {
+                anchor: IdleAnchor {
+                    last_turn_end: at(now),
+                    pings_sent: completed,
+                    ..anchor()
+                },
+                stopped: stopped.then_some(Reason::CacheMissed),
+                now: at(now),
+            },
+        };
+        let Ok((next, effects)) = SessionWarmMachine::transition(&machine, event.clone()) else {
+            continue;
+        };
+        match event {
+            Event::TurnStarted { input: started } => {
+                let warm = outstanding.is_some() && outstanding == started;
+                if warm || matches!(machine.phase, Phase::SubmittingWarm { .. }) {
+                    outstanding = None;
+                }
+                active = Some(warm);
+            }
+            Event::TurnEnded { .. } => {
+                if active.take().unwrap() {
+                    completed += 1;
+                    stopped |= matches!(action, Action::EndMiss);
+                } else {
+                    completed = 0;
+                    stopped = false;
+                }
+            }
+            Event::InputJoined { .. } => active = Some(false),
+            Event::SessionGone => {
+                stopped = true;
+                active = None;
+                outstanding = None;
+            }
+            Event::WarmRefused { .. } => outstanding = None,
+            Event::HistoryRestored { .. }
+            | Event::PolicyInvalidated
+            | Event::PolicyResolved { .. }
+            | Event::TimerFired { .. } => {}
+        }
+        for effect in effects {
+            if let Effect::SubmitWarm {
+                input,
+                previous_pings,
+            } = effect
+            {
+                let effective = machine
+                    .policy
+                    .cadence()
+                    .expect("no submission while stale or disabled");
+                assert!(!stopped, "a real turn must renew a stopped chain");
+                assert!(
+                    outstanding.is_none(),
+                    "submission overlaps an outstanding ping"
+                );
+                assert_eq!(previous_pings, completed);
+                assert!(
+                    completed < effective.max_pings,
+                    "no slot for a new in-flight ping"
+                );
+                outstanding = Some(input);
+            }
+        }
+        stopped |= matches!(
+            next.phase,
+            Phase::Cold {
+                reason: Reason::CacheMissed
+                    | Reason::LatePingDropped
+                    | Reason::PingBudgetExhausted { .. },
+                ..
+            }
+        );
+        machine = next;
+    }
+}

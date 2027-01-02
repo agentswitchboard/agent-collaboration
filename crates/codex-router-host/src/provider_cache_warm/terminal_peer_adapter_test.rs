@@ -100,3 +100,24 @@ async fn terminal_compaction_reads_only_the_latest_substantive_record_in_the_tai
         assert!(!peers.last_activity_was_idle_compaction(invalid).await);
     }
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn terminal_compaction_refuses_a_symlinked_transcript() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("projects/proj");
+    std::fs::create_dir_all(&project).unwrap();
+    let peers = ClaudePeers::new(Arc::new(ClaudeCodeSessionRegistry::new(
+        root.path().join("sessions"),
+    )));
+    let transcript = project.join("original.jsonl");
+    std::fs::write(
+        &transcript,
+        r#"{"type":"system","subtype":"compact_boundary"}"#,
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(&transcript, project.join("linked.jsonl")).unwrap();
+
+    assert!(peers.last_activity_was_idle_compaction("original").await);
+    assert!(!peers.last_activity_was_idle_compaction("linked").await);
+}

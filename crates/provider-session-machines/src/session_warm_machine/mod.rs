@@ -241,6 +241,11 @@ impl SessionWarm {
         };
         effects.push(Effect::Disarm);
     }
+    fn budget_exhausted(&self, anchor: IdleAnchor, cadence: WarmCadence) -> bool {
+        let in_flight = u32::try_from(self.pending.len()).unwrap_or(u32::MAX);
+        anchor.pings_sent.saturating_add(in_flight) >= cadence.max_pings
+    }
+
     fn schedule(&mut self, anchor: IdleAnchor, now: WarmInstant, effects: &mut Vec<Effect>) {
         let Some(cadence) = self.policy.cadence() else {
             let reason = if self.policy == PolicySlot::Stale {
@@ -251,7 +256,7 @@ impl SessionWarm {
             return self.stop(anchor, reason, effects);
         };
         let elapsed = now.elapsed_since(anchor.last_turn_end);
-        if anchor.pings_sent >= cadence.max_pings {
+        if self.budget_exhausted(anchor, cadence) {
             self.stop(
                 anchor,
                 Reason::PingBudgetExhausted {
@@ -520,19 +525,22 @@ impl StateMachine for SessionWarmMachine {
                 }
                 let cadence = state.policy.cadence().ok_or(TransitionError::Stale)?;
                 let quiet_duration = now.elapsed_since(anchor.last_turn_end);
-                if next.pending.len() >= 2 {
+                if next.budget_exhausted(anchor, cadence) {
+                    next.stop(
+                        anchor,
+                        Reason::PingBudgetExhausted {
+                            pings_sent: anchor.pings_sent,
+                        },
+                        &mut effects,
+                    );
+                } else if !next.pending.is_empty() {
                     next.stop(anchor, Reason::WarmRefused, &mut effects);
-                } else if anchor.pings_sent >= cadence.max_pings || quiet_duration < cadence.every {
+                } else if quiet_duration < cadence.every {
                     next.schedule(anchor, now, &mut effects);
                 } else if quiet_duration.saturating_sub(cadence.every)
                     > missed_fire_grace(cadence.every)
                 {
                     next.stop(anchor, Reason::LatePingDropped, &mut effects);
-                    effects.push(Effect::PersistWarmState {
-                        anchor,
-                        input: None,
-                        stopped: Some(Reason::LatePingDropped),
-                    });
                 } else {
                     next.phase = Phase::SubmittingWarm {
                         input: input.clone(),

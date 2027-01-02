@@ -365,13 +365,13 @@ impl ProviderCacheWarmRuntime {
         }
     }
 
-    /// Cancels every timer, lookup, submit fence, and task, so nothing can submit afterwards.
     pub fn observe_turn_end(&self, session_id: &str, run: WarmRun, usage: Option<TurnTokenUsage>) {
         let at = warm_instant(self.inner.clock.as_ref());
         self.inner
             .observe(session_id, run, Event::TurnEnded { at, now: at, usage });
     }
 
+    /// Cancels every timer, lookup, submit fence, and task, so nothing can submit afterwards.
     pub async fn shutdown(&self) {
         self.inner.shutdown.cancel();
         self.inner.stopped.store(true, Ordering::SeqCst);
