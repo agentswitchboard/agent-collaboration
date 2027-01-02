@@ -219,6 +219,7 @@ async fn await_router_readiness(
 pub(super) async fn start_app_server(
     config: &HostConfig,
     mut launch_plan: AppServerLaunchPlan,
+    clock: &dyn RuntimeClock,
 ) -> Result<(AppServerChild, AppServerReadiness), HostError> {
     let started_at = std::time::Instant::now();
     let spawn_started_at = std::time::Instant::now();
@@ -229,6 +230,7 @@ pub(super) async fn start_app_server(
             config.app_server_socket(),
             config.deadlines().app_server_start(),
             config.deadlines().remote_control(),
+            clock,
         )
         .await;
     match readiness {

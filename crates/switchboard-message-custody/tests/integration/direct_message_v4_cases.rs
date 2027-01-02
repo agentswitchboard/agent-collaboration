@@ -308,7 +308,8 @@ async fn a_message_nobody_could_tell_the_session_about_is_read_twenty_minutes_la
         vec![ScriptedSession::NotReady(NoticeDeferred::WaitingForSession); 20],
     )]);
     let mut store = open_inbox(&database).await;
-    let mut custody = custody_over(&database, &clock, port.clone()).await;
+    let (mut custody, lane) =
+        super::board_notice_fixtures::custody_with_lane(&database, &clock, port.clone()).await;
     let mut handover_marks = custody.observe_handover_marks();
     let running = start(custody);
     clock.advance(TO_FIRST_MARK).unwrap();
@@ -373,6 +374,21 @@ async fn a_message_nobody_could_tell_the_session_about_is_read_twenty_minutes_la
         HandoffReceiptState::Owed => assert!(store.has_handoff_receipt_owed().await.unwrap()),
         HandoffReceiptState::Recorded => {
             assert!(!store.has_handoff_receipt_owed().await.unwrap());
+            assert!(
+                lane.watch_receipt_commands()
+                    .borrow()
+                    .iter()
+                    .any(|(_, command)| {
+                        command.receipts.receipts().iter().any(|receipt| {
+                            receipt.message_id.as_str() == WAITING
+                                && matches!(
+                                    receipt.kind,
+                                    central_link_protocol::ReceiptKind::Seen { .. }
+                                )
+                        })
+                    }),
+                "the lane must have received Seen for the late read"
+            );
         }
         HandoffReceiptState::Rejected { reason } => {
             panic!("expected Owed or Recorded Seen receipt, got Rejected({reason:?})");

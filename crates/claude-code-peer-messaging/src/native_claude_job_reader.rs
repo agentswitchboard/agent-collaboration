@@ -93,6 +93,14 @@ impl NativeClaudeJobReader {
     pub async fn read_background_jobs(
         &self,
     ) -> Result<NativeClaudeJobInventory, NativeClaudeJobReadError> {
+        self.read_on_clock(&router_clock::SystemRuntimeClock::new())
+            .await
+    }
+
+    async fn read_on_clock(
+        &self,
+        clock: &dyn router_clock::RuntimeClock,
+    ) -> Result<NativeClaudeJobInventory, NativeClaudeJobReadError> {
         use NativeClaudeJobReadError::Unavailable;
         let mut command = tokio::process::Command::new(&self.executable);
         strip_rex_env_tokio(&mut command);
@@ -118,7 +126,7 @@ impl NativeClaudeJobReader {
         };
         // Cancellation kills this child on drop; Tokio's Unix reaper is best-effort.
         // On ordinary timeout/limit/error, explicitly await only this child's settlement.
-        let observed = tokio::time::timeout(self.timeout, async {
+        let observed = router_clock::timeout(clock, self.timeout, async {
             tokio::try_join!(
                 read_bounded(stdout, self.stdout_limit),
                 read_bounded(stderr, self.stderr_limit),

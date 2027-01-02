@@ -44,6 +44,7 @@ pub use native_executable_identity::{RecordedExecutableIdentity, RecordedExecuta
 pub use native_protocol_observation::AppServerObservation;
 pub use native_protocol_observation::CodexProtocolError;
 pub use native_protocol_observation::observe_app_server;
+pub use native_protocol_observation::observe_app_server_on_clock;
 pub use native_session_launch::CallerOverrides;
 pub use native_session_launch::NativeWorkingDirectoryMetadata;
 pub use native_session_launch::ResumeModelChoice;
