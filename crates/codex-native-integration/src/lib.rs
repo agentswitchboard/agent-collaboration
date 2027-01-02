@@ -7,7 +7,7 @@ pub use codex_project_trust::{
 };
 mod stored_thread_catalog;
 mod stored_thread_query;
-pub use stored_thread_catalog::StoredThreadCatalog;
+pub use stored_thread_catalog::{StoredThreadCatalog, StoredThreadResumeRecord};
 pub use stored_thread_query::path_sql_values;
 pub use stored_thread_query::{
     StoredThreadCursor, StoredThreadProvider, StoredThreadQuery, StoredThreadRoot,
