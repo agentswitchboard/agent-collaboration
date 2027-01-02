@@ -55,10 +55,13 @@ dependencies = [
  "hex",
  "prost",
  "provider-session-machines",
+ "router-clock",
  "serde",
  "serde_json",
  "session-event-model",
+ "sha2 0.10.9",
  "sqlx",
+ "switchboard-session-account-switch",
  "tempfile",
  "thiserror 2.0.18",
  "tokio",
@@ -1395,6 +1398,7 @@ dependencies = [
  "router-clock",
  "rustix",
  "state-machine-core",
+ "switchboard-session-payloads",
  "tempfile",
  "thiserror 2.0.18",
  "tokio",
@@ -2231,7 +2235,9 @@ dependencies = [
  "chrono",
  "codex-acp-adapter",
  "codex-native-integration",
+ "codex-router-core",
  "codex-router-host",
+ "codex-router-state",
  "codex-router-test-support",
  "collaboration-client",
  "collaboration-contracts",
@@ -7160,6 +7166,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "switchboard-session-account-switch"
+version = "0.1.290"
+dependencies = [
+ "hegeltest",
+ "serde",
+ "serde_json",
+ "switchboard-session-payloads",
+ "uuid",
+ "workspace-ids",
+]
+
+[[package]]
 name = "switchboard-session-calls"
 version = "0.1.290"
 dependencies = [
@@ -7177,9 +7195,13 @@ dependencies = [
 name = "switchboard-session-command-service"
 version = "0.1.290"
 dependencies = [
+ "acp-provider-adapters",
  "base64 0.22.1",
  "central-link-protocol",
  "chrono",
+ "codex-native-integration",
+ "codex-router-core",
+ "codex-router-state",
  "hegeltest",
  "reach-test-support",
  "router-clock",
@@ -7190,6 +7212,7 @@ dependencies = [
  "sqlx",
  "state-machine-core",
  "switchboard-central-link",
+ "switchboard-session-account-switch",
  "switchboard-session-calls",
  "switchboard-session-command-service",
  "switchboard-session-events",
@@ -7204,6 +7227,7 @@ dependencies = [
  "tokio-util",
  "tracing",
  "tracing-subscriber",
+ "uuid",
  "workspace-ids",
 ]
 
@@ -7361,9 +7385,12 @@ dependencies = [
  "reach-test-support",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "sqlite-storage-maintenance",
  "sqlx",
  "switchboard-credentials-store",
+ "switchboard-session-account-switch",
+ "switchboard-session-payloads",
  "switchboard-session-store-contracts",
  "tempfile",
  "thiserror 2.0.18",

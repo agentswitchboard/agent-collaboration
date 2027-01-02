@@ -66,6 +66,8 @@ tracing.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+codex-router-core.workspace = true
+codex-router-state = { path = "../codex-router-state" }
 switchboard-local-peer-auth.workspace = true
 switchboard-session-events.workspace = true
 switchboard-session-store.workspace = true

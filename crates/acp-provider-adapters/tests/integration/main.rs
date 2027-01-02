@@ -6,3 +6,6 @@
 mod owned_contract_checks;
 
 mod owned_contract_checks_real_owners;
+
+#[cfg(unix)]
+mod chat_migration;

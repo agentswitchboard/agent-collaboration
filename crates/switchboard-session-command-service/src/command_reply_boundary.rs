@@ -5,6 +5,7 @@ use super::{
     FinalizeStageRequest, RequestStatusRequest, RequestStatusResponse, SessionCommandPort,
     SessionCommandService, StageResponse, VerifiedReadPrincipal,
 };
+use switchboard_session_calls::session_account as account;
 use switchboard_session_calls::{
     PulledBackPart, QueueChange, ReadContractVersion as Version, RequestStatusOutcome,
 };
@@ -58,6 +59,20 @@ fn stage_reply(version: Version, reply: StageResponse) -> StageResponse {
 }
 
 fn status_reply(version: Version, mut reply: RequestStatusResponse) -> RequestStatusResponse {
+    use switchboard_session_payloads::WaitingReason;
+    if version == Version::V2
+        && let RequestStatusResponse::Answered {
+            outcome:
+                RequestStatusOutcome::OnRecord {
+                    waiting_reason: Some(reason),
+                    ..
+                },
+            ..
+        } = &mut reply
+        && *reason == WaitingReason::AccountSwitching
+    {
+        *reason = WaitingReason::StopSettling;
+    }
     if version == Version::V1
         && let RequestStatusResponse::Answered {
             outcome:
@@ -78,6 +93,22 @@ fn status_reply(version: Version, mut reply: RequestStatusResponse) -> RequestSt
 }
 
 impl SessionCommandPort for SessionCommandService {
+    async fn account_options(
+        &self,
+        principal: &VerifiedReadPrincipal,
+        request: account::SessionAccountOptionsRequest,
+    ) -> switchboard_session_ports::GuardedReply<account::SessionAccountOptionsResponse> {
+        self.admit_account_options(principal, request).await
+    }
+
+    async fn switch_account(
+        &self,
+        principal: &VerifiedReadPrincipal,
+        request: account::SessionAccountSwitchRequest,
+    ) -> switchboard_session_ports::GuardedReply<account::SessionAccountSwitchResponse> {
+        self.admit_switch_account(principal, request).await
+    }
+
     async fn submit_command(
         &self,
         principal: &VerifiedReadPrincipal,

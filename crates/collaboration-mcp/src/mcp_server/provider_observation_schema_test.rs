@@ -154,6 +154,7 @@ fn published_session_event_discriminators_match_the_contract() {
     assert_eq!(
         record_kinds(defs, &defs["SessionEvent"]),
         [
+            "accountStateChanged",
             "turnStarted",
             "inputAccepted",
             "turnEnded",

@@ -166,6 +166,7 @@ pub(crate) fn session_event_kind(event: &SessionEvent) -> String {
         SessionEvent::InteractionResolved { .. } => "InteractionResolved".into(),
         SessionEvent::StateChanged { .. } => "StateChanged".into(),
         SessionEvent::CapabilitiesChanged { .. } => "CapabilitiesChanged".into(),
+        SessionEvent::AccountStateChanged { .. } => "AccountStateChanged".into(),
         SessionEvent::SettingsChanged { .. } => "SettingsChanged".into(),
         SessionEvent::ResyncRequired { .. } => "ResyncRequired".into(),
     }

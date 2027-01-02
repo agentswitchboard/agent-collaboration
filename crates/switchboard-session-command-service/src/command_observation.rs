@@ -17,6 +17,9 @@ impl SessionCommandService {
     pub async fn turn_ended(&self, session: &SessionLogKey, turn_id: &TurnId) {
         let owner = self.core.owner(session);
         let mut state = owner.lock().await;
+        if self.core.accounts.get().is_some() {
+            Box::pin(self.complete_pending_switch(session, turn_id)).await;
+        }
         self.core.turn_ended(&mut state, session, turn_id).await;
     }
 

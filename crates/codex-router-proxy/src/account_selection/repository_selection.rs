@@ -14,11 +14,10 @@ use super::{
     active_session_counts_by_account, assess_route_band, assessment_account_is_available,
     assessment_account_must_yield, current_unix_seconds, empty_assessment_selection_error,
     filter_selector_accounts_for_provider, hash_previous_response_id,
-    lookup_session_account_affinity, observe_claude_session_account_affinity, previous_response_id,
+    lookup_session_account_affinity, previous_response_id,
     project_route_band_selection_inputs_with_active_counts_read_only,
     projected_accounts_excluding_attempted, projected_accounts_excluding_runtime_exhaustions,
-    publish_selected_session_affinity, reconcile_persisted_session_account_affinity,
-    record_selection_error, record_selection_error_on_failure,
+    publish_selected_session_affinity, record_selection_error, record_selection_error_on_failure,
     record_selection_error_with_class_on_failure, release_claude_session_account_affinity,
     require_configured_openai_accounts, reserve_selected_account,
     route_band_queue_health_allows_selection, route_kind_for_request, route_profile_for_kind,
@@ -354,20 +353,135 @@ where
                 None
             };
             let session_id = session_id_for_route(request, route_kind);
-            let mut pin_observation =
-                match session_id.filter(|_| route_profile.provider == Provider::Claude) {
-                    Some(session_id) => Some(session_affinity_publication_result_on_failure(
-                        observe_claude_session_account_affinity(
-                            &self.session_affinity_cache,
-                            session_id,
-                            self.state_repository,
-                            (self.clock)(),
-                        )
+            let provider = route_profile.provider;
+            let mut pin_observation = None;
+            if let Some(id) = session_id {
+                let persisted = state_store_result_on_failure(
+                    self.state_repository
+                        .load_session_account_affinity(provider, id)
                         .await,
-                        route_band,
-                    )?),
-                    None => None,
-                };
+                    SelectionDiagnosticStage::SessionAffinity,
+                    route_band,
+                )?;
+                let (mut pin, manual) = session_affinity_publication_result_on_failure(
+                    crate::session_account_affinity_cache::reconcile_pin(
+                        &self.session_affinity_cache,
+                        provider,
+                        id,
+                        persisted.as_ref(),
+                        now_unix_seconds,
+                    ),
+                    route_band,
+                )?;
+                if let (Some(stamp), Some(account)) = (manual, pin.active_account()) {
+                    use codex_router_selection::selection_outcome::SelectionAccountRestriction;
+                    let state = projection.account_states().iter().find(|state| {
+                        state.provider() == provider && state.account_id() == account
+                    });
+                    let live_rejection = self
+                        .runtime_exhaustions
+                        .lock()
+                        .map_err(|_| HttpProxyError::Selection {
+                            reason: QuotaAwareAccountSelectorError::StateUnavailable,
+                        })?
+                        .get(route_band.as_str())
+                        .is_some_and(|entries| {
+                            entries.iter().any(|entry| {
+                                entry.account_id == *account
+                                    && entry.seq > stamp.adopted_at_exhaustion_seq
+                            })
+                        });
+                    let release = live_rejection
+                        || state.is_none_or(|state| {
+                            !state.is_enabled()
+                                || matches!(
+                                    state.restriction(),
+                                    Some(SelectionAccountRestriction::NeedsLogin)
+                                )
+                                || state
+                                    .window_rejections()
+                                    .iter()
+                                    .any(|rejection| rejection.rejected_at() > stamp.picked_at)
+                        });
+                    if release {
+                        let next =
+                            pin.version()
+                                .checked_add(1)
+                                .ok_or(HttpProxyError::Selection {
+                                    reason: QuotaAwareAccountSelectorError::StateUnavailable,
+                                })?;
+                        let released = codex_router_state::session_account_affinity::SessionAccountAffinity::with_pin_state(
+                            provider, id, None, next, now_unix_seconds,
+                        );
+                        if !state_store_result_on_failure(
+                            self.claude_affinity_writer
+                                .compare_and_set_session_account_affinity(&pin, &released, 0)
+                                .await,
+                            SelectionDiagnosticStage::SessionAffinity,
+                            route_band,
+                        )? {
+                            return Err(HttpProxyError::Selection {
+                                reason: QuotaAwareAccountSelectorError::StateUnavailable,
+                            });
+                        }
+                        (pin, _) = session_affinity_publication_result_on_failure(
+                            crate::session_account_affinity_cache::reconcile_pin(
+                                &self.session_affinity_cache,
+                                provider,
+                                id,
+                                Some(&released),
+                                now_unix_seconds,
+                            ),
+                            route_band,
+                        )?;
+                    } else {
+                        if affinity_owner_account_id
+                            .as_ref()
+                            .is_some_and(|owner| owner != account)
+                            || request.excluded_accounts().contains(account)
+                        {
+                            return Err(selection_error(
+                                SelectionDiagnosticStage::SessionAffinity,
+                                "affinity_owner_unavailable",
+                                QuotaAwareAccountSelectorError::AffinityOwnerUnavailable,
+                                route_band,
+                            ));
+                        }
+                        let selected = record_selection_error_on_failure(
+                            reserve_selected_account(
+                                SelectedAccountDecision::new(
+                                    account.clone(),
+                                    "manual_session_affinity",
+                                )
+                                .with_pin_observation(Some(pin)),
+                                &self.active_reservations,
+                                self.active_client_leases.as_ref(),
+                                route_band.as_str(),
+                                transport_label_for_request(request),
+                                now_unix_seconds,
+                            ),
+                            SelectionDiagnosticStage::Reservation,
+                            route_band,
+                        )?;
+                        return record_selection_error_on_failure(
+                            publish_selected_session_affinity(
+                                selected,
+                                provider,
+                                &self.session_affinity_cache,
+                                self.session_affinity_writer.as_ref(),
+                                session_id,
+                                route_band,
+                                now_unix_seconds,
+                            ),
+                            SelectionDiagnosticStage::Publication,
+                            route_band,
+                        );
+                    }
+                }
+                if provider == Provider::Claude {
+                    pin_observation = Some(pin);
+                }
+            }
             let reserve_release_required = pin_observation
                 .as_ref()
                 .and_then(PinObservation::active_account)
@@ -457,44 +571,17 @@ where
                 session_id.filter(|_| route_profile.provider != Provider::Claude),
                 affinity_owner_account_id.is_some(),
             ) {
-                Some(session_id) => {
-                    if let Some(cached) = session_cache_result_on_failure(
-                        lookup_session_account_affinity(
-                            &self.session_affinity_cache,
-                            route_profile.provider,
-                            session_id,
-                            route_band,
-                            self.session_affinity_writer.as_ref(),
-                            now_unix_seconds,
-                        ),
+                Some(session_id) => session_cache_result_on_failure(
+                    lookup_session_account_affinity(
+                        &self.session_affinity_cache,
+                        provider,
+                        session_id,
                         route_band,
-                    )? {
-                        Some(cached)
-                    } else {
-                        let persisted = state_store_result_on_failure(
-                            AsyncSessionAccountAffinityRepository::load_session_account_affinity(
-                                self.state_repository,
-                                route_profile.provider,
-                                session_id,
-                            )
-                            .await,
-                            SelectionDiagnosticStage::SessionAffinity,
-                            route_band,
-                        )?;
-                        session_cache_result_on_failure(
-                            reconcile_persisted_session_account_affinity(
-                                &self.session_affinity_cache,
-                                route_profile.provider,
-                                session_id,
-                                persisted.as_ref(),
-                                route_band,
-                                self.session_affinity_writer.as_ref(),
-                                (self.clock)(),
-                            ),
-                            route_band,
-                        )?
-                    }
-                }
+                        self.session_affinity_writer.as_ref(),
+                        now_unix_seconds,
+                    ),
+                    route_band,
+                )?,
                 None => None,
             };
 

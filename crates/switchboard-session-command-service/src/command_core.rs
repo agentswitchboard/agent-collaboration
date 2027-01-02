@@ -139,6 +139,8 @@ impl Default for SessionOwner {
 }
 
 pub(crate) struct CommandCore {
+    pub(crate) accounts: std::sync::OnceLock<crate::AccountSwitchRuntime>,
+    pub(crate) switch_tasks: tokio_util::task::TaskTracker,
     pub(crate) fork_tasks: tokio_util::task::TaskTracker,
     pub(crate) fork_stop: tokio_util::sync::CancellationToken,
     pub(crate) writer: Arc<SessionLogWriter>,
@@ -197,6 +199,8 @@ impl CommandCore {
             writer: parts.writer,
             directory: parts.directory,
             gate: parts.gate,
+            accounts: Default::default(),
+            switch_tasks: Default::default(),
             agent: parts.agent,
             central: parts.central,
             clock: parts.clock,

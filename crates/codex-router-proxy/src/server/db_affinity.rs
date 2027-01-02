@@ -69,8 +69,16 @@ impl AsyncHttpAffinityOwnerRecorder for DbWriteAffinityOwnerRecorder {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
+struct PinReleases {
+    cache: crate::session_account_affinity_cache::SharedSessionAccountAffinityCache,
+    tasks: tokio_util::task::TaskTracker,
+    clock: Arc<dyn Fn() -> u64 + Send + Sync>,
+}
+
+#[derive(Clone)]
 pub(super) struct AsyncSqliteProviderErrorObserver {
+    releases: Option<PinReleases>,
     pub(super) writable_state_store: AsyncSqliteStateStore,
     pub(super) selection_state_store: AsyncSqliteStateStore,
     pub(super) active_reservations: RouteBandReservationBooks,
@@ -80,6 +88,19 @@ pub(super) struct AsyncSqliteProviderErrorObserver {
 }
 
 impl AsyncSqliteProviderErrorObserver {
+    pub(super) fn with_manual_pins(
+        mut self,
+        cache: crate::session_account_affinity_cache::SharedSessionAccountAffinityCache,
+        tasks: tokio_util::task::TaskTracker,
+        clock: Arc<dyn Fn() -> u64 + Send + Sync>,
+    ) -> Self {
+        self.releases = Some(PinReleases {
+            cache,
+            tasks,
+            clock,
+        });
+        self
+    }
     pub(super) fn new(
         writable_state_store: AsyncSqliteStateStore,
         selection_state_store: AsyncSqliteStateStore,
@@ -89,6 +110,7 @@ impl AsyncSqliteProviderErrorObserver {
         db_write_actor: DbWriteActor,
     ) -> Self {
         Self {
+            releases: None,
             writable_state_store,
             selection_state_store,
             active_reservations,
@@ -100,12 +122,29 @@ impl AsyncSqliteProviderErrorObserver {
 }
 
 impl AsyncProviderErrorObserver for AsyncSqliteProviderErrorObserver {
+    fn release_rejected_pins(&self, account: &codex_router_core::ids::AccountId) {
+        if let Some(PinReleases {
+            cache,
+            tasks,
+            clock,
+        }) = &self.releases
+        {
+            crate::session_account_affinity_cache::release_rejected_openai_pins(
+                cache,
+                &self.writable_state_store,
+                tasks,
+                account,
+                clock(),
+            );
+        }
+    }
     fn mark_runtime_account_quota_exhausted(
         &self,
         account_id: codex_router_core::ids::AccountId,
         route_band: RouteBand,
         observed_unix_seconds: u64,
     ) -> Result<(), ProviderErrorObservationError> {
+        self.release_rejected_pins(&account_id);
         mark_runtime_quota_exhausted(
             &self.runtime_exhaustions,
             route_band,

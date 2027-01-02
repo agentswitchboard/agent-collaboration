@@ -38,6 +38,16 @@ impl StoredThreadCatalog {
         Ok(Self { pool })
     }
 
+    pub async fn uses_router(&self, session_id: &str) -> Result<bool, sqlx::Error> {
+        let provider: Option<String> = sqlx::query_scalar(
+            "SELECT model_provider FROM threads WHERE id=? AND archived=0 LIMIT 1",
+        )
+        .bind(session_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(provider.as_deref() == Some("codex-router"))
+    }
+
     pub async fn contains_active_thread(&self, session_id: &str) -> Result<bool, sqlx::Error> {
         let found: Option<i64> = sqlx::query_scalar(ACTIVE_THREAD_SQL)
             .bind(session_id)

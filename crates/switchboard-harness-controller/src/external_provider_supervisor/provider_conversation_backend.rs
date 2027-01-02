@@ -117,6 +117,14 @@ impl ExternalProviderSupervisor {
             {
                 return Ok(existing);
             }
+            backend
+                .inner
+                .store
+                .wait_for_account(&target)
+                .await
+                .map_err(|_| {
+                    super::unavailable_failure(request.operation_id.clone(), Some(target.clone()))
+                })?;
             let turn = match backend.free_session_load_turn(&target) {
                 Ok(turn) => turn,
                 Err(running) => {

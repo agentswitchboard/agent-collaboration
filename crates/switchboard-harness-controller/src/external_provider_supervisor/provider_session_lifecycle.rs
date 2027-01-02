@@ -37,6 +37,14 @@ pub(crate) fn resume(
         {
             return Ok(existing);
         }
+        backend
+            .inner
+            .store
+            .wait_for_account(&target)
+            .await
+            .map_err(|_| {
+                super::unavailable_failure(request.operation_id.clone(), Some(target.clone()))
+            })?;
         let turn = match backend.free_session_load_turn(&target) {
             Ok(turn) => turn,
             Err(running) => {
@@ -134,6 +142,27 @@ impl SavedChange {
 }
 
 impl ExternalProviderSupervisor {
+    /// Release the provider run without changing the saved session's desired state.
+    pub async fn close_for_account_switch(
+        &self,
+        target: SessionRef,
+        operation: OperationId,
+    ) -> bool {
+        if self.sleeping(&target) {
+            return true;
+        }
+        matches!(
+            super::provider_owner_operations::close(self, operation, target, true).await,
+            ProviderOperationCompletion::Owned {
+                result: Ok(ConversationOperationSettlement::Closed {
+                    router_closed: false,
+                    ..
+                }),
+                ..
+            }
+        )
+    }
+
     /// An attached binding only. Looking up an asleep session must never launch it.
     pub fn live_binding(&self, target: &SessionRef) -> Option<ProviderBindingIdentity> {
         self.inner

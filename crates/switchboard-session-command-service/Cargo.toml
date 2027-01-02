@@ -22,6 +22,12 @@ test-support = [
 workspace = true
 
 [dependencies]
+acp-provider-adapters = { path = "../acp-provider-adapters" }
+codex-native-integration.workspace = true
+codex-router-core.workspace = true
+codex-router-state = { path = "../codex-router-state" }
+switchboard-session-account-switch.workspace = true
+uuid.workspace = true
 state-machine-core.workspace = true
 base64.workspace = true
 # The crash child's manual clock start time only (test-support).

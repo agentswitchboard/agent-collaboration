@@ -52,6 +52,8 @@ impl ProviderSessionEventHub {
         facts: &[HubPublicationFact],
         durable: Option<&[StoredSessionLogEvent]>,
     ) {
+        self.quota_turns
+            .observe(crate::session_log_key(session), facts);
         let Some(observer) = self.turn_fact_observer.get() else {
             return;
         };

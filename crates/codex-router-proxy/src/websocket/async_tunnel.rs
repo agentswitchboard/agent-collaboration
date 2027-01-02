@@ -277,6 +277,11 @@ where
                 {
                     // The shared vector excludes this failed handshake candidate;
                     // release its connection/load ownership before choosing another.
+                    if let (Some(observer), Some(context)) =
+                        (&self.provider_error_observer, &affinity_owner_context)
+                    {
+                        observer.release_rejected_pins(&context.account_id);
+                    }
                     drop(session_registration);
                     drop(affinity_owner_context);
                 }

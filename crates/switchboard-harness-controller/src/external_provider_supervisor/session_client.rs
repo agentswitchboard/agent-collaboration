@@ -165,6 +165,8 @@ impl ExternalProviderSupervisor {
     #[must_use]
     pub fn native_codex_capabilities(driver: bool, owner: bool, open: bool) -> SessionCapabilities {
         SessionCapabilities {
+            current_account_label: None,
+            account_switch_supported: None,
             agent_program: AgentProgram::Codex,
             state: AgentLoadState::NotLoaded,
             agent_version: None,
@@ -292,6 +294,8 @@ impl ExternalProviderSupervisor {
             },
         );
         Some(SessionCapabilities {
+            current_account_label: None,
+            account_switch_supported: None,
             agent_program,
             agent_version,
             working_directory: Some(String::from(record.working_directory)),

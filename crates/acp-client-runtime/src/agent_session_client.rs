@@ -75,6 +75,7 @@ enum ProviderCommand {
 }
 /// Owns the provider process and ACP connection independently of caller tasks.
 pub struct AgentSessionClient<P: AcpRequestPayloads> {
+    process: Option<(u32, std::path::PathBuf)>,
     admission: ExternalProviderAdmission,
     base_capabilities: ProviderCapabilityReport,
     auth_status: Arc<tokio::sync::RwLock<session_event_model::ProviderAuthStatus>>,
@@ -127,7 +128,16 @@ impl<P: AcpRequestPayloads> AgentSessionClient<P> {
         clock: Arc<dyn router_clock::RuntimeClock>,
     ) -> Result<Self, ExternalProviderRuntimeError> {
         let transport = provider_transport::ProviderTransport::spawn(&launch)?;
-        Self::initialize_over_transport(
+        let pid = match &transport.lifetime {
+            provider_transport::ProviderLifetime::Process(child) => child.id(),
+            #[cfg(feature = "test-support")]
+            provider_transport::ProviderLifetime::InProcess(_) => {
+                return Err(ExternalProviderRuntimeError::Launch(
+                    "expected process".into(),
+                ));
+            }
+        };
+        let mut client = Self::initialize_over_transport(
             transport,
             launch.persistence_target,
             model_picker,
@@ -138,7 +148,16 @@ impl<P: AcpRequestPayloads> AgentSessionClient<P> {
             behavior,
             clock,
         )
-        .await
+        .await?;
+        client.process = Some((pid, launch.executable));
+        Ok(client)
+    }
+
+    pub fn live_process(&self) -> Option<(u32, std::path::PathBuf)> {
+        if self.retirement.is_cancelled() {
+            return None;
+        }
+        self.process.clone()
     }
 
     #[cfg(feature = "test-support")]
