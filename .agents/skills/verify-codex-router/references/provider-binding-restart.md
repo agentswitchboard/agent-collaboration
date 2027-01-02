@@ -1,5 +1,7 @@
 # Provider binding uncertainty across Host restart
 
+On macOS, run `scripts/cargo_debug_signing_runner.sh --sign-only <path>...` after each build, before recording hashes or launching debug executables directly.
+
 Proves that a Claude provider binding left Unknown by a Host restart does not block later delivery, and that the Host restarts cleanly after graceful and abrupt death.
 
 ## Launcher

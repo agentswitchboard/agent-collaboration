@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   mkdtemp,
+  mkdir,
   readFile,
   rm,
   chmod,
@@ -14,7 +15,13 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUIDv7 } from "node:crypto";
-import { command, OwnedProcess, parseLinuxProcStatStartTime } from "./owned-process.ts";
+import {
+  collectLinuxDescendants,
+  command,
+  inspectLinuxDescendants,
+  OwnedProcess,
+  parseLinuxProcStatStartTime,
+} from "./owned-process.ts";
 import { Receipt } from "../receipt.ts";
 import {
   registerCommandRoot,
@@ -245,6 +252,57 @@ test("Linux proc stat reads field 22 after a command with spaces and parentheses
   assert.throws(() => parseLinuxProcStatStartTime("42 (unfinished"), /comm/u);
   assert.throws(() => parseLinuxProcStatStartTime(prefix), /starttime/u);
   assert.throws(() => parseLinuxProcStatStartTime(`${prefix} 22x 23`), /starttime/u);
+});
+
+test("Linux descendant capture and batched inspection track transitive children and detect PID reuse", async (): Promise<void> => {
+  const procDir = await mkdtemp(join(tmpdir(), "2026-12-linux-proc-"));
+  const writeStat = async (
+    pid: number,
+    ppid: number,
+    comm: string,
+    startTime: string,
+  ): Promise<void> => {
+    await mkdir(join(procDir, String(pid)), { recursive: true });
+    const rest = "5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21";
+    await writeFile(
+      join(procDir, String(pid), "stat"),
+      `${pid} (${comm}) S ${ppid} ${rest} ${startTime} 23\n`,
+    );
+  };
+  try {
+    await writeStat(100, 1, "root-daemon", "1000");
+    await writeStat(101, 100, "child (io) 1", "1010");
+    await writeStat(102, 101, "grandchild", "1020");
+    await writeStat(200, 1, "unrelated", "2000");
+    await mkdir(join(procDir, "300"), { recursive: true }); // exited between readdir and readFile
+    await writeFile(join(procDir, "uptime"), "123.45 67.89\n");
+
+    const captured = collectLinuxDescendants(100, procDir);
+    assert.deepEqual(
+      [...captured.entries()],
+      [
+        [101, "linux:101:1010"],
+        [102, "linux:102:1020"],
+      ],
+    );
+
+    assert.deepEqual(inspectLinuxDescendants(captured, procDir), [
+      { pid: 101, identityMatches: true },
+      { pid: 102, identityMatches: true },
+    ]);
+
+    // Exited child clears while reused grandchild PID is flagged as changed identity.
+    await rm(join(procDir, "101"), { recursive: true });
+    await writeStat(102, 1, "reused-worker", "9999");
+    assert.deepEqual(inspectLinuxDescendants(captured, procDir), [
+      { pid: 102, identityMatches: false },
+    ]);
+
+    await rm(join(procDir, "102"), { recursive: true });
+    assert.deepEqual(inspectLinuxDescendants(captured, procDir), []);
+  } finally {
+    await rm(procDir, { recursive: true, force: true });
+  }
 });
 
 test("owned daemon records real start, PID and terminal signal in its registered root", async (): Promise<void> => {

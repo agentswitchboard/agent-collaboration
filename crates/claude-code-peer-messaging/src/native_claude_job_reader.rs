@@ -47,6 +47,38 @@ impl Default for NativeClaudeJobReader {
         Self::for_executable(PathBuf::from("claude"))
     }
 }
+fn is_rex_env_key(key: &std::ffi::OsStr) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        key.as_bytes().starts_with(b"REX_")
+    }
+    #[cfg(not(unix))]
+    {
+        key.to_string_lossy().starts_with("REX_")
+    }
+}
+
+pub(crate) fn strip_rex_env_std(command: &mut std::process::Command) {
+    let explicit: Vec<std::ffi::OsString> = command
+        .get_envs()
+        .filter(|&(key, value)| value.is_some() && is_rex_env_key(key))
+        .map(|(key, _)| key.to_os_string())
+        .collect();
+    for key in explicit {
+        command.env_remove(key);
+    }
+    for (key, _) in std::env::vars_os() {
+        if is_rex_env_key(&key) {
+            command.env_remove(key);
+        }
+    }
+}
+
+pub(crate) fn strip_rex_env_tokio(command: &mut tokio::process::Command) {
+    strip_rex_env_std(command.as_std_mut());
+}
+
 impl NativeClaudeJobReader {
     /// Trusted Host composition selects this executable; no API request can supply it.
     #[must_use]
@@ -61,8 +93,18 @@ impl NativeClaudeJobReader {
     pub async fn read_background_jobs(
         &self,
     ) -> Result<NativeClaudeJobInventory, NativeClaudeJobReadError> {
+        self.read_on_clock(&router_clock::SystemRuntimeClock::new())
+            .await
+    }
+
+    async fn read_on_clock(
+        &self,
+        clock: &dyn router_clock::RuntimeClock,
+    ) -> Result<NativeClaudeJobInventory, NativeClaudeJobReadError> {
         use NativeClaudeJobReadError::Unavailable;
-        let mut child = tokio::process::Command::new(&self.executable)
+        let mut command = tokio::process::Command::new(&self.executable);
+        strip_rex_env_tokio(&mut command);
+        let mut child = command
             .args(["agents", "--json", "--all"])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -84,7 +126,7 @@ impl NativeClaudeJobReader {
         };
         // Cancellation kills this child on drop; Tokio's Unix reaper is best-effort.
         // On ordinary timeout/limit/error, explicitly await only this child's settlement.
-        let observed = tokio::time::timeout(self.timeout, async {
+        let observed = router_clock::timeout(clock, self.timeout, async {
             tokio::try_join!(
                 read_bounded(stdout, self.stdout_limit),
                 read_bounded(stderr, self.stderr_limit),

@@ -1,5 +1,7 @@
 # Private Tailnet MCP and board verification
 
+On macOS, run `scripts/cargo_debug_signing_runner.sh --sign-only target/debug/codex-router-tailnet-verification-host` after each build, before recording hashes or launching debug executables directly.
+
 **Draft: real-target journeys remain unobserved.** Use only after the caller declares the current normal signed artifacts and a live-run allocation. Loading this recipe grants no Host, SSH, Serve, profile, native/model or fault action. A frozen source tree, fixture tests, ping or a compiler lease is not that declaration.
 
 The outcome comes from [Tailnet Specification R1–R7](../../../../docs/specs/2026-10-16-tailnet-collaboration/specification.md), its [Requirements](../../../../docs/specs/2026-10-16-tailnet-collaboration/requirements.md) and [HTTP Program Design](../../../../docs/specs/2026-10-16-tailnet-collaboration/program-design.md). Each permitted peer must reach the other Host’s own board store through private HTTPS. The Host remains unprivileged; existing Origin checks remain enforced. Each Host owns its foreground Serve child and session, while production and unrelated configuration remain protected.

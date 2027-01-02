@@ -1,7 +1,13 @@
 //! Standalone terminal session picker.
 
 fn main() {
-    // First, before any runtime, thread or client: this process's TLS provider.
+    #[cfg(all(target_os = "macos", debug_assertions))]
+    if let Err(error) = switchboard_local_peer_auth::OwnProgram::Sessions.require_signed_debug_self(
+        std::env::var_os("GITHUB_ACTIONS").is_some_and(|value| value == "true"),
+    ) {
+        eprintln!("{error}");
+        std::process::exit(2);
+    }
     if let Err(conflict) = switchboard_outbound_tls::install_post_quantum_tls_provider() {
         eprintln!("{conflict}");
         std::process::exit(2);

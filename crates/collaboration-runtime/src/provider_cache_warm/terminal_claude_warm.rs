@@ -1,10 +1,12 @@
 //! Terminal peers have no managed owner. Track a single outstanding warm input per live CLI.
-use super::{WARM_PROMPT_TEXT, machine_instant, warm_history::HISTORY_WINDOW as WINDOW};
+use super::{
+    WARM_PROMPT_TEXT, machine_instant, warm_history::HISTORY_WINDOW as WINDOW, warm_instant,
+};
 use futures_util::future::BoxFuture;
 use provider_session_machines::{
     MonotonicInstant,
     cache_warm_policy::{
-        CacheWarmPolicyCell, PolicyWarmCadence, WarmFireDecision, WarmScheduleDecision,
+        CacheWarmPolicyCell, PolicyWarmCadence, WarmFireDecision, WarmInstant, WarmScheduleDecision,
     },
 };
 use router_clock::RuntimeClock;
@@ -67,7 +69,7 @@ pub trait TerminalKeepWarmPolicyPort: Send + Sync {
 struct SubmittedWarm {
     input: InputId,
     warm_submitted_utc: i64,
-    warm_submitted_mono: MonotonicInstant,
+    warm_submitted: WarmInstant,
 }
 
 struct TerminalActivity {
@@ -98,8 +100,8 @@ impl TerminalActivity {
     fn observe(
         &mut self,
         peer: &TerminalPeerSnapshot,
-        at: MonotonicInstant,
-        initial: Option<MonotonicInstant>,
+        at: WarmInstant,
+        initial: Option<WarmInstant>,
     ) {
         match peer.status {
             TerminalPeerStatus::Busy => {
@@ -115,7 +117,7 @@ impl TerminalActivity {
             && !self.warm_in_flight.as_ref().is_some_and(|warm| {
                 peer.status_updated_at
                     .is_some_and(|stamp| stamp > warm.warm_submitted_utc)
-                    || at >= warm.warm_submitted_mono.after(WARM_IN_FLIGHT_SETTLE_GRACE)
+                    || at.elapsed_since(warm.warm_submitted) >= WARM_IN_FLIGHT_SETTLE_GRACE
             })
         {
             return;
@@ -129,15 +131,12 @@ impl TerminalActivity {
         self.cell.turn_ended(initial.unwrap_or(at));
         self.retry_attempt = 0;
         self.owed = None;
-        self.next = Some(at);
+        self.next = Some(at.mono);
     }
 
-    fn prepare(
-        &mut self,
-        now: MonotonicInstant,
-        policy: Option<PolicyWarmCadence>,
-    ) -> Option<InputId> {
-        if self.busy || self.warm_in_flight.is_some() || self.next.is_none_or(|due| now < due) {
+    fn prepare(&mut self, now: WarmInstant, policy: Option<PolicyWarmCadence>) -> Option<InputId> {
+        if self.busy || self.warm_in_flight.is_some() || self.next.is_none_or(|due| now.mono < due)
+        {
             return None;
         }
         self.next = None;
@@ -151,7 +150,7 @@ impl TerminalActivity {
             self.next = None;
             return None;
         };
-        if now < at {
+        if now.mono < at {
             self.next = Some(at);
             return None;
         }
@@ -243,22 +242,17 @@ impl TerminalClaudeWarmCoordinator {
             let prior = previous
                 .remove(&key)
                 .filter(|state| state.started_at == peer.started_at);
-            let now = machine_instant(self.clock.as_ref());
+            let now = warm_instant(self.clock.as_ref());
             let utc = self.clock.utc_now().timestamp();
             let initial = peer
                 .status_updated_at
                 .filter(|at| prior.is_none() && *at >= peer.started_at && *at <= utc)
-                .map(|at| {
-                    MonotonicInstant::from_elapsed(
-                        now.elapsed()
-                            .saturating_sub(Duration::from_secs(utc.abs_diff(at))),
-                    )
-                });
+                .map(|at| now.before(Duration::from_secs(utc.abs_diff(at))));
             let mut state = prior.unwrap_or_else(|| TerminalActivity::new(peer.started_at));
             state.observe(&peer, now, initial);
             if peer.status == TerminalPeerStatus::Idle
                 && state.warm_in_flight.is_none()
-                && state.next.is_some_and(|due| now >= due)
+                && state.next.is_some_and(|due| now.mono >= due)
             {
                 let policy = match state.cached {
                     Some(cached) => cached,
@@ -286,7 +280,7 @@ impl TerminalClaudeWarmCoordinator {
                         }
                     },
                 };
-                if let Some(input) = state.prepare(machine_instant(self.clock.as_ref()), policy) {
+                if let Some(input) = state.prepare(warm_instant(self.clock.as_ref()), policy) {
                     self.submit(&key, &mut state, input).await;
                 }
             }
@@ -306,15 +300,12 @@ impl TerminalClaudeWarmCoordinator {
                 state.warm_in_flight = Some(SubmittedWarm {
                     input,
                     warm_submitted_utc,
-                    warm_submitted_mono: machine_instant(self.clock.as_ref()),
+                    warm_submitted: warm_instant(self.clock.as_ref()),
                 });
             }
             TerminalWarmWriteOutcome::Busy | TerminalWarmWriteOutcome::Unavailable => {
                 state.cell.warm_refused(&input);
-                state.next = state
-                    .cached
-                    .flatten()
-                    .map(|policy| machine_instant(self.clock.as_ref()).after(policy.every));
+                state.next = None;
                 tracing::debug!(event = "keep_warm_refused", session = %key, reason = "terminal unavailable or busy");
             }
         }

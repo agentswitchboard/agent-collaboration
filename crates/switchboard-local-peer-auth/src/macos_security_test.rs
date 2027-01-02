@@ -37,10 +37,6 @@ fn signature_flags_and_live_status_must_both_pass() {
 #[test]
 fn signed_runner_and_live_guest_have_runtime_hard_and_kill() {
     use super::*;
-    #[expect(unsafe_code, reason = "SecCode.h ABI for observation of this process")]
-    unsafe extern "C" {
-        fn SecCodeCopySelf(flags: u32, out: Output) -> i32;
-    }
     let output = std::process::Command::new("codesign")
         .arg("-dvvv")
         .arg(std::env::current_exe().unwrap())
@@ -357,5 +353,17 @@ extendedKeyUsage=codeSigning
         );
         let bytes = path.as_os_str().as_bytes();
         assert!(matches!(verify_file(bytes, &rule), Err(Rejected)));
+    }
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn current_process_requires_its_own_debug_identifier() {
+    assert!(
+        crate::verify_current_debug_process(crate::OwnProgram::Router.debug_identifier()).is_err()
+    );
+    if std::env::var_os("GITHUB_ACTIONS").is_none_or(|value| value != "true") {
+        crate::verify_current_debug_process("dev.shravansunder.test.switchboard_local_peer_auth")
+            .unwrap();
     }
 }

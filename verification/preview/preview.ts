@@ -15,9 +15,16 @@ import {
   required,
   switchboardPersonReportSchema,
 } from "../release/release-schemas.ts";
-import { initializeRoot, signInInstructions } from "./preview-accounts.ts";
+import { initializeRoot, requireDurablePlace, signInInstructions } from "./preview-accounts.ts";
 import { requiredChecksForCheckouts } from "./preview-required.ts";
-import { buildRouter, findWebsite, saveBuildReceipt } from "./preview-build.ts";
+import {
+  buildRouter,
+  defaultRouterStageCacheRoot,
+  findWebsite,
+  saveBuildReceipt,
+  stageRouterBinaries,
+  type VerifySigned,
+} from "./preview-build.ts";
 import {
   lockCentral,
   newCentralRoot,
@@ -148,38 +155,48 @@ interface Candidate {
   readonly tui: TuiBuild | undefined;
 }
 
-function prepareCandidate(options: Options, stateDirectory: string): Candidate {
+export interface PreviewOverrides {
+  readonly routerStageCacheRoot?: string;
+  readonly findWebsite?: typeof findWebsite;
+  readonly buildRouter?: typeof buildRouter;
+  readonly verifySigned?: VerifySigned;
+  readonly newCentralRoot?: typeof newCentralRoot;
+  readonly initializeCentral?: typeof initializeCentral;
+}
+
+export function prepareCandidate(
+  options: Options,
+  stateDirectory: string,
+  deps: PreviewOverrides = {},
+): Candidate {
   const allowDirty = options["allow-dirty"] === true;
-  const website = findWebsite({
+  const website = (deps.findWebsite ?? findWebsite)({
     say,
     switchboardDir: resolve(required(options["switchboard-dir"], "switchboard-dir")),
     allowDirty,
   });
-  const tuiDir = options["tui-dir"];
-  const binDir = options["tui-bin-dir"];
+  const tuiDir = options["tui-dir"] === undefined ? undefined : resolve(options["tui-dir"]);
+  const binDir = options["tui-bin-dir"] === undefined ? undefined : resolve(options["tui-bin-dir"]);
   const tui =
-    tuiDir === undefined && binDir === undefined
-      ? undefined
-      : prepareTui({
-          tuiDir: tuiDir === undefined ? undefined : resolve(tuiDir),
-          binDir: binDir === undefined ? undefined : resolve(binDir),
-          stateDirectory,
-          allowDirty,
-        });
-  const router = buildRouter({
+    tuiDir !== undefined || binDir !== undefined
+      ? prepareTui({ tuiDir, binDir, stateDirectory, allowDirty })
+      : undefined;
+  const router = (deps.buildRouter ?? buildRouter)({
     say,
     routerDir: resolve(options["router-dir"] ?? defaultRouterDir),
     reuseBuilt: options["reuse-built"] === true,
     allowDirty,
   });
-  saveBuildReceipt(stateDirectory, router.receipt);
+  const cacheRoot = deps.routerStageCacheRoot ?? defaultRouterStageCacheRoot();
+  const staged = stageRouterBinaries(router, cacheRoot, { verifySigned: deps.verifySigned });
+  saveBuildReceipt(stateDirectory, staged.receipt);
   return {
     checkouts: {
-      router: router.checkout,
+      router: staged.checkout,
       website: website.checkout,
       ...(tui === undefined ? {} : { tui: tui.checkout }),
     },
-    binaries: router.binaries,
+    binaries: staged.binaries,
     signInHost: website.signInHost,
     tui,
   };
@@ -188,6 +205,10 @@ function prepareCandidate(options: Options, stateDirectory: string): Candidate {
 async function up(options: Options, requested: string): Promise<ReadyState> {
   const startedAt = new Date(runtimeClock.wallNow()).toISOString();
   const providers = liveProviders(options);
+  const durable = (value: string | undefined): string | undefined =>
+    value === undefined ? undefined : requireDurablePlace(resolve(value));
+  const macARoot = durable(options["mac-a-root"]);
+  const macBRoot = durable(options["mac-b-root"]);
   const root = options["central-root"];
   const warm = root === undefined ? undefined : warmCentralAt(root);
   const centralRoot = warm?.storage;
@@ -227,7 +248,7 @@ async function up(options: Options, requested: string): Promise<ReadyState> {
         providers,
         signInHost: candidate.signInHost,
         tui: candidate.tui,
-        lastingRoots: { "mac-a": options["mac-a-root"], "mac-b": options["mac-b-root"] },
+        lastingRoots: { "mac-a": macARoot, "mac-b": macBRoot },
         ports,
         say,
       });
@@ -480,7 +501,7 @@ async function runAll(options: Options): Promise<boolean> {
   return report(state, evidence, result, await takeDown(state));
 }
 
-async function main(args: readonly string[]): Promise<boolean> {
+export async function main(args: readonly string[], deps: PreviewOverrides = {}): Promise<boolean> {
   const { values: cli, positionals } = readOptions(args);
   const [command, ...rest] = positionals;
   if (cli.help === true || command === undefined || rest.length > 0) {
@@ -525,15 +546,16 @@ async function main(args: readonly string[]): Promise<boolean> {
     case "run":
       return runAll(values);
     case "init-central": {
-      const root = newCentralRoot(required(values.root ?? values["central-root"], "root"));
-      const candidate = prepareCandidate(values, root);
+      const makeRoot = deps.newCentralRoot ?? newCentralRoot;
+      const root = makeRoot(required(values.root ?? values["central-root"], "root"));
+      const candidate = prepareCandidate(values, root, deps);
       const controller = new AbortController();
       const stop = (): void => controller.abort();
       process.once("SIGINT", stop);
       process.once("SIGTERM", stop);
       try {
         process.stdout.write(
-          await initializeCentral(
+          await (deps.initializeCentral ?? initializeCentral)(
             root,
             candidate.binaries.codexRouter.path,
             candidate.signInHost,
@@ -548,7 +570,8 @@ async function main(args: readonly string[]): Promise<boolean> {
       return true;
     }
     case "init-root": {
-      const made = initializeRoot(resolve(required(values.root, "root")));
+      const root = requireDurablePlace(resolve(required(values.root, "root")));
+      const made = initializeRoot(root);
       const routerDir = resolve(values["router-dir"] ?? defaultRouterDir);
       process.stdout.write(signInInstructions(made, routerDir));
       return true;

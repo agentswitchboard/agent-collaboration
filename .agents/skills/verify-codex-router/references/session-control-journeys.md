@@ -1,5 +1,7 @@
 # 11a session control on a private Router root
 
+On macOS, run `scripts/cargo_debug_signing_runner.sh --sign-only <path>...` after each build, before recording hashes or launching debug executables directly.
+
 These cases use ordinary MCP against the owning debug Host on a private Router root, with a bidirectional ACP observation at the provider pipe (for Cursor ACP; legacy Claude ACP is retired in `DEL-11`). Native Claude Agent SDK (`ProviderTransport::LocalProtocol`) does not use the ACP pipe preload gate; use [Claude Native SDK journeys](claude-sdk-journeys.md) (`verification/observations/providers/claude-sdk/claude-sdk-live.ts`) for live Claude SDK verification. The adopted outcome is in the Session Control Verification Design under **Planned: verification scripts on the debug Router**. The private root and induced silence are authorized deviations from the original launch recipe. A scripted peer decides the fixture pass. A real harness gate run supplies live Router evidence with injected silence. Keep the independent injected-clock O2 evidence for the deadline.
 
 ## Launch and admission

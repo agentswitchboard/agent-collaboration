@@ -1,5 +1,7 @@
 # ACP metadata in the installed Codex client
 
+On macOS, run `scripts/cargo_debug_signing_runner.sh --sign-only <path>...` after each build, before recording hashes or launching debug executables directly.
+
 Use this journey when changing provider SessionItem projection or the Codex app-server face. Adopted outcome: the owner's ACP metadata repair requires useful metadata retained outside assistant prose, genuine transcript content preserved, and installed-client/provider proof. The same projection serves Claude, Cursor and other ACP providers; a passing provider run covers that declared provider, not every ACP implementation.
 
 The entry is installed Codex `--remote` → candidate Host's `router-sessions/<endpoint>.sock` → actual installed ACP provider. `verification/observations/providers/acp/acp-metadata-observation.ts` independently reads the same Session through public `events observe`, `thread/read` and `thread/resume`. It never creates a Session, sends model input, logs in or stops a Host. The operator owns the actual installed-client drive and exact cleanup.

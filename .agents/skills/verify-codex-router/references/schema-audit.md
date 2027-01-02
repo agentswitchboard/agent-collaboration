@@ -1,5 +1,7 @@
 # Schema audit: complete outside-edge recordings
 
+On macOS, run `scripts/cargo_debug_signing_runner.sh --sign-only <path>...` after each build, before recording hashes or launching debug executables directly.
+
 This journey observes the debug Router's live exchanges with Claude and an MCP caller, and checks each captured message against its owner's definition. Managed-Codex wire evidence comes from the N10/N8 fake-server captures; its live edge is a named gap. Capture the connection first; select case messages afterwards. A successfully checked subset does not prove a complete capture.
 
 **Status: draft / historical for Claude ACP; the complete live matrix remains unverified.** Legacy Claude ACP (`@agentclientprotocol/claude-agent-acp`, `prepare_claude_launch`, `--claude-acp-executable`) was retired in `DEL-11`; live Claude verification now uses [Claude Native SDK journeys](claude-sdk-journeys.md). The Claude ACP preload instructions below remain only as historical reference for archived D0 recordings. Driver entry contracts are described below; require their frozen delivered version and real composition checks before using the route as proof. A partial live success does not qualify the remaining actions. Do not infer launch flags or use an unrelated driver's defaults to fill those gaps.

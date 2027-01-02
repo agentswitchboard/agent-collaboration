@@ -1,7 +1,6 @@
 //! Running Router executable version and bounded launch-path observations.
 
-use std::path::PathBuf;
-use std::time::Duration;
+use std::{path::PathBuf, time::Duration};
 
 pub use collaboration_protocol::RouterExecutableRelation;
 use tokio::sync::watch;
@@ -154,6 +153,7 @@ fn executable_file_identity(path: &std::path::Path) -> std::io::Result<Executabl
 
 async fn installed_version(path: &std::path::Path) -> Result<String, VersionProbeError> {
     let mut command = tokio::process::Command::new(path);
+    codex_native_integration::strip_rex_env_tokio(&mut command);
     command.arg("--version").kill_on_drop(true);
     let output = tokio::time::timeout(INSTALLED_VERSION_TIMEOUT, command.output())
         .await

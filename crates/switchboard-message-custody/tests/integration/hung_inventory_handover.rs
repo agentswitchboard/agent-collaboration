@@ -262,6 +262,9 @@ async fn hung_codex_list_still_delivers_direct_and_board_notices_at_the_mark() {
         .await
         .unwrap();
     let failures = stop(running).await;
+    verify_all_direct_and_board_delivered(&database, &offered)
+        .await
+        .unwrap();
 
     assert!(
         served_at.saturating_duration_since(mark) < MINUTE,
@@ -311,6 +314,9 @@ async fn all_lists_readable_delivers_direct_and_board_notices_immediately_at_the
         .await
         .unwrap();
     let failures = stop(running).await;
+    verify_all_direct_and_board_delivered(&database, &offered)
+        .await
+        .unwrap();
 
     assert_eq!(
         served_at.saturating_duration_since(mark),

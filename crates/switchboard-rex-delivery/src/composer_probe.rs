@@ -1,6 +1,8 @@
 //! Is the program's input line surely empty? Asked of the styled screen, never of its text alone:
 //! a suggestion and a draft can read the same, but only a suggestion is dim. Anything that does
-//! not match a recorded shape is not empty. Never retain the screen.
+//! not match a recorded shape (or a ruled composer whose single overlaid rule matches its clean
+//! sibling's width with a strict OSC 52 tail and enough intact rule cells) is not empty. Never
+//! retain the screen.
 use crate::{
     domain::{ComposerState, RexInteractiveHarness, RexNudgeKind},
     styled_screen::{Cell, Colour, Position, StyledScreen},
@@ -9,6 +11,7 @@ use crate::{
 const CLAUDE_PROMPT: char = '❯';
 const RULE: char = '─';
 const SHORTEST_RULE: usize = 8;
+const MIN_INTACT_RULE: usize = 4;
 /// Prompt character and the blank after it.
 const PROMPT_WIDTH: usize = 2;
 /// Claude shows this hint when the line speaks to one of its helpers instead of the chat.
@@ -154,38 +157,138 @@ fn input_row(screen: &StyledScreen, row: usize) -> Option<InputRow<'_>> {
 
 /// The rows between the rule above the cursor and the rule below it.
 fn ruled_input(screen: &StyledScreen) -> Option<Vec<InputRow<'_>>> {
-    let cursor = screen.cursor.row;
-    let top = screen
-        .rows
-        .get(..cursor)?
+    let (top, below) = composer_rule_bounds(screen)?;
+    (top + 1..below).map(|row| input_row(screen, row)).collect()
+}
+
+fn trimmed_width(row: &[Cell]) -> usize {
+    row.iter()
+        .rposition(|cell| !cell.is_blank())
+        .map_or(0, |last| last + 1)
+}
+
+fn is_rule_cell(cell: &Cell) -> bool {
+    cell.glyph == RULE && !cell.dim
+}
+
+fn is_claude_chat_name_suffix(cells: &[Cell]) -> bool {
+    let trailing = cells
         .iter()
-        .rposition(|row| is_rule(row))?;
-    let below = screen
-        .rows
-        .get(cursor + 1..)?
-        .iter()
-        .position(|row| is_rule(row))?;
-    (top + 1..cursor + 1 + below)
-        .map(|row| input_row(screen, row))
-        .collect()
+        .rev()
+        .take_while(|cell| is_rule_cell(cell))
+        .count();
+    if trailing == 0 {
+        return false;
+    }
+    let Some(middle) = cells
+        .len()
+        .checked_sub(trailing)
+        .and_then(|end| cells.get(..end))
+    else {
+        return false;
+    };
+    let name: String = middle.iter().map(|cell| cell.glyph).collect();
+    name.strip_prefix(' ')
+        .and_then(|name| name.strip_suffix(' '))
+        .is_some_and(|name| !name.trim().is_empty() && !name.starts_with('@'))
 }
 
 /// A full-width line, which Claude may end with the chat's name. Claude's list of all sessions
 /// has a line for starting a new one between dim rules, so a dim rule is none.
-fn is_rule(row: &[Cell]) -> bool {
-    let drawn = row
+fn clean_rule_width(row: &[Cell]) -> Option<usize> {
+    let width = trimmed_width(row);
+    let cells = row.get(..width)?;
+    let drawn = cells.iter().take_while(|cell| is_rule_cell(cell)).count();
+    if drawn < SHORTEST_RULE {
+        return None;
+    }
+    let rest = cells.get(drawn..).unwrap_or_default();
+    (rest.is_empty() || is_claude_chat_name_suffix(rest)).then_some(width)
+}
+
+fn is_osc52_tail_char(glyph: char) -> bool {
+    glyph.is_ascii_alphanumeric()
+        || matches!(glyph, '+' | '/' | '=' | ';' | ']' | '\\' | '-' | '_' | '?')
+}
+
+/// One horizontal rule partially overwritten in place by a split OSC 52 clipboard tail, paired
+/// against a clean sibling rule of the same trimmed width.
+fn is_osc52_corrupted_rule(row: &[Cell], expected_width: usize) -> bool {
+    let width = trimmed_width(row);
+    if width != expected_width || width < SHORTEST_RULE {
+        return false;
+    }
+    let Some(cells) = row.get(..width) else {
+        return false;
+    };
+    // Shape A: prefix overlay at column 0, including optional Claude renamed-chat suffix.
+    let overlay_len = cells
         .iter()
-        .take_while(|cell| cell.glyph == RULE && !cell.dim)
+        .take_while(|cell| is_osc52_tail_char(cell.glyph))
         .count();
-    let name: String = row.iter().skip(drawn).map(|cell| cell.glyph).collect();
-    let name = name.trim_end();
-    drawn >= SHORTEST_RULE
-        && (name.is_empty()
-            || name
-                .strip_suffix(RULE)
-                .map(|name| name.trim_end_matches(RULE))
-                .and_then(|name| name.strip_prefix(' ')?.strip_suffix(' '))
-                .is_some_and(|name| !name.trim().is_empty() && !name.starts_with('@')))
+    if overlay_len > 0 {
+        let rest = cells.get(overlay_len..).unwrap_or_default();
+        let intact = rest.iter().take_while(|cell| is_rule_cell(cell)).count();
+        let tail = rest.get(intact..).unwrap_or_default();
+        if intact >= MIN_INTACT_RULE && (tail.is_empty() || is_claude_chat_name_suffix(tail)) {
+            return true;
+        }
+    }
+    // Shape B: single contiguous middle or right-edge overlay after leading non-dim ─.
+    let leading = cells.iter().take_while(|cell| is_rule_cell(cell)).count();
+    let after_leading = cells.get(leading..).unwrap_or_default();
+    let trailing = after_leading
+        .iter()
+        .rev()
+        .take_while(|cell| is_rule_cell(cell))
+        .count();
+    let Some(overlay_end) = after_leading.len().checked_sub(trailing) else {
+        return false;
+    };
+    let overlay = after_leading.get(..overlay_end).unwrap_or_default();
+    leading > 0
+        && !overlay.is_empty()
+        && leading.max(trailing) >= MIN_INTACT_RULE
+        && overlay.iter().all(|cell| is_osc52_tail_char(cell.glyph))
+}
+
+fn composer_rule_bounds(screen: &StyledScreen) -> Option<(usize, usize)> {
+    let cursor = screen.cursor.row;
+    let below_start = cursor.checked_add(1)?;
+    let above = screen.rows.get(..cursor)?;
+    let below_rows = screen.rows.get(below_start..)?;
+    let top_clean = above
+        .iter()
+        .enumerate()
+        .rev()
+        .find_map(|(row, cells)| clean_rule_width(cells).map(|width| (row, width)));
+    let below_clean = below_rows.iter().enumerate().find_map(|(offset, cells)| {
+        clean_rule_width(cells).map(|width| (below_start + offset, width))
+    });
+    if let (Some((top, top_width)), Some((below, below_width))) = (top_clean, below_clean)
+        && top_width == below_width
+    {
+        return Some((top, below));
+    }
+    if let Some((top, width)) = top_clean
+        && let Some(offset) = below_rows
+            .iter()
+            .position(|cells| is_osc52_corrupted_rule(cells, width))
+    {
+        return Some((top, below_start + offset));
+    }
+    if let Some((below, width)) = below_clean
+        && let Some(top) = above
+            .iter()
+            .rposition(|cells| is_osc52_corrupted_rule(cells, width))
+        && top_clean.is_none_or(|(clean_top, _)| top > clean_top)
+    {
+        return Some((top, below));
+    }
+    match (top_clean, below_clean) {
+        (Some((top, _)), Some((below, _))) => Some((top, below)),
+        _ => None,
+    }
 }
 
 /// Codex draws a coloured band instead of rules when the terminal tells it its colours, as the

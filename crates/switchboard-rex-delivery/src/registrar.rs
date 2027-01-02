@@ -31,7 +31,33 @@ pub(crate) enum BoundRun {
     Ended,
     Unknown,
 }
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LiveTerminalPresence {
+    Live,
+    Absent,
+    Unknown,
+}
+
 impl RexServices {
+    /// An unreadable pane store or process cannot establish that it is safe to resume.
+    pub async fn live_terminal_status(&self, session: &SessionRef) -> LiveTerminalPresence {
+        use LiveTerminalPresence::{Absent, Live, Unknown};
+        if !self.registry.ensure_loaded(self.process.owner_uid()).await {
+            return Unknown;
+        }
+        let Some(binding) = self.registry.get(session) else {
+            return Absent;
+        };
+        match self.run_of(&binding).await {
+            BoundRun::Ended => Absent,
+            BoundRun::Unknown => Unknown,
+            BoundRun::StillRuns => match self.open_chat_of(&binding).await {
+                OpenChat::Is(other) if other != session.session_id => Absent,
+                OpenChat::NoAnswer => Unknown,
+                OpenChat::Is(_) | OpenChat::NeverTold => Live,
+            },
+        }
+    }
     /// The same run of the program, or another one: the system reuses process numbers.
     pub(crate) async fn run_of(&self, binding: &VerifiedRexBinding) -> BoundRun {
         match self.process.started_at(binding.harness_pid).await {
@@ -166,10 +192,20 @@ impl RexBindingRegistrar {
     ) -> Option<VerifiedRexBinding> {
         let services = &self.services;
         let live = services.registry.get(&request.session)?;
+        let harness_ancestry_ok = ancestors
+            .iter()
+            .position(|&pid| pid == live.harness_pid)
+            .is_some_and(|harness_index| {
+                !services.process.router_pid().is_some_and(|router_pid| {
+                    ancestors
+                        .get(..=harness_index)
+                        .is_some_and(|between| between.contains(&router_pid))
+                })
+            });
         let holds = live.harness == request.harness
             && live.target.server.uri == request.server
             && live.target.rex_block_id.as_str() == request.block
-            && ancestors.contains(&live.harness_pid)
+            && harness_ancestry_ok
             && services.run_of(&live).await == BoundRun::StillRuns;
         holds.then_some(live)
     }
@@ -200,7 +236,14 @@ impl RexBindingRegistrar {
         if fg.pid <= 0 || fg.user_id != owner_uid || !request.harness.accepts(&fg) {
             return Err(Failure::OtherProgramInPane);
         }
-        if !ancestors.contains(&fg.pid) {
+        let Some(fg_index) = ancestors.iter().position(|&pid| pid == fg.pid) else {
+            return Err(Failure::ChatNotInPane);
+        };
+        if services.process.router_pid().is_some_and(|router_pid| {
+            ancestors
+                .get(..=fg_index)
+                .is_some_and(|between| between.contains(&router_pid))
+        }) {
             return Err(Failure::ChatNotInPane);
         }
         let harness_started_at_ms = match services.process.started_at(fg.pid).await {
