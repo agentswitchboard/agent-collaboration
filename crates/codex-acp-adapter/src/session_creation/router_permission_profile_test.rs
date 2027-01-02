@@ -317,6 +317,24 @@ fn each_mode_grants_scratch_and_its_own_tool_locations() {
 }
 
 #[test]
+fn mbx_writes_session_shims_without_widening_shared_shim_access() {
+    for (access, name) in [
+        (RouterAccess::WorkspaceWrite, "router-workspace-write"),
+        (RouterAccess::WriteRestricted, "router-write-restricted"),
+    ] {
+        let config = profile(access).native_config();
+        assert_eq!(
+            config["shell_environment_policy.set.MBX_SHIMS_DIR"],
+            format!("{SCRATCH}/.cache/mbx/shims")
+        );
+        assert_eq!(
+            filesystem(&config, name)[&format!("{HOME}/Library/Caches/mbx/shims")],
+            "read"
+        );
+    }
+}
+
+#[test]
 fn workspace_write_withholds_system_temporary_directories_and_uses_short_scope_temp() {
     // Arrange
     let workspace = profile(RouterAccess::WorkspaceWrite).native_config();

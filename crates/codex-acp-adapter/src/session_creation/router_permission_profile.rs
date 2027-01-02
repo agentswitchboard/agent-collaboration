@@ -385,6 +385,7 @@ impl RouterSessionProfile {
         for (variable, cache) in [
             ("pnpm_config_cache_dir", "pnpm"),
             ("BAZELISK_HOME", "bazelisk"),
+            ("MBX_SHIMS_DIR", "mbx/shims"),
             ("UV_CACHE_DIR", "uv"),
             ("UV_TOOL_DIR", "uv-tools"),
         ] {

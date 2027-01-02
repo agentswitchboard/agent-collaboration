@@ -5,7 +5,7 @@ use collaboration_protocol::{
     ConversationOperationFailure, ConversationOperationFailureKind, OperationId,
 };
 use futures_util::{SinkExt, StreamExt, future::BoxFuture};
-use router_clock::ManualClock;
+use router_clock::{ClockNow, ManualClock};
 use tokio::net::{UnixListener, UnixStream};
 use tokio_tungstenite::{
     WebSocketStream,
@@ -293,6 +293,70 @@ fn denial(review: &str, action: Value) -> Value {
 }
 
 #[tokio::test]
+async fn guardian_executor_times_out_a_stalled_delivery_then_dispatches_again_and_stops() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("backend.sock");
+    let listener = UnixListener::bind(&path).unwrap();
+    let clock = Arc::new(ManualClock::new("2030-01-01T10:00:00Z".parse().unwrap()));
+    let holder = Arc::new(UnmaterializedThreadHolder::with_managed_access(Arc::new(
+        ManagedThread,
+    )));
+    let mut custody = NativeApprovalPeer::attach(holder.approvals(), clock.clone());
+    let generation = approval_command().generation;
+    let gate = NativeGenerationGate::default();
+    gate.activate(generation.clone(), path, Some(Arc::new(test_schemas(true))))
+        .unwrap();
+    let shutdown = CancellationToken::new();
+    start_guardian_executor(&holder, gate, clock.clone(), shutdown.clone()).unwrap();
+    let mut turn = holder
+        .approvals()
+        .accept_turn(&generation, "managed", RESUMED_TURN)
+        .unwrap();
+    for review in ["stalled", "next"] {
+        let notice = denial(
+            review,
+            json!({"type":"command","source":"shell","command":"pwd","cwd":"/work"}),
+        );
+        assert!(codex_acp_adapter::CodexTurn::observe_guardian_review(
+            Some(&mut turn),
+            &notice
+        ));
+        let ask = custody.asks.try_recv().unwrap();
+        let _ = custody.decide(&ask, 1);
+    }
+
+    // Leave the first peer connected without answering its initialization.
+    let (stream, _) = listener.accept().await.unwrap();
+    let mut stalled = tokio_tungstenite::accept_async(stream).await.unwrap();
+    receive_request(&mut stalled, "initialize").await;
+    let deadline = clock.monotonic_now().after(Duration::from_secs(60));
+    assert!(clock.has_not_due_check_now(deadline));
+    clock.advance(Duration::from_secs(59)).unwrap();
+    clock.not_due_check_now(deadline).await;
+    clock.advance(Duration::from_secs(1)).unwrap();
+
+    let (stream, _) = listener.accept().await.unwrap();
+    let mut next = tokio_tungstenite::accept_async(stream).await.unwrap();
+    let init = receive_request(&mut next, "initialize").await;
+    send_reply(&mut next, &init, json!({})).await;
+    receive_request(&mut next, "initialized").await;
+    let read = receive_request(&mut next, "thread/read").await;
+    send_reply(
+        &mut next,
+        &read,
+        json!({"thread":{"id":"managed","status":{"type":"active"}}}),
+    )
+    .await;
+    let approval = receive_request(&mut next, "thread/approveGuardianDeniedAction").await;
+    assert_eq!(approval["params"]["event"]["id"], "next");
+    assert!(!holder.host_tasks().is_empty());
+    shutdown.cancel();
+    holder.drain_host_tasks().await;
+    assert!(holder.host_tasks().is_empty());
+    assert!(clock.active_waits().is_empty());
+}
+
+#[tokio::test]
 async fn all_seven_translated_guardian_actions_pass_native_request_validation() {
     let schemas = test_schemas(true);
     let registry = codex_acp_adapter::CodexApprovals::default();
@@ -439,6 +503,9 @@ async fn approval_precedes_one_nudge_and_only_a_confirmed_end_allows_start_after
                     }
                     "turn/start" => {
                         assert_eq!(params["approvalsReviewer"], "auto_review");
+                        assert!(params["input"][0]["text"].as_str().unwrap().contains(
+                            "requesting the same escalated permissions if it requires running outside the sandbox"
+                        ));
                         assert!(
                             params["input"][0]["text"]
                                 .as_str()

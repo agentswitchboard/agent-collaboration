@@ -198,7 +198,7 @@ impl GuardianDelivery<'_> {
         )
         .await?;
         let text = format!(
-            "The parent approved the previously denied action ({}). Proceed with that action now.",
+            "The parent approved the previously denied action ({}). Proceed with that action now, requesting the same escalated permissions if it requires running outside the sandbox.",
             self.command.action_summary
         );
         let input = [json!({"type":"text","text":text})];
