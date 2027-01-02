@@ -4,7 +4,7 @@ use std::{
     collections::BTreeSet,
     ffi::OsStr,
     fs, io,
-    os::unix::{ffi::OsStrExt, fs::MetadataExt},
+    os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
 };
 
@@ -49,13 +49,13 @@ fn inspect(pid: u32, files: &[PathBuf; 3]) -> io::Result<OpenChats> {
 }
 
 pub(super) fn open_holders(db: &Path) -> io::Result<BTreeSet<u32>> {
+    fs::read_dir("/proc/self/fd")?;
     let files = match chat_paths(db) {
         Ok(files) => files,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(BTreeSet::new()),
         Err(error) => return Err(error),
     };
     let mut holders = BTreeSet::new();
-    let uid = fs::metadata("/proc/self")?.uid();
     for process in fs::read_dir("/proc")? {
         let process = process?;
         let Some(pid) = process
@@ -72,14 +72,11 @@ pub(super) fn open_holders(db: &Path) -> io::Result<BTreeSet<u32>> {
                 }
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            // A private profile is owned by this user. Never treat a denied
-            // inspection of one of our own processes as proof it is clear.
-            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
-                match process.metadata() {
-                    Ok(meta) if meta.uid() != uid => continue,
-                    Err(gone) if gone.kind() == io::ErrorKind::NotFound => continue,
-                    _ => return Err(error),
-                }
+            // Even a same-user daemon can deny descriptor access. Our own table must be readable.
+            Err(error)
+                if error.kind() == io::ErrorKind::PermissionDenied && pid != std::process::id() =>
+            {
+                continue;
             }
             Err(error) => return Err(error),
         }
