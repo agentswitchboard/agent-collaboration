@@ -223,6 +223,7 @@ test("unexpectedLinkageLibraries accepts system libraries and flags non-system o
 interface StagedRunnerOverrides {
   readonly sessionsVersion?: string;
   readonly nonArm64Executable?: string;
+  readonly codesignVerifyFailExecutable?: string;
   readonly codesignDvFailExecutable?: string;
   readonly badIdentifierExecutable?: string;
   readonly badTeamExecutable?: string;
@@ -252,6 +253,13 @@ function createStagedValidationHarness(overrides: StagedRunnerOverrides = {}): {
           ? "Mach-O 64-bit executable x86_64"
           : "Mach-O 64-bit executable arm64";
       return { status: 0, stdout: `${command[1]}: ${arch}\n`, stderr: "" };
+    }
+    if (
+      command[0] === "codesign" &&
+      command[1] === "--verify" &&
+      executable === overrides.codesignVerifyFailExecutable
+    ) {
+      return { status: 1, stdout: "", stderr: "a sealed resource is missing or invalid\n" };
     }
     if (command[0] === "codesign" && command[1] === "-dv") {
       if (executable === overrides.codesignDvFailExecutable)
@@ -403,6 +411,23 @@ test("validateStagedRelease fails closed and cleans staging directory on every d
     assert.ok(stagingDir !== undefined, scenario.name);
     assert.equal(existsSync(stagingDir), false, scenario.name);
   }
+});
+
+test("validateStagedRelease rejects a binary failing codesign --verify and cleans staging directory", (): void => {
+  const harness = createStagedValidationHarness({
+    codesignVerifyFailExecutable: "agent-collaboration",
+  });
+  assert.throws(
+    () => validateStagedRelease("0.1.102", "/tmp/archive.tar.gz", harness.runner),
+    (error: unknown) =>
+      error instanceof Error &&
+      /codesign --verify --strict --verbose=2 .*agent-collaboration exited 1: a sealed resource is missing or invalid/.test(
+        error.message,
+      ),
+  );
+  const stagingDir = harness.getStagingDirectory();
+  assert.ok(stagingDir !== undefined);
+  assert.equal(existsSync(stagingDir), false);
 });
 
 test("publisher fetches main and tags and wraps policy refusals before publication", (): void => {
