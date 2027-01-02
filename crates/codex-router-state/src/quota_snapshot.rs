@@ -580,9 +580,19 @@ pub struct SelectorQuotaInput {
     credit_usage_policy: CreditUsagePolicy,
     credit_observation: Option<CreditUsageObservation>,
     suspect_exhausted_credit_suppression: bool,
+    cooldown_until_unix_seconds: Option<u64>,
 }
 
 impl SelectorQuotaInput {
+    pub(crate) fn with_cooldown_until(mut self, until: Option<u64>) -> Self {
+        self.cooldown_until_unix_seconds = until;
+        self
+    }
+    /// Expiry of the active temporary route-band rejection, independent of quota reset.
+    #[must_use]
+    pub fn cooldown_until_unix_seconds(&self) -> Option<u64> {
+        self.cooldown_until_unix_seconds
+    }
     /// Creates selector input.
     #[must_use]
     pub fn new(
@@ -609,6 +619,7 @@ impl SelectorQuotaInput {
             credit_usage_policy: CreditUsagePolicy::Disallow,
             credit_observation: None,
             suspect_exhausted_credit_suppression: false,
+            cooldown_until_unix_seconds: None,
         }
     }
 

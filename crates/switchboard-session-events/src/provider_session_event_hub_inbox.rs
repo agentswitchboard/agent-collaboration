@@ -179,6 +179,7 @@ struct InboxInner {
 
 #[derive(Default)]
 struct InboxState {
+    released: Option<Uuid>,
     incarnation: Option<Uuid>,
     last_applied: Option<u64>,
     /// The highest durable session-log number installed in this session's history. Kept apart
@@ -355,6 +356,23 @@ impl HubSessionInbox {
         created
     }
 
+    /// Fence a departing account while retaining this chat's history and save queue.
+    pub fn release_for_account_switch(&self, old: Uuid) -> Result<(), HubPublicationRefusal> {
+        let mut state = self.state();
+        if state.incarnation != Some(old) {
+            return Err(HubPublicationRefusal::Superseded);
+        }
+        state.released = state.incarnation.take();
+        for entry in state.pending.drain(..) {
+            let _gone = entry.reply.send(Err(HubPublicationRefusal::Superseded));
+        }
+        self.inner.capacity_returned.send_replace(());
+        Ok(())
+    }
+    #[must_use]
+    pub fn released_incarnation(&self) -> Option<Uuid> {
+        self.state().released
+    }
     /// The registry advances the inbox only for the incarnation it replaces.
     /// Displaced offers are answered without touching the history lock.
     pub fn install_incarnation(
@@ -366,12 +384,13 @@ impl HubSessionInbox {
         if state.closed {
             return Err(HubPublicationRefusal::Closed);
         }
-        if state.incarnation != expected {
+        if state.incarnation.or(state.released) != expected {
             return Err(HubPublicationRefusal::Superseded);
         }
         if expected == Some(new) {
             return Ok(());
         }
+        state.released = None;
         state.incarnation = Some(new);
         state.last_applied = None;
         state.displaced_projection = expected.is_some();

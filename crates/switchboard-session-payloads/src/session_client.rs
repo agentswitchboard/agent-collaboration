@@ -178,6 +178,10 @@ wire_object! {
 
 wire_object! {
     pub struct SessionCapabilities {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub current_account_label: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub account_switch_supported: Option<bool>,
         pub agent_program: AgentProgram,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub agent_version: Option<String>,

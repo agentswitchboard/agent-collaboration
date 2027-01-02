@@ -204,6 +204,7 @@ pub(super) async fn numbered_wait_events(
             | SessionLogEventPayload::ItemInterrupted { .. }
             | SessionLogEventPayload::Refilled { .. }
             | SessionLogEventPayload::Command { .. }
+            | SessionLogEventPayload::AccountStateChanged { .. }
             | SessionLogEventPayload::TitleChanged { .. }
             | SessionLogEventPayload::Forked { .. } => None,
         })

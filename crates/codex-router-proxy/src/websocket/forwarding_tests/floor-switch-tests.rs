@@ -22,6 +22,7 @@ impl LiveAccountAdmissionAssessor for ImmediateSelectableFloorPeer {
         _pinned_credential_generation: u64,
         _route_band: codex_router_core::routes::RouteBand,
         _credit_backed_at_selection: bool,
+        _session_id: Option<&'a str>,
     ) -> BoxFuture<'a, crate::account_selection::AccountSourceAdmission> {
         Box::pin(async { crate::account_selection::AccountSourceAdmission::Permitted })
     }
@@ -137,6 +138,7 @@ impl LiveAccountAdmissionAssessor for HeldSelectableFloorPeer {
         _pinned_credential_generation: u64,
         _route_band: codex_router_core::routes::RouteBand,
         _credit_backed_at_selection: bool,
+        _session_id: Option<&'a str>,
     ) -> BoxFuture<'a, crate::account_selection::AccountSourceAdmission> {
         Box::pin(async { crate::account_selection::AccountSourceAdmission::Permitted })
     }
@@ -190,6 +192,8 @@ async fn assert_held_floor_switch_socket_outcome(outcome: HeldSwitchOutcome) {
     )
     .unwrap_or_else(|error| panic!("fixture affinity secret should parse: {error}"));
     let affinity_owner_context = WebSocketAffinityOwnerContext {
+        session_id: None,
+        manual_pin_active: false,
         affinity_secret,
         account_id: selected_account.clone(),
         credential_generation: 1,

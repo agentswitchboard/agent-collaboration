@@ -53,6 +53,19 @@ async fn active_membership_matches_unfiltered_pages_and_seeks_by_id() {
     .execute(&mut writer)
     .await
     .unwrap();
+    for (provider, expected) in [
+        ("codex-router", true),
+        ("codex-router-debug", cfg!(debug_assertions)),
+        ("other", false),
+    ] {
+        sqlx::query("UPDATE threads SET model_provider=?")
+            .bind(provider)
+            .execute(&mut writer)
+            .await
+            .unwrap();
+        assert_eq!(catalog.uses_router("active").await.unwrap(), expected);
+        assert!(!catalog.uses_router("archived").await.unwrap());
+    }
     let page = listing.read_page(&all).await.unwrap();
     for (id, expected) in [("active", true), ("archived", false), ("missing", false)] {
         assert_eq!(

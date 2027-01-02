@@ -27,6 +27,7 @@ pub mod owner_inbox;
 #[path = "provider_session_title_observer.rs"]
 mod title_observer;
 pub use title_observer::SessionTitleObserver;
+mod quota_turns;
 #[path = "provider_session_turn_observer.rs"]
 mod turn_observer;
 pub use turn_observer::{ObservedTurnFact, SessionTurnFactObserver};
@@ -54,6 +55,7 @@ pub struct ProviderSessionEventHub {
     title_observer: std::sync::OnceLock<Arc<dyn SessionTitleObserver>>,
     turn_fact_observer: std::sync::OnceLock<Arc<dyn SessionTurnFactObserver>>,
     usage_observer: std::sync::OnceLock<Arc<dyn SessionUsageObserver>>,
+    quota_turns: quota_turns::QuotaTurns,
     /// The Router's one session-log writer. Startup composition always attaches it; a hub
     /// built without one serves only tests of the in-memory hub, and saves nothing.
     session_log: Option<Arc<crate::SessionLogWriter>>,
@@ -219,6 +221,7 @@ impl SessionHistory {
             | SessionEvent::ItemStarted { .. }
             | SessionEvent::ItemUpdated { .. }
             | SessionEvent::ItemCompleted { .. }
+            | SessionEvent::AccountStateChanged { .. }
             | SessionEvent::CapabilitiesChanged { .. } => {}
             SessionEvent::SettingsChanged { settings } => {
                 self.settings = Some(settings.clone());
@@ -309,6 +312,7 @@ impl ProviderSessionEventHub {
             title_observer: std::sync::OnceLock::new(),
             turn_fact_observer: std::sync::OnceLock::new(),
             usage_observer: std::sync::OnceLock::new(),
+            quota_turns: Default::default(),
             session_log: None,
         }
     }
@@ -414,6 +418,38 @@ impl ProviderSessionEventHub {
             .map(|_| ())
     }
 
+    pub async fn publish_account_change(
+        &self,
+        key: &switchboard_session_log::SessionLogKey,
+        payload: switchboard_session_payloads::session_account::AccountStateChangedPayload,
+    ) -> Result<HubEvent, SessionEventHubError> {
+        let (service, endpoint, session) =
+            key.hub_session().ok_or(SessionEventHubError::Unavailable)?;
+        let session = SessionRef {
+            endpoint: message_board::SessionEndpointRef {
+                service_id: service
+                    .to_owned()
+                    .try_into()
+                    .map_err(|_| SessionEventHubError::Unavailable)?,
+                endpoint_id: endpoint
+                    .to_owned()
+                    .try_into()
+                    .map_err(|_| SessionEventHubError::Unavailable)?,
+            },
+            session_id: session
+                .to_owned()
+                .try_into()
+                .map_err(|_| SessionEventHubError::Unavailable)?,
+        };
+        self.publish(
+            session,
+            SessionEvent::AccountStateChanged {
+                payload: Box::new(payload),
+            },
+        )
+        .await
+    }
+
     /// Publishing and attach share the lock for this Session only.
     pub async fn publish(
         &self,
@@ -425,7 +461,14 @@ impl ProviderSessionEventHub {
         if history.saved_inactive() {
             return Err(SessionEventHubError::Unavailable);
         }
-        self.publish_locked(&session, &mut history, event)
+        let published = self.publish_locked(&session, &mut history, event)?;
+        self.quota_turns.observe(
+            crate::session_log_key(&session),
+            &[owner_inbox::HubPublicationFact::Event(
+                published.event.clone(),
+            )],
+        );
+        Ok(published)
     }
 
     fn publish_locked(

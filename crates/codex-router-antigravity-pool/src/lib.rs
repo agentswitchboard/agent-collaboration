@@ -3,6 +3,7 @@
 mod account_pool_slots;
 mod account_slot_machine;
 mod account_slot_table;
+mod session_pins;
 pub use account_slot_machine::{
     AccountSlotEffect, AccountSlotEvent, AccountSlotMachine, AccountSlotRefusal, AccountSlotState,
     DoorEpoch,
@@ -94,6 +95,7 @@ impl Health {
 struct PoolState {
     profiles: HashMap<Uuid, Health>,
     pins: HashMap<String, Uuid>,
+    fronts: HashMap<Uuid, (u32, std::path::PathBuf, tokio_util::sync::CancellationToken)>,
     family: HashMap<String, ModelFamily>,
     details: std::collections::BTreeMap<Uuid, String>,
 }
@@ -228,20 +230,6 @@ impl AntigravityAccountPool {
     }
     pub fn account(&self, id: Uuid) -> Result<&AntigravityAccount, PoolError> {
         self.accounts.get(&id).ok_or(PoolError::Unavailable)
-    }
-    pub fn pin(&self, session: &str) -> Result<Uuid, PoolError> {
-        lock(&self.state)
-            .pins
-            .get(session)
-            .copied()
-            .ok_or(PoolError::Unavailable)
-    }
-    pub fn record_pin(&self, session: String, id: Uuid) -> Result<(), PoolError> {
-        self.account(id)?;
-        if *lock(&self.state).pins.entry(session).or_insert(id) != id {
-            return Err(PoolError::Unavailable);
-        }
-        Ok(())
     }
     pub fn set_session_family(&self, session: String, family: ModelFamily) {
         lock(&self.state).family.insert(session, family);

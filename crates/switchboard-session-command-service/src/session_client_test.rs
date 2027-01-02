@@ -46,6 +46,8 @@ fn shipped_0_1_273_decodes_v2_start_and_capability_modes() {
     };
     let yes = ActionAvailability::Yes(Confirmed);
     let capabilities = SessionCapabilities {
+        current_account_label: Some("Example".into()),
+        account_switch_supported: Some(true),
         agent_program: AgentProgram::Claude,
         agent_version: None,
         working_directory: None,
@@ -80,6 +82,8 @@ fn shipped_0_1_273_decodes_v2_start_and_capability_modes() {
     assert!(!caps.contains("requiresFullAccessApproval"), "{caps}");
     let start: serde_json::Value = serde_json::from_str(&start).unwrap();
     let caps: serde_json::Value = serde_json::from_str(&caps).unwrap();
+    assert!(caps.get("currentAccountLabel").is_none());
+    assert!(caps.get("accountSwitchSupported").is_none());
     assert_shipped_modes(&start["agents"][0]["modes"]);
     assert_shipped_modes(&caps["modes"]);
 }
