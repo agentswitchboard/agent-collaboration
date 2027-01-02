@@ -18,7 +18,7 @@ const sourceHeader = [
 ].join("\n");
 const maximumLines = 1000;
 // Keep room for imports, rustfmt expansion, and additional declarations.
-const preferredBodyLines = 850;
+const preferredBodyLines = 450;
 
 export function rustLineCount(source: string): number {
   if (source.length === 0) return 0;

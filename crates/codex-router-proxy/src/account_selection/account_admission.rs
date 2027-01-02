@@ -42,11 +42,13 @@ pub(crate) trait LiveAccountAdmissionAssessor: Send + Sync {
         pinned_credential_generation: u64,
         route_band: RouteBand,
         credit_backed_admission_seen: bool,
+        session_id: Option<&'a str>,
     ) -> BoxFuture<'a, AccountSourceAdmission>;
 }
 
 #[derive(Clone)]
 pub(crate) struct RuntimeAccountAdmissionAssessor {
+    session_affinity_cache: super::SharedSessionAccountAffinityCache,
     state_repository: AsyncSqliteStateStore,
     active_reservations: RouteBandReservationBooks,
     runtime_exhaustions: RouteBandRuntimeExhaustions,
@@ -63,6 +65,7 @@ impl RuntimeAccountAdmissionAssessor {
     ) -> Self {
         Self {
             state_repository,
+            session_affinity_cache: Arc::clone(&runtime_state.session_affinity_cache),
             active_reservations: Arc::clone(&runtime_state.active_reservations),
             runtime_exhaustions: Arc::clone(&runtime_state.runtime_exhaustions),
             route_band_queue_health: Arc::clone(&runtime_state.route_band_queue_health),
@@ -152,6 +155,7 @@ impl LiveAccountAdmissionAssessor for RuntimeAccountAdmissionAssessor {
         pinned_credential_generation: u64,
         route_band: RouteBand,
         credit_backed_admission_seen: bool,
+        session_id: Option<&'a str>,
     ) -> BoxFuture<'a, AccountSourceAdmission> {
         Box::pin(async move {
             if route_band != RouteBand::Responses {
@@ -163,6 +167,30 @@ impl LiveAccountAdmissionAssessor for RuntimeAccountAdmissionAssessor {
             {
                 return AccountSourceAdmission::ReconnectRequired;
             }
+            let manual = if let Some(id) = session_id {
+                let Ok(persisted) = self
+                    .state_repository
+                    .load_session_account_affinity(Provider::Openai, id)
+                    .await
+                else {
+                    return AccountSourceAdmission::ReconnectRequired;
+                };
+                let Ok((pin, stamp)) = crate::session_account_affinity_cache::reconcile_pin(
+                    &self.session_affinity_cache,
+                    Provider::Openai,
+                    id,
+                    persisted.as_ref(),
+                    now_unix_seconds,
+                ) else {
+                    return AccountSourceAdmission::ReconnectRequired;
+                };
+                if stamp.is_some() && pin.active_account() != Some(source_account_id) {
+                    return AccountSourceAdmission::ReconnectRequired;
+                }
+                stamp
+            } else {
+                None
+            };
             let selector_inputs = match self
                 .state_repository
                 .selector_inputs_for_route_band(route_band.as_str(), now_unix_seconds)
@@ -185,6 +213,7 @@ impl LiveAccountAdmissionAssessor for RuntimeAccountAdmissionAssessor {
             if runtime_exhaustions.iter().any(|exhaustion| {
                 exhaustion.account_id == *source_account_id
                     && now_unix_seconds < exhaustion.expires_unix_seconds
+                    && manual.is_none_or(|stamp| exhaustion.seq > stamp.adopted_at_exhaustion_seq)
             }) {
                 return AccountSourceAdmission::ReconnectRequired;
             }
@@ -196,6 +225,23 @@ impl LiveAccountAdmissionAssessor for RuntimeAccountAdmissionAssessor {
             };
             let pinned_credential_generation_matches =
                 selector_input.active_credential_generation() == Some(pinned_credential_generation);
+            if let Some(stamp) = manual {
+                return if selector_input.provider() == Provider::Openai
+                    && selector_input.account_status() == AccountStatus::Enabled
+                    && pinned_credential_generation_matches
+                    && codex_router_state::selection_projection::active_credential_is_routable(
+                        selector_input,
+                    )
+                    && !selector_input
+                        .window_rejections()
+                        .iter()
+                        .any(|r| r.rejected_at() > stamp.picked_at)
+                {
+                    AccountSourceAdmission::Permitted
+                } else {
+                    AccountSourceAdmission::ReconnectRequired
+                };
+            }
             if credit_backed_admission_seen && !pinned_credential_generation_matches {
                 return AccountSourceAdmission::ReconnectRequired;
             }

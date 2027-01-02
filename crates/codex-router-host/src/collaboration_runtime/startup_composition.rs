@@ -74,8 +74,11 @@ impl CollaborationRuntime {
             )?,
         );
         // Every harness gets all three endpoints until a client's configuration narrows it.
-        let harness_mcp_servers =
-            crate::provider_mcp_servers::HarnessMcpEndpoints::default().servers(&mcp_selectors);
+        let codex_thread_tools = crate::codex_thread_loading::CodexThreadTools {
+            servers: crate::provider_mcp_servers::HarnessMcpEndpoints::default()
+                .servers(&mcp_selectors),
+            codex_home: inputs.codex_home.clone(),
+        };
         let shutdown = CancellationToken::new();
         let mut tasks = JoinSet::new();
         // Repair the log before attaching sessions, approval links and readers. Drain it last.
@@ -140,7 +143,33 @@ impl CollaborationRuntime {
             }
             None => None,
         };
+        let endpoint = EndpointRef {
+            service_id: service_id.clone(),
+            endpoint_id: EndpointId::try_from("codex-local".to_owned())
+                .map_err(io::Error::other)?,
+        };
+        let publication = BackendPublication::new(
+            endpoint_directory.clone(),
+            endpoint.clone(),
+            service_epoch.clone(),
+            inputs.backend_socket,
+        )?;
+        let proxy_claude = account_root.is_none()
+            && router_proxy_endpoint.is_some_and(|endpoint| {
+                provider_launches.iter().any(|startup| {
+                    matches!(startup,
+                crate::ExternalProviderStartup::Launch(binding)
+                if binding.provider()==collaboration_protocol::ProviderKind::ClaudeCode
+                && binding.launch.environment.iter().any(|(name,value)|
+                    name=="ANTHROPIC_BASE_URL" && value==&format!("http://{endpoint}/anthropic")))
+                })
+            });
         let startup = crate::provider_startup_composition::compose_provider_startup(
+            Some((
+                endpoint.clone(),
+                publication.admission_gate(),
+                codex_thread_tools.clone(),
+            )),
             provider_launches,
             startup_accounts
                 .as_ref()
@@ -152,7 +181,7 @@ impl CollaborationRuntime {
             provider_store.clone(),
             &service_id,
             &service_epoch,
-            &harness_mcp_servers,
+            &codex_thread_tools.servers,
             inputs
                 .directory
                 .parent()
@@ -176,17 +205,6 @@ impl CollaborationRuntime {
             .map(|description| description.endpoint.clone())
             .collect();
         endpoint_directory.publish_inventory(startup.endpoints)?;
-        let endpoint = EndpointRef {
-            service_id: service_id.clone(),
-            endpoint_id: EndpointId::try_from("codex-local".to_owned())
-                .map_err(io::Error::other)?,
-        };
-        let publication = BackendPublication::new(
-            endpoint_directory.clone(),
-            endpoint.clone(),
-            service_epoch.clone(),
-            inputs.backend_socket,
-        )?;
         let native_backend = collaboration_runtime::NativeControlBackend {
             codex_home: inputs.codex_home.clone(),
             endpoint,
@@ -207,10 +225,6 @@ impl CollaborationRuntime {
                 registration.clone(), CodexBearers(codex_bearers.clone()), shutdown.clone(),
             ),
         ));
-        let codex_thread_tools = crate::codex_thread_loading::CodexThreadTools {
-            servers: harness_mcp_servers,
-            codex_home: inputs.codex_home.clone(),
-        };
         let unmaterialized_threads = Arc::new(CodexAccess::holder(
             codex_lifecycle.clone(),
             native_backend.endpoint.clone(),
@@ -401,6 +415,7 @@ impl CollaborationRuntime {
             HostMessageInventory {
                 codex_create_adapter,
                 harness_accounts_v2: account_root.is_some(),
+                proxy_claude,
                 registration: registration.clone(),
                 codex_home: inputs.codex_home.clone(),
                 unmaterialized_threads: unmaterialized_threads.clone(),

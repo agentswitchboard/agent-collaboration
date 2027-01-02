@@ -238,6 +238,7 @@ async fn new_and_resume_commands_set_routed_environment_on_child_command_only() 
     let routed_environment = RoutedClaudeEnvironment {
         base_url: "http://127.0.0.1:18787/anthropic".to_owned(),
         auth_token: "router-token-canary".to_owned(),
+        prompt_cache_ttl: requested_prompt_cache_ttl(None),
     };
     let parent_auth_token = std::env::var_os(ANTHROPIC_AUTH_TOKEN_ENV);
     let new_command = launch_target.command(
@@ -247,6 +248,7 @@ async fn new_and_resume_commands_set_routed_environment_on_child_command_only() 
         RoutedClaudeEnvironment {
             base_url: routed_environment.base_url.clone(),
             auth_token: routed_environment.auth_token.clone(),
+            prompt_cache_ttl: requested_prompt_cache_ttl(None),
         },
     );
     let recorded_working_directory = PathBuf::from("/repo/project");
@@ -297,7 +299,12 @@ async fn new_and_resume_commands_set_routed_environment_on_child_command_only() 
                 ANTHROPIC_BASE_URL_ENV.to_owned(),
                 Some("http://127.0.0.1:18787/anthropic".to_owned()),
             ),
+            (PROMPT_CACHE_TTL_ENV.to_owned(), Some("1h".to_owned())),
         ]
+    );
+    assert_eq!(
+        requested_prompt_cache_ttl(Some(OsString::from("5m"))),
+        OsString::from("5m")
     );
     assert_eq!(
         std::env::var_os(ANTHROPIC_AUTH_TOKEN_ENV),
@@ -374,6 +381,7 @@ fn claude_resume_without_listed_working_directory_inherits_invoking_directory() 
         RoutedClaudeEnvironment {
             base_url: "http://127.0.0.1:18787/anthropic".to_owned(),
             auth_token: "router-token-canary".to_owned(),
+            prompt_cache_ttl: requested_prompt_cache_ttl(None),
         },
     );
 
@@ -402,6 +410,7 @@ async fn unreadable_claude_session_listing_keeps_resume_on_invoking_directory() 
         RoutedClaudeEnvironment {
             base_url: "http://127.0.0.1:18787/anthropic".to_owned(),
             auth_token: "router-token-canary".to_owned(),
+            prompt_cache_ttl: requested_prompt_cache_ttl(None),
         },
     );
 

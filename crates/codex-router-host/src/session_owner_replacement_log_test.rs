@@ -165,6 +165,7 @@ async fn refused_replacement(created: bool) {
                 setup.target.endpoint.clone(),
                 operation,
                 provider_session_machines::harness_lifecycle::OpenSetup {
+                    requested_access: None,
                     cwd: setup.fixture.path.parent().unwrap().to_owned(),
                     work_roots: Default::default(),
                     scratch_folder: None,

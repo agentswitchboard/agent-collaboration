@@ -43,6 +43,7 @@ pub(super) struct HostMessageInventory {
     pub(super) codex_create_adapter:
         Option<Arc<super::managed_codex_composition::CodexCreateAdapter>>,
     pub(super) harness_accounts_v2: bool,
+    pub(super) proxy_claude: bool,
     pub(super) codex_home: PathBuf,
     pub(super) registration: super::managed_codex_composition::RegistrationSlot,
     pub(super) unmaterialized_threads: Arc<collaboration_runtime::UnmaterializedThreadHolder>,
@@ -136,7 +137,7 @@ pub(super) async fn start_message_services(
     let directory = Arc::new(
         CombinedRecipientSessionDirectory::new(RecipientSessionSources {
             codex: Arc::new(CodexSessionInventory::new(
-                inventories.codex_home,
+                inventories.codex_home.clone(),
                 inventories.unmaterialized_threads.clone(),
                 inventories.native_gate,
             )),
@@ -242,9 +243,19 @@ pub(super) async fn start_message_services(
                 .try_into()
                 .map_err(io::Error::other)?,
         };
-        inventories
-            .unmaterialized_threads
-            .approvals()
+        let legacy = inventories.unmaterialized_threads.approvals();
+        if let Some(supervisor) = &inventories.provider_supervisor {
+            let supervisor = Arc::downgrade(supervisor);
+            let target = endpoint.clone();
+            legacy
+                .set_supervisor_owned_guard(Arc::new(move |id| {
+                    supervisor
+                        .upgrade()
+                        .is_some_and(|s| s.has_live_owner(&target, id))
+                }))
+                .map_err(io::Error::other)?;
+        }
+        legacy
             .attach(endpoint, approvals.codex_attachment.clone())
             .map_err(io::Error::other)?;
         events = events.with_approval_link(approvals.link_bridge.clone());
@@ -331,6 +342,9 @@ pub(super) async fn start_message_services(
         endpoints: Arc::new(AdmittedInteractiveSessionInventory::new(Arc::downgrade(
             &interactive_sessions,
         ))),
+        rex: rex_binding
+            .as_ref()
+            .map(|binding| binding.registrar.services.clone()),
         fallback: fallback.clone(),
         provider_supervisor: inventories.provider_supervisor.clone(),
         provider_store: provider_store_for_warm.as_ref().map(Arc::downgrade),
@@ -378,6 +392,15 @@ pub(super) async fn start_message_services(
     let _notice_store_installed = notice_credentials.set(Arc::clone(&credentials_store));
     let command_providers = inventories.provider_hub.and_then(|hub| {
         Some(super::session_command_composition::CommandProviders {
+            accounts: Some(
+                switchboard_session_command_service::AccountSwitchRuntime::new(
+                    router_root.clone(),
+                    inventories.codex_home.clone(),
+                    inventories.proxy_claude,
+                    provider_store_for_warm.clone()?,
+                )
+                .with_hub(hub.clone()),
+            ),
             supervisor: inventories.provider_supervisor.clone()?,
             hub,
             delivery: inventories.provider_delivery.clone()?,
@@ -457,6 +480,7 @@ pub(super) async fn start_message_services(
             supervisor.attach_approval_custody(
                 crate::external_provider_supervisor::harness_connection::HostApprovalAttachment {
                     acp: approvals.acp_attachment,
+                    codex: Some(approvals.codex_harness),
                     claude_sdk: Some(approvals.claude_sdk_attachment),
                 },
                 approvals.session_binding_port,

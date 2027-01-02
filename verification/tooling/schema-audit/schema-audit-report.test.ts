@@ -98,7 +98,7 @@ test("unseen kinds are counted from checked records, never from kind labels", ()
     NO_LIVE,
   );
   assert.ok(!checked.unseenKinds["codex ClientRequest"]?.includes("client:turn/start"));
-  assert.equal(checked.unseenKinds["codex ClientRequest"]?.length, 178);
+  assert.equal(checked.unseenKinds["codex ClientRequest"]?.length, 195);
 });
 
 test("coverage gaps and apparatus findings are separate kinds", () => {

@@ -138,6 +138,12 @@ async fn public_source_load_and_resume_use_exact_stored_policy_directory_and_app
                 collaboration_protocol::ProviderKind::ClaudeCode => {
                     source_sdk_binding(&root_path, &provider_log)?
                 }
+                collaboration_protocol::ProviderKind::Codex => {
+                    return Err(
+                        "source-policy fixture covers Cursor, ClaudeCode, and Antigravity only"
+                            .into(),
+                    );
+                }
             }))],
         ))
         .await?;

@@ -35,11 +35,11 @@ fn answer_of(output: std::process::Output) -> Option<String> {
     String::from_utf8(output.stdout).ok()
 }
 impl ProcessIncarnationPort for PsProcessIncarnationAdapter {
-    fn router_pid(&self) -> Option<i32> {
-        i32::try_from(std::process::id()).ok()
-    }
     fn owner_uid(&self) -> u32 {
         geteuid().as_raw()
+    }
+    fn router_pid(&self) -> Option<i32> {
+        i32::try_from(std::process::id()).ok()
     }
     fn started_at(&self, pid: i32) -> BoxFuture<'_, ProcessStart> {
         Box::pin(async move {

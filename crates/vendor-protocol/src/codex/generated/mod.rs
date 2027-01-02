@@ -7,43 +7,129 @@ use super::{
     sealed,
 };
 
-// ModelAvailabilityNux through NonSteerableTurnKind in dependency order.
+// ModelAvailabilityNux through ModeKind in dependency order.
 mod model_availability_nux;
 pub use model_availability_nux::*;
 
-// CodexErrorInfo through EncryptedContentFunctionCallOutputContentItem in dependency order.
-mod codex_error_info;
-pub use codex_error_info::*;
+// CollaborationModeMask through ThreadSource in dependency order.
+mod collaboration_mode_mask;
+pub use collaboration_mode_mask::*;
 
-// FunctionCallOutputContentItem through DynamicToolCallStatus in dependency order.
-mod function_call_output_content_item;
-pub use function_call_output_content_item::*;
+// ActivePermissionProfile through SubAgentSource in dependency order.
+mod active_permission_profile;
+pub use active_permission_profile::*;
 
-// DynamicToolCallThreadItem through ContextCompactionThreadItem in dependency order.
-mod dynamic_tool_call_thread_item;
-pub use dynamic_tool_call_thread_item::*;
+// SessionSource through MisalignmentErrorDetails in dependency order.
+mod session_source;
+pub use session_source::*;
 
-// ThreadItem through MessageResponseItem in dependency order.
-mod thread_item;
-pub use thread_item::*;
+// TurnError through MessagePhase in dependency order.
+mod turn_error;
+pub use turn_error::*;
 
-// AgentMessageResponseItem through ExternalSandboxSandboxPolicy in dependency order.
-mod agent_message_response_item;
-pub use agent_message_response_item::*;
+// AsyncUserInputQuestion through CommandAction in dependency order.
+mod async_user_input_question;
+pub use async_user_input_question::*;
 
-// WorkspaceWriteSandboxPolicy through AmazonBedrockAccessKeysLoginAccountParams in dependency order.
-mod workspace_write_sandbox_policy;
-pub use workspace_write_sandbox_policy::*;
+// CommandExecutionSource through McpToolCallStatus in dependency order.
+mod command_execution_source;
+pub use command_execution_source::*;
 
-// ApiKeyLoginAccountResponse through LogoutAccountParams in dependency order.
-mod api_key_login_account_response;
-pub use api_key_login_account_response::*;
+// McpToolCallThreadItem through CollabAgentToolCallThreadItem in dependency order.
+mod mcp_tool_call_thread_item;
+pub use mcp_tool_call_thread_item::*;
 
-// TurnStartedNotification through AccountLoginCompletedNotification in dependency order.
+// SubAgentActivityKind through ImageGenerationInputImage in dependency order.
+mod sub_agent_activity_kind;
+pub use sub_agent_activity_kind::*;
+
+// ImageGenerationThreadItem through Turn in dependency order.
+mod image_generation_thread_item;
+pub use image_generation_thread_item::*;
+
+// Thread through ThreadForkResponse in dependency order.
+mod thread;
+pub use thread::*;
+
+// ThreadForkParams through ThreadStartSource in dependency order.
+mod thread_fork_params;
+pub use thread_fork_params::*;
+
+// ThreadStartResponse through FileEditsThreadTurnMetadataRecord in dependency order.
+mod thread_start_response;
+pub use thread_start_response::*;
+
+// ThreadTurnMetadataResourceActivity through EnvironmentReviewThreadTurnToolCard in dependency order.
+mod thread_turn_metadata_resource_activity;
+pub use thread_turn_metadata_resource_activity::*;
+
+// CreatedTaskThreadTurnToolCard through AttachmentThreadTurnMetadataRecord in dependency order.
+mod created_task_thread_turn_tool_card;
+pub use created_task_thread_turn_tool_card::*;
+
+// GeneratedImageThreadTurnMetadataRecord through ThreadItemsListResponse in dependency order.
+mod generated_image_thread_turn_metadata_record;
+pub use generated_image_thread_turn_metadata_record::*;
+
+// ThreadItemsListParams through ReasoningItemReasoningSummary in dependency order.
+mod thread_items_list_params;
+pub use thread_items_list_params::*;
+
+// ExecLocalShellAction through FunctionCallOutputResponseItem in dependency order.
+mod exec_local_shell_action;
+pub use exec_local_shell_action::*;
+
+// CustomToolCallResponseItem through TurnsPage in dependency order.
+mod custom_tool_call_response_item;
+pub use custom_tool_call_response_item::*;
+
+// ThreadResumeResponse through TurnStartResponse in dependency order.
+mod thread_resume_response;
+pub use thread_resume_response::*;
+
+// TurnStartParams through LoginAccountParams in dependency order.
+mod turn_start_params;
+pub use turn_start_params::*;
+
+// CancelLoginAccountStatus through SpendControlUnit in dependency order.
+mod cancel_login_account_status;
+pub use cancel_login_account_status::*;
+
+// SpendControlLimitSnapshot through PermissionsRequestApprovalParams in dependency order.
+mod spend_control_limit_snapshot;
+pub use spend_control_limit_snapshot::*;
+
+// ToolRequestUserInputParams through McpServerElicitationRequestParams in dependency order.
+mod tool_request_user_input_params;
+pub use tool_request_user_input_params::*;
+
+// SkillsChangedNotification through AccountLoginCompletedNotification in dependency order.
 mod observation_events;
 pub use observation_events::*;
 
 mod pair_model_list;
+
+mod pair_collaboration_mode_list;
+
+mod pair_skills_list;
+
+mod pair_thread_compact_start;
+
+mod pair_thread_fork;
+
+mod pair_thread_archive;
+
+mod pair_thread_start;
+
+mod pair_thread_turns_list;
+
+mod pair_thread_items_list;
+
+mod pair_thread_unsubscribe;
+
+mod pair_turn_steer;
+
+mod pair_turn_interrupt;
 
 mod pair_thread_read;
 

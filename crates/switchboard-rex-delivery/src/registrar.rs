@@ -155,14 +155,6 @@ impl RexServices {
         // cannot disprove an otherwise plausible foreground program.
         let recovered = if claim.ancestors.is_none() {
             match self.process.with_ancestors(claim.peer_pid).await {
-                ProcessAncestors::Known(chain)
-                    if self
-                        .process
-                        .router_pid()
-                        .is_some_and(|pid| chain.contains(&pid)) =>
-                {
-                    return Err(Failure::ChatNotInPane);
-                }
                 ProcessAncestors::Known(chain) => Some(chain),
                 ProcessAncestors::NoAnswer => None,
             }
@@ -174,10 +166,25 @@ impl RexServices {
             let Some(chain) = recovered.filter(|chain| chain.contains(&pane.pid)) else {
                 return Err(Failure::ProcessUnknown);
             };
+            self.check_foreground_ancestry(&chain, pane.pid)?;
             claim.ancestors = Some(chain);
         }
         if !claim.admission_confirmed {
             return Err(Failure::AdmissionUnknown);
+        }
+        Ok(())
+    }
+
+    fn check_foreground_ancestry(&self, ancestors: &[i32], pid: i32) -> Result<(), Failure> {
+        let Some(fg_index) = ancestors.iter().position(|&ancestor| ancestor == pid) else {
+            return Err(Failure::ChatNotInPane);
+        };
+        if self.process.router_pid().is_some_and(|router_pid| {
+            ancestors
+                .get(..=fg_index)
+                .is_some_and(|between| between.contains(&router_pid))
+        }) {
+            return Err(Failure::ChatNotInPane);
         }
         Ok(())
     }
@@ -216,12 +223,8 @@ impl RexServices {
         if fg.pid <= 0 || fg.user_id != uid || !claim.harness.accepts(&fg) {
             return Err(Failure::OtherProgramInPane);
         }
-        if claim
-            .ancestors
-            .as_ref()
-            .is_some_and(|chain| !chain.contains(&fg.pid))
-        {
-            return Err(Failure::ChatNotInPane);
+        if let Some(chain) = &claim.ancestors {
+            self.check_foreground_ancestry(chain, fg.pid)?;
         }
         claim.foreground_pid = Some(fg.pid);
         let start = match self.process.started_at(fg.pid).await {
@@ -354,13 +357,6 @@ impl RexBindingRegistrar {
                 .refuse(session, Failure::ProcessUnknown, claim);
             return Err(Failure::ProcessUnknown);
         };
-        if services
-            .process
-            .router_pid()
-            .is_some_and(|pid| ancestors.contains(&pid))
-        {
-            return Err(Failure::ChatNotInPane);
-        }
         let kind = match services
             .admission
             .session_kind(&session, request.harness)
@@ -434,10 +430,20 @@ impl RexBindingRegistrar {
     ) -> Option<VerifiedRexBinding> {
         let services = &self.services;
         let live = services.registry.presence(&request.session)?;
+        let harness_ancestry_ok = ancestors
+            .iter()
+            .position(|&pid| pid == live.harness_pid)
+            .is_some_and(|harness_index| {
+                !services.process.router_pid().is_some_and(|router_pid| {
+                    ancestors
+                        .get(..=harness_index)
+                        .is_some_and(|between| between.contains(&router_pid))
+                })
+            });
         let holds = live.harness == request.harness
             && live.target.server.uri == request.server
             && live.target.rex_block_id.as_str() == request.block
-            && ancestors.contains(&live.harness_pid)
+            && harness_ancestry_ok
             && services.run_of(&live).await == BoundRun::StillRuns;
         holds.then_some(live)
     }

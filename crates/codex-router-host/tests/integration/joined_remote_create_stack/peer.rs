@@ -203,6 +203,7 @@ pub(crate) fn provider_binding(
 ) -> ProviderBindingIdentity {
     let endpoint_id = provider.canonical_endpoint_id();
     let runtime_name = match provider {
+        ProviderKind::Codex => panic!("the native child is not an external peer"),
         ProviderKind::ClaudeCode => "claude-code",
         ProviderKind::Cursor => "cursor",
         ProviderKind::Antigravity => "antigravity",

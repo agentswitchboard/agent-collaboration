@@ -79,6 +79,9 @@ const UNLOADED_CURSOR: &str = "019f0000-0000-7000-8000-00000000a002";
 const ADMITTED_CURSOR: &str = "019f0000-0000-7000-8000-00000000a003";
 const CLAUDE_SESSION: &str = "019f0000-0000-7000-8000-00000000a004";
 
+#[path = "../tests/support/codex_restart_delivery.rs"]
+mod codex_restart_delivery;
+
 struct IdleLinkLane {
     admitted: watch::Sender<Option<AdmittedConnection>>,
     registered: watch::Sender<Option<RegisteredConnection>>,
@@ -381,7 +384,7 @@ async fn unreadable_claude_peer_allows_unloaded_antigravity_cursor_and_admitted_
     let rex_task = tokio::spawn(rex_worker.run(rex_shutdown.clone()));
     let admitted_target = mail_target_for(MACHINE, ADMITTED_CURSOR);
     RexBindingRegistrar {
-        services: rex_services,
+        services: rex_services.clone(),
     }
     .bind(RexBindRequest {
         session: admitted_target.clone(),
@@ -396,6 +399,7 @@ async fn unreadable_claude_peer_allows_unloaded_antigravity_cursor_and_admitted_
 
     let recorded_fallback = Arc::new(RecordingFallback::default());
     let push = HostPushDelivery {
+        rex: Some(rex_services),
         credentials: notice_credentials,
         endpoints: Arc::new(FixedAdmittedEndpoints {
             admitted: admitted_target.clone(),

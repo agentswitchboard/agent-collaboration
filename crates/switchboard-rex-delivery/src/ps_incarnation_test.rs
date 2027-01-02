@@ -1,6 +1,13 @@
-use super::{ancestry, answer_of, parse_start_ms, process_start};
-use crate::ports::ProcessStart;
+use super::{PsProcessIncarnationAdapter, ancestry, answer_of, parse_start_ms, process_start};
+use crate::ports::{ProcessIncarnationPort as _, ProcessStart};
 use std::os::unix::process::ExitStatusExt as _;
+
+#[test]
+fn adapter_reports_current_process_as_router_pid() {
+    let clock = std::sync::Arc::new(router_clock::ManualClock::new(chrono::DateTime::UNIX_EPOCH));
+    let adapter = PsProcessIncarnationAdapter(clock);
+    assert_eq!(adapter.router_pid(), i32::try_from(std::process::id()).ok());
+}
 
 #[test]
 fn only_an_empty_answer_without_a_complaint_means_that_the_process_is_gone() {

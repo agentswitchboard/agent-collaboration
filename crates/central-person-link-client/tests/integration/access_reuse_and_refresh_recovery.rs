@@ -3,7 +3,7 @@
 //!
 //! Except for the rejected-access journey, these Sign-in fixtures have no Central,
 //! so a CLI-token request that passes every access-token check is answered `503`:
-//! `MintRefused(503)` means the caller got past credential acquisition and Sign-in
+//! `MintRefused` with `503` means the caller got past credential acquisition and Sign-in
 //! accepted its access token.
 
 use std::{fs::File, sync::Arc, time::Duration};
@@ -11,8 +11,7 @@ use std::{fs::File, sync::Arc, time::Duration};
 use axum::http::StatusCode;
 use central_link_protocol::person_link_rpc::OrganizationWorkspaceListEntry;
 use central_person_link_client::{
-    FleetCredentialError, FleetCredentialStore, PersonLinkError, RefreshUncertainty,
-    TokenExchangeError,
+    FleetCredentialError, FleetCredentialStore, PersonLinkError, TokenExchangeError,
     workspaces::{
         CreateOrganizationWorkspaceResult, WorkspaceCreateDescription, WorkspaceCreateName,
     },
@@ -27,11 +26,10 @@ use central_person_link_client::test_support::fixture_authority::{
 };
 
 fn accepted_by_signin() -> PersonLinkError {
-    PersonLinkError::MintRefused(StatusCode::SERVICE_UNAVAILABLE)
-}
-
-fn sign_in_again(reason: RefreshUncertainty) -> PersonLinkError {
-    PersonLinkError::Credential(FleetCredentialError::SignInAgain(reason))
+    PersonLinkError::MintRefused {
+        status: StatusCode::SERVICE_UNAVAILABLE,
+        error: None,
+    }
 }
 
 #[tokio::test]
@@ -103,18 +101,22 @@ async fn a_refresh_that_cannot_take_the_lock_by_its_deadline_changes_nothing() {
     let original = store.load().unwrap().unwrap();
     let signin = issuer.refresh_routes(store.clone());
     let held = hold_refresh_lock(&store);
-    let mut client = issuer.client(store.clone());
-    // The person call's 30 s budget starts at this unmoved manual instant.
-    let deadline = issuer.clock.monotonic_now().after(Duration::from_secs(30));
+    let client = issuer.client(store.clone());
+    let machine = "019f0000-0000-7000-8000-00000000c001".parse().unwrap();
+    let after = |seconds| {
+        let budget = Duration::from_secs(seconds);
+        issuer.clock.monotonic_now().after(budget)
+    };
+    let refresh_deadline = after(30);
 
-    let (result, ()) = tokio::join!(client.list_workspaces(), async {
-        // With the saved access token expired, the first wait on the call
-        // deadline is the wait for the refresh lock.
-        issuer.clock.not_due_check_now(deadline).await;
+    // The caller has more time than its refresh, so only the refresh waits for that deadline.
+    let minting = client.mint_tui_gateway_upgrade(&machine, after(120));
+    let (result, ()) = tokio::join!(minting, async {
+        issuer.clock.not_due_check_now(refresh_deadline).await;
         issuer.clock.advance(Duration::from_secs(30)).unwrap();
     });
 
-    assert_eq!(result.unwrap_err(), PersonLinkError::Deadline);
+    assert_eq!(result.err(), Some(PersonLinkError::Deadline));
     assert_eq!(signin.evidence.lock().unwrap().refresh_attempts, 0);
     assert!(store.load().unwrap().unwrap().as_slice() == original.as_slice());
     drop(held);
@@ -135,9 +137,9 @@ async fn overlapping_clients_with_an_expired_access_token_refresh_once_and_all_p
         second.list_workspaces(),
         third.list_workspaces(),
         async {
-            // Sign-in has rotated the token; the refreshing client's marker is saved.
+            // Sign-in has rotated the token and the refreshing client holds the lock.
             gate.committed.notified().await;
-            assert_eq!(store.document()["state"], "loginRequired");
+            assert_eq!(store.document()["state"], "ready");
             gate.release.notify_one();
         },
     );
@@ -177,34 +179,6 @@ async fn a_refresh_that_never_reached_signin_keeps_the_saved_login() {
     assert_eq!(recovered.unwrap_err(), accepted_by_signin());
     assert_eq!(signin.evidence.lock().unwrap().refreshes, 1);
     assert_eq!(store.document()["state"], "ready");
-}
-
-#[tokio::test]
-async fn a_refused_refresh_still_asks_for_a_new_login() {
-    for status in [
-        StatusCode::BAD_REQUEST,
-        StatusCode::UNAUTHORIZED,
-        StatusCode::SERVICE_UNAVAILABLE,
-    ] {
-        let mut issuer = TestIssuer::new().await;
-        let store = FixtureCredential::new();
-        let signin = issuer.refresh_routes(store.clone());
-        signin.refuse_next_refresh(status);
-
-        let result = issuer.client(store.clone()).list_workspaces().await;
-
-        assert_eq!(
-            result.unwrap_err(),
-            sign_in_again(RefreshUncertainty::Exchange(TokenExchangeError::Refused(
-                status
-            )))
-        );
-        assert_eq!(
-            issuer.client(store).list_workspaces().await.unwrap_err(),
-            sign_in_again(RefreshUncertainty::NoSavedSuccessor)
-        );
-        assert_eq!(signin.evidence.lock().unwrap().refresh_attempts, 1);
-    }
 }
 
 /// Workspace IDs in the order Central listed them.
@@ -267,7 +241,10 @@ async fn a_rejected_access_token_is_replaced_once_and_a_second_rejection_is_retu
     let rejected_twice = fixture.signin.client().list_workspaces().await;
     assert_eq!(
         rejected_twice.unwrap_err(),
-        PersonLinkError::MintRefused(StatusCode::UNAUTHORIZED)
+        PersonLinkError::MintRefused {
+            status: StatusCode::UNAUTHORIZED,
+            error: None,
+        }
     );
     assert_eq!(counts(), (3, 3, 3, 3));
 

@@ -52,7 +52,7 @@ async fn a_success_for_another_enrollment_never_replaces_or_releases_credentials
     );
 }
 
-async fn enrolled_store(script: &SignInScript) -> (ScriptStore, EnrollmentBinding) {
+pub async fn enrolled_store(script: &SignInScript) -> (ScriptStore, EnrollmentBinding) {
     let context = EnrollmentContext {
         organization_id: organization_id(),
         deployment: script.client.deployment().clone(),
@@ -86,6 +86,13 @@ async fn transient_refresh_answers_back_off_without_latching_then_rotate() {
         Reply::new(StatusCode::TOO_MANY_REQUESTS, String::new()),
         Reply::chunked(StatusCode::GATEWAY_TIMEOUT, vec!["<p>".repeat(24_000)]),
         Reply::new(StatusCode::INTERNAL_SERVER_ERROR, "oops".to_owned()).after("0"),
+        Reply::new(
+            StatusCode::NOT_IMPLEMENTED,
+            "<html>gateway</html>".to_owned(),
+        ),
+        Reply::new(StatusCode::HTTP_VERSION_NOT_SUPPORTED, String::new()),
+        // A refusal that would end the enrollment under a 400.
+        Reply::failure(StatusCode::NETWORK_AUTHENTICATION_REQUIRED, "invalid_grant"),
         token_reply(ROTATED_ACCESS, ROTATED_REFRESH),
     ])
     .await;
@@ -112,9 +119,9 @@ async fn transient_refresh_answers_back_off_without_latching_then_rotate() {
         .clock
         .advance(Duration::from_secs(9))
         .expect("named retry");
-    // A 429 with no Retry-After, a 70 KiB gateway page and a zero retry each
-    // leave the next caller free to ask again: nothing latched.
-    for expected in [None, None, Some(0)] {
+    // A 429 with no Retry-After, a 70 KiB gateway page, a zero retry and each less common
+    // server error leave the next caller free to ask again: nothing latched.
+    for expected in [None, None, Some(0), None, None, None] {
         assert_eq!(
             owner.lease(AccessRequest::Usable).await,
             unreachable(expected)
@@ -131,7 +138,7 @@ async fn transient_refresh_answers_back_off_without_latching_then_rotate() {
         StoredEnrollment::Active(rotated)
             if rotated.credential.refresh_token.expose_secret() == ROTATED_REFRESH
     ));
-    for _ in 0..5 {
+    for _ in 0..8 {
         script
             .observations
             .try_recv()
@@ -145,10 +152,7 @@ async fn transient_refresh_answers_back_off_without_latching_then_rotate() {
 async fn excluded_statuses_and_malformed_grants_latch_for_the_binding() {
     for (reply, reason) in [
         (
-            Reply::new(
-                StatusCode::NOT_IMPLEMENTED,
-                "<html>gateway</html>".to_owned(),
-            ),
+            Reply::new(StatusCode::FORBIDDEN, "<html>gateway</html>".to_owned()),
             InvalidReason::UnexpectedStatus,
         ),
         (

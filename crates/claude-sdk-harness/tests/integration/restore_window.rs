@@ -6,6 +6,7 @@ use tokio::sync::Notify;
 fn restore_setup() -> OpenSetup {
     OpenSetup {
         cwd: "/work".into(),
+        requested_access: None,
         work_roots: Default::default(),
         scratch_folder: None,
         mcp_session_auth: None,
@@ -283,6 +284,7 @@ async fn restored_settings_are_confirmed_only_after_ingress_accepts_the_entire_r
         via: RestoreVia::Load,
         setup: OpenSetup {
             cwd: "/unsafe".into(),
+            requested_access: None,
             work_roots: Default::default(),
             scratch_folder: None,
             mcp_session_auth: None,

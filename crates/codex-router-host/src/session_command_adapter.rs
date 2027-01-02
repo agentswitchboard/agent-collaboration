@@ -202,6 +202,53 @@ fn mode_needs_approval(session: &SessionLogKey, mode: &str) -> bool {
 }
 
 impl CommandAgentPort for HostSessionCommandAdapter {
+    fn session_quota(
+        &self,
+        key: &SessionLogKey,
+        profile: uuid::Uuid,
+    ) -> Option<switchboard_session_payloads::session_account::SessionAccountQuotaSummary> {
+        self.supervisor
+            .session_pool(&provider_session(key)?.endpoint)?
+            .session_quota(key.hub_session()?.2, profile)
+    }
+
+    fn managed_front(
+        &self,
+        key: &SessionLogKey,
+        profile: uuid::Uuid,
+    ) -> Option<acp_provider_adapters::antigravity_chat_migration::holders::ManagedFront> {
+        self.supervisor
+            .session_pool(&provider_session(key)?.endpoint)?
+            .managed_front(profile)
+    }
+
+    fn close_for_switch<'a>(
+        &'a self,
+        key: &'a SessionLogKey,
+        operation: workspace_ids::RequestId,
+    ) -> PortCall<'a, bool> {
+        Box::pin(async move {
+            let (Some(target), Ok(operation)) = (
+                provider_session(key),
+                OperationId::try_from(operation.to_string()),
+            ) else {
+                return false;
+            };
+            self.supervisor
+                .close_for_account_switch(target, operation)
+                .await
+        })
+    }
+    fn rebind_pool(&self, key: &SessionLogKey, from: uuid::Uuid, to: uuid::Uuid) -> bool {
+        provider_session(key).is_some_and(|target| {
+            self.supervisor
+                .session_pool(&target.endpoint)
+                .is_some_and(|pool| {
+                    pool.rebind_pin(&String::from(target.session_id), from, to)
+                        .is_ok()
+                })
+        })
+    }
     fn side_question<'a>(
         &'a self,
         session: &'a SessionLogKey,
@@ -216,11 +263,6 @@ impl CommandAgentPort for HostSessionCommandAdapter {
             };
             self.supervisor.side_question(target, id, action).await
         })
-    }
-    fn is_codex_session(&self, session: &SessionLogKey) -> bool {
-        session
-            .hub_session()
-            .is_some_and(|(_, endpoint, _)| endpoint == "codex-local")
     }
     fn needs_approval(&self, session: &SessionLogKey, mode: &str) -> bool {
         mode_needs_approval(session, mode)
@@ -309,12 +351,7 @@ impl CommandAgentPort for HostSessionCommandAdapter {
     {
         Box::pin(async move {
             let target = provider_session(session)?;
-            let Some(record) = self.store.session_record(&target).await.ok()? else {
-                use switchboard_harness_controller::external_provider_supervisor::ExternalProviderSupervisor as Controller;
-                return self
-                    .is_codex_session(session)
-                    .then(|| Controller::native_codex_capabilities(driver, owner, open));
-            };
+            let record = self.store.session_record(&target).await.ok()??;
             self.supervisor
                 .client_capabilities(record, driver, owner, open)
                 .await
@@ -465,6 +502,7 @@ impl CommandAgentPort for HostSessionCommandAdapter {
                 None => None,
             };
             Some(AgentLiveState {
+                turn_stalled_on_quota: false,
                 last_ended: snapshot
                     .as_ref()
                     .and_then(|snapshot| snapshot.last_live_turn.as_ref())
@@ -539,7 +577,8 @@ impl CommandAgentPort for HostSessionCommandAdapter {
                 return RestoreOutcome::NotExact { detail: None };
             };
             use crate::provider_acp_session_loading::ProviderSessionLoadOutcome;
-            let outcome = crate::provider_acp_session_loading::ensure_provider_session_loaded(
+            // The command owner has already admitted this load under the session lock.
+            let outcome = crate::provider_acp_session_loading::ensure_authorized_session_loaded(
                 &self.supervisor,
                 &self.restore_store,
                 self.ownership.as_ref(),

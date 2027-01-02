@@ -186,6 +186,7 @@ async fn admit(
     );
     let setup = || OpenSetup {
         cwd: "/".into(),
+        requested_access: None,
         work_roots: Default::default(),
         scratch_folder: None,
         mcp_session_auth: None,

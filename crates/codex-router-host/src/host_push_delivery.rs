@@ -122,6 +122,7 @@ pub(crate) struct HostTextRoutes {
 }
 
 pub(crate) struct HostPushDelivery {
+    pub(crate) rex: Option<switchboard_rex_delivery::registrar::RexServices>,
     pub(crate) credentials: NoticeCredentials,
     pub(crate) endpoints: Arc<dyn switchboard_message_custody::handover_notice::AdmittedEndpoint>,
     pub(crate) fallback:
@@ -151,6 +152,15 @@ impl HostPushDelivery {
             ownership: self.ownership.clone()?,
         }))
     }
+
+    fn codex_adapter(&self, machine: &MachineId) -> CodexAppServerNoticeAdapter {
+        CodexAppServerNoticeAdapter::new(
+            self.codex_route(),
+            self.routes.codex_endpoint.clone(),
+            machine.clone(),
+            self.clock.clone(),
+        )
+    }
     pub(crate) fn notice_port(&self, machine: &MachineId) -> Arc<dyn ManagedNoticePort> {
         let managed_acp = self.provider_supervisor.as_ref().map(|supervisor| {
             Arc::new(
@@ -162,12 +172,7 @@ impl HostPushDelivery {
         Arc::new(
             CompositeManagedNoticePort::new(
                 managed_acp,
-                Arc::new(CodexAppServerNoticeAdapter::new(
-                    self.codex_route(),
-                    self.routes.codex_endpoint.clone(),
-                    machine.clone(),
-                    self.clock.clone(),
-                )),
+                Arc::new(self.codex_adapter(machine)),
                 Arc::new(ClaudePeerNoticeAdapter::new(self.claude_terminals(machine))),
             )
             .with_saved_program(lookup_saved_program(self.credentials.clone()))
@@ -184,36 +189,37 @@ impl HostPushDelivery {
                 self.sleeping_loader(),
             )
         });
-        Arc::new(
-            CompositeWakeDeliveryPort::new(
-                machine.clone(),
-                self.proof_provider.clone(),
-                self.directory.clone(),
-                WakeDeliveryTiers {
-                    managed_acp,
-                    codex_app_server: Arc::new(CodexAppServerWakeAdapter::new(
-                        self.codex_route(),
-                        self.routes.codex_endpoint.clone(),
-                        machine.clone(),
+        let mut port = CompositeWakeDeliveryPort::new(
+            machine.clone(),
+            self.proof_provider.clone(),
+            self.directory.clone(),
+            WakeDeliveryTiers {
+                managed_acp,
+                codex_app_server: Arc::new(CodexAppServerWakeAdapter {
+                    codex: self.codex_adapter(machine),
+                    label: self.machine_label.clone(),
+                }),
+                claude_peer: Arc::new(
+                    ClaudePeerWakeAdapter::new(
+                        self.claude_terminals(machine),
                         self.machine_label.clone(),
-                        self.clock.clone(),
-                    )),
-                    claude_peer: Arc::new(
-                        ClaudePeerWakeAdapter::new(
-                            self.claude_terminals(machine),
-                            self.machine_label.clone(),
-                        )
-                        .with_rex(self.fallback.is_some()),
-                    ),
-                },
-            )
-            .with_saved_program(lookup_saved_program(self.credentials.clone()))
-            .with_fallback(self.fallback.clone()),
+                    )
+                    .with_rex(self.fallback.is_some()),
+                ),
+            },
         )
+        .with_saved_program(lookup_saved_program(self.credentials.clone()))
+        .with_fallback(self.fallback.clone());
+        port.rescan = Some(self.routes.codex_route.wake_rescan());
+        Arc::new(port)
     }
 
     pub(crate) fn codex_route(&self) -> Arc<dyn CodexHostTextRoute> {
-        self.routes.codex_route.clone()
+        Arc::new(crate::codex_app_server_notice_delivery::GuardedCodexRoute {
+            route: self.routes.codex_route.clone(),
+            directory: self.directory.clone(),
+            rex: self.rex.clone(),
+        })
     }
 
     pub(crate) fn claude_terminals(&self, machine: &MachineId) -> ClaudePeerTerminals {

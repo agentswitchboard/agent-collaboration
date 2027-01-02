@@ -324,7 +324,7 @@ impl ReadConnection {
         position: &'cut CapturedPosition,
     ) -> PageCut<'cut> {
         PageCut {
-            include_open_turn: request.read_version == ReadContractVersion::V2
+            include_open_turn: request.read_version.supports_v2()
                 && matches!(request.selector, PageSelector::Newest),
             address: &request.address,
             pin_id,

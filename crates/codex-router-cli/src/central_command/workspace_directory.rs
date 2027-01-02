@@ -18,7 +18,7 @@ use super::{
 use central_person_link_client::FleetCredentialError;
 
 #[cfg(target_os = "macos")]
-use super::person_connection::with_person_client;
+use super::{login_ready_marker::announce_saved_login, person_connection::with_person_client};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum WorkspaceCreateExit {
@@ -126,6 +126,7 @@ async fn login_with_session(
     session: &mut impl PersonLoginSession,
     over_ssh: bool,
     open_browser: impl FnOnce(&str) -> std::io::Result<()>,
+    login_saved: impl FnOnce(),
     stdout: &mut impl Write,
     stderr: &mut impl Write,
 ) -> Result<(), CentralCommandError> {
@@ -144,6 +145,7 @@ async fn login_with_session(
             |progress| show_login_progress(progress, stderr),
         )
         .await?;
+    login_saved();
     writeln!(stdout, "Central login saved.")?;
     stdout.flush()?;
     Ok(())
@@ -157,21 +159,20 @@ pub(super) async fn login(
 ) -> Result<(), CentralCommandError> {
     let over_ssh =
         std::env::var_os("SSH_CONNECTION").is_some() || std::env::var_os("SSH_TTY").is_some();
-    with_person_client(
-        target,
-        std::sync::Arc::new(router_clock::SystemRuntimeClock::new()),
-        async |client| {
-            login_with_session(
-                arguments,
-                client,
-                over_ssh,
-                open_browser_address,
-                stdout,
-                &mut std::io::stderr(),
-            )
-            .await
-        },
-    )
+    let router_root = crate::router_root_or_default(arguments.fleet.router_root.clone()).ok();
+    let clock = std::sync::Arc::new(router_clock::SystemRuntimeClock::new());
+    with_person_client(target, clock.clone(), async |client| {
+        login_with_session(
+            arguments,
+            client,
+            over_ssh,
+            open_browser_address,
+            || announce_saved_login(router_root.as_deref(), clock.as_ref()),
+            stdout,
+            &mut std::io::stderr(),
+        )
+        .await
+    })
     .await
     .map_err(|error| match error {
         // Only reading the target file, before the login starts, fails this way.

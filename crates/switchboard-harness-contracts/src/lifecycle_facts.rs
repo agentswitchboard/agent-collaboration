@@ -64,6 +64,11 @@ pub enum LifecycleFact<Event, SkillView, TurnOutcome, ItemFact> {
         run: SessionGeneration,
         activity: ObservedRunActivity,
     },
+    /// Request approval custody only while this exact observed turn is current.
+    ObservedTurnLeaseRequested {
+        run: SessionGeneration,
+        turn: TurnId,
+    },
     /// The program works by itself: nobody sent a prompt, and no turn runs.
     OwnTurnObserved {
         run: SessionGeneration,

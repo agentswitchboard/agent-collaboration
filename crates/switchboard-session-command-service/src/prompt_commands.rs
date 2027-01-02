@@ -41,36 +41,43 @@ impl CommandCore {
             .as_ref()
             .and_then(|live| live.capabilities.as_ref())
             .is_some_and(|known| known.steer);
-        let verb = match &prompt.ask {
-            PromptAsk::Auto => match running {
-                Some(turn_id) if can_steer => PromptVerb::Steer {
-                    turn_id,
-                    auto: true,
+        let switching = self.switch_held(&admitted.log_key).await;
+        let verb = if switching {
+            PromptVerb::Queue
+        } else {
+            match &prompt.ask {
+                PromptAsk::Auto => match running {
+                    Some(turn_id) if can_steer => PromptVerb::Steer {
+                        turn_id,
+                        auto: true,
+                    },
+                    Some(_) => return refuse(CommandRefusalCode::SteerUnsupported).await,
+                    None => PromptVerb::Start { auto: true },
                 },
-                Some(_) => return refuse(CommandRefusalCode::SteerUnsupported).await,
-                None => PromptVerb::Start { auto: true },
-            },
-            PromptAsk::Start(expected) => {
-                if let Some(reason) = self
-                    .start_refusal(admitted, expected, running.as_ref())
-                    .await
-                {
-                    return refuse(reason).await;
+                PromptAsk::Start(expected) => {
+                    if let Some(reason) = self
+                        .start_refusal(admitted, expected, running.as_ref())
+                        .await
+                    {
+                        return refuse(reason).await;
+                    }
+                    PromptVerb::Start { auto: false }
                 }
-                PromptVerb::Start { auto: false }
+                PromptAsk::Steer(target) => match running {
+                    None => return refuse(CommandRefusalCode::NoRunningTurn).await,
+                    Some(running) if running != *target => {
+                        return refuse(CommandRefusalCode::TurnEnded).await;
+                    }
+                    Some(_) if !can_steer => {
+                        return refuse(CommandRefusalCode::SteerUnsupported).await;
+                    }
+                    Some(turn_id) => PromptVerb::Steer {
+                        turn_id,
+                        auto: false,
+                    },
+                },
+                PromptAsk::Queue => PromptVerb::Queue,
             }
-            PromptAsk::Steer(target) => match running {
-                None => return refuse(CommandRefusalCode::NoRunningTurn).await,
-                Some(running) if running != *target => {
-                    return refuse(CommandRefusalCode::TurnEnded).await;
-                }
-                Some(_) if !can_steer => return refuse(CommandRefusalCode::SteerUnsupported).await,
-                Some(turn_id) => PromptVerb::Steer {
-                    turn_id,
-                    auto: false,
-                },
-            },
-            PromptAsk::Queue => PromptVerb::Queue,
         };
         // R68: no next turn starts, and nothing goes into the stopped turn, until the stop
         // settles.
@@ -230,7 +237,9 @@ impl CommandCore {
                     .entries
                     .iter()
                     .any(|entry| entry.state == WaitingState::Paused && !entry.cannot_be_sent()));
-        let idle_now = live.is_none_or(|live| live.running_turn().is_none())
+        let switching = self.switch_held(&admitted.log_key).await;
+        let idle_now = !switching
+            && live.is_none_or(|live| live.running_turn().is_none())
             && waiting
                 .entries
                 .iter()
@@ -346,7 +355,9 @@ impl CommandCore {
         }
         self.step(CommandStep::ReceiptFlushed);
         if !parked {
-            let reason = if state.gate.stop_fence.is_some()
+            let reason = if switching {
+                Some(switchboard_session_payloads::WaitingReason::AccountSwitching)
+            } else if state.gate.stop_fence.is_some()
                 || live.is_some_and(|s| s.stopping_turn().is_some())
             {
                 Some(switchboard_session_payloads::WaitingReason::StopSettling)

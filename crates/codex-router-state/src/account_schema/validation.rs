@@ -295,6 +295,9 @@ pub(super) async fn validate_table_constraints(
         "quota_history_observations" | "active_session_events"
     );
     let has_expected_check_count = match table_name {
+        "session_account_affinities" if tokens.iter().any(|name| name == "manual_pin") => {
+            check_count == 1 && has_exact_boolean_check(&tokens, "manual_pin")
+        }
         "account_routing_policies" | "account_credit_policies" => check_count == 1,
         _ => check_count == 0,
     };

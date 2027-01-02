@@ -199,6 +199,19 @@ impl StandIn {
             .await;
         i32::try_from(process["foreground"]["pid"].as_i64().unwrap()).unwrap()
     }
+    async fn vt_screen(&self, rex: &OwnRex) -> String {
+        let params = serde_json::json!({
+            "format": "vt",
+            "area": {"from": {"tag": "active", "x": 0, "y": 0}},
+            "trim": true,
+            "extra_cursor": true
+        })
+        .to_string();
+        let reply = rex
+            .rex(&["block", "call", "-b", &self.block, "format", &params])
+            .await;
+        reply["content"].as_str().unwrap().to_owned()
+    }
 }
 fn recorded(screen: &str) -> String {
     let file = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -292,10 +305,12 @@ fn stand_in_program() {
     }
 }
 
-// The test runner starts the private server. Model an external Router for
-// the nudge journeys while keeping the real process tree and start times.
-struct ExternalRouterProcesses(PsProcessIncarnationAdapter);
-impl ProcessIncarnationPort for ExternalRouterProcesses {
+// Only the Router's position changes. Rex and ps still identify the actual pane and caller.
+struct ForegroundRouter(PsProcessIncarnationAdapter, i32);
+impl ProcessIncarnationPort for ForegroundRouter {
+    fn router_pid(&self) -> Option<i32> {
+        Some(self.1)
+    }
     fn owner_uid(&self) -> u32 {
         self.0.owner_uid()
     }
@@ -309,17 +324,29 @@ impl ProcessIncarnationPort for ExternalRouterProcesses {
 
 #[tokio::test]
 #[ignore = "needs Rex 1.0.2 or later on this Mac; starts a server of its own"]
-async fn a_pane_descended_from_the_router_cannot_announce_external_ownership() {
+async fn only_a_router_in_the_caller_to_foreground_chain_prevents_binding() {
     let rex = OwnRex::start().await;
     let pane = rex.open_stand_in("claude", "claude").await;
     let mut router = Router::start(&rex, Arc::new(FakeRex::default()));
-    let services = &mut router.registrar.services;
-    services.process = Arc::new(PsProcessIncarnationAdapter(services.clock.clone()));
+    let process = router.registrar.services.process.clone();
+    let clock = router.registrar.services.clock.clone();
+    router.registrar.services.process = Arc::new(ForegroundRouter(
+        PsProcessIncarnationAdapter(clock),
+        pane.pid(&rex).await,
+    ));
     assert_eq!(
         router.bind(&rex, 1, Harness::Claude, &pane).await,
         Err(Failure::ChatNotInPane)
     );
-    assert!(router.registrar.services.registry.report().is_empty());
+    let registry = &router.registrar.services.registry;
+    assert!(registry.get(&session(1)).is_none());
+    assert!(!registry.is_presence_unknown(&session(1)));
+    assert!(router.fake.state().saved.is_empty());
+
+    // The test runner started Rex and sits above the foreground program.
+    router.registrar.services.process = process;
+    router.bind(&rex, 1, Harness::Claude, &pane).await.unwrap();
+    assert!(router.registrar.services.registry.get(&session(1)).is_some());
     router.stop.cancel();
 }
 pub(super) struct Router {
@@ -352,9 +379,7 @@ impl Router {
                 config.rex_binary_path.clone(),
                 None,
             )),
-            process: Arc::new(ExternalRouterProcesses(PsProcessIncarnationAdapter(
-                clock.clone(),
-            ))),
+            process: Arc::new(PsProcessIncarnationAdapter(clock.clone())),
             admission: fake.clone(),
             open_chat: fake.clone(),
             clock,
@@ -743,4 +768,72 @@ async fn a_program_that_updates_itself_keeps_its_binding() {
     assert_eq!(router.tell(&rex, 1, direct(4)).await, sent);
     assert_eq!(bound(&router), binding);
     assert_eq!(pane.received(), submitted(REX_INBOX_NUDGE_TEXT).repeat(4));
+}
+
+#[tokio::test]
+#[ignore = "needs Rex 1.0.2 or later on this Mac; starts a server of its own"]
+async fn idle_antigravity_with_split_osc52_rule_overlay_is_nudged_and_guards_hold() {
+    let rex = OwnRex::start().await;
+    let pane = rex.open_stand_in("agy", "antigravity").await;
+    let router = Router::start(&rex, Arc::new(FakeRex::default()));
+    router
+        .bind(&rex, 1, Harness::Antigravity, &pane)
+        .await
+        .unwrap();
+    pane.ask("write \u{1b}]7501;state=done\u{1b}\\".as_bytes());
+
+    let mut expected = Vec::new();
+    for (number, (raw_tail, visible_tail)) in (1..).zip([
+        ("XhhbXBsZSB0YWlsZQ==\u{07}", "XhhbXBsZSB0YWlsZQ=="),
+        ("]52;c;Y29uY2VwdHVhbA==\u{1b}\\", "]52;c;Y29uY2VwdHVhbA=="),
+        ("Y29uY2VwdHVhbA\u{07}", "Y29uY2VwdHVhbA"),
+    ]) {
+        pane.show("antigravity", "empty");
+        pane.ask(format!("write \u{1b}[10;1H{raw_tail}\u{1b}[9;3H").as_bytes());
+        let vt = pane.vt_screen(&rex).await;
+        assert!(
+            vt.contains(visible_tail),
+            "expected Rex vt screen to carry overlay {visible_tail:?}, got:\n{vt}"
+        );
+        assert_eq!(
+            router.tell(&rex, 1, direct(number)).await,
+            Outcome::Nudged(RexNudgeKind::Inbox),
+            "idle Antigravity with split OSC 52 tail {visible_tail:?}"
+        );
+        expected.extend(submitted(REX_INBOX_NUDGE_TEXT));
+        assert_eq!(pane.received(), expected, "{visible_tail:?}");
+    }
+
+    // Draft + split OSC 52 overlay stays blocked as ComposerNonEmpty.
+    pane.show("antigravity", "draft");
+    pane.ask("write \u{1b}[10;1HXhhbXBsZSB0YWlsZQ==\u{07}\u{1b}[9;14H".as_bytes());
+    let draft_vt = pane.vt_screen(&rex).await;
+    assert!(draft_vt.contains("XhhbXBsZSB0YWlsZQ=="));
+    assert_eq!(
+        router.tell(&rex, 1, direct(10)).await,
+        Skip::ComposerNonEmpty.into()
+    );
+    assert_eq!(pane.received(), expected);
+
+    // Working + split OSC 52 overlay stays blocked by the turn guard (ProgramWorking).
+    pane.show("antigravity", "empty");
+    pane.ask("write \u{1b}[10;1HXhhbXBsZSB0YWlsZQ==\u{07}\u{1b}[9;3H".as_bytes());
+    pane.ask("write \u{1b}]7501;state=working\u{1b}\\".as_bytes());
+    assert_eq!(
+        router.tell(&rex, 1, direct(11)).await,
+        Skip::ProgramWorking.into()
+    );
+    assert_eq!(pane.received(), expected);
+    pane.ask("write \u{1b}]7501;state=done\u{1b}\\".as_bytes());
+
+    // Non-OSC52 text with spaces on the lower rule stays blocked as ComposerUnrecognized.
+    pane.show("antigravity", "empty");
+    pane.ask("write \u{1b}[10;1Hnot osc52 text\u{1b}[9;3H".as_bytes());
+    let bad_vt = pane.vt_screen(&rex).await;
+    assert!(bad_vt.contains("not osc52 text"));
+    assert_eq!(
+        router.tell(&rex, 1, direct(12)).await,
+        Skip::ComposerUnrecognized.into()
+    );
+    assert_eq!(pane.received(), expected);
 }

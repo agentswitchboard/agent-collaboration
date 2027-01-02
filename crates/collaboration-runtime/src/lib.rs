@@ -5,6 +5,8 @@ mod native_channel_relay;
 pub use native_channel_relay::{
     MAX_NATIVE_MESSAGE_BYTES, connect_native_relay, relay_native_channels,
 };
+mod backend_publication;
+pub use backend_publication::BackendPublication;
 mod native_generation_gate;
 pub use native_generation_gate::{NativeAdmission, NativeGenerationGate};
 mod local_peer_gate;
@@ -68,7 +70,10 @@ mod codex_queue_reconciliation;
 mod message_effect_state;
 pub use message_effect_state::classify_native_rejection;
 mod native_message_dispatch;
-pub use codex_app_server_delivery_route::CodexAppServerDeliveryRoute;
+pub use codex_app_server_delivery_route::{
+    CodexAppServerDeliveryRoute, CodexHostText,
+    native_result::{CodexWriteVerdict, codex_write_verdict},
+};
 mod acp_channel_listener;
 pub use acp_channel_listener::AcpChannelListener;
 mod open_scratch_scopes;

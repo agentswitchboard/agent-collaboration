@@ -1,5 +1,8 @@
 //! Original test roots retain their case namespaces.
 
+#[cfg(all(target_os = "macos", debug_assertions))]
+mod debug_signing;
+
 mod account_removal_cli;
 mod claude_clients_debug_acceptance;
 #[cfg(unix)]

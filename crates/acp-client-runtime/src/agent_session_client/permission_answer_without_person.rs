@@ -1,6 +1,7 @@
 //! Only the Router's own MCP tools can bypass approval dispatch.
 
 use super::ActiveApprovalContext;
+use crate::approval_turn_cancellation::AcpResponseTracking;
 use crate::mcp_http_server::RouterMcpTool;
 use agent_client_protocol::schema::v1::{
     PermissionOptionId, RequestPermissionOutcome, RequestPermissionRequest,

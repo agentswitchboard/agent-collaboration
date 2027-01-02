@@ -120,6 +120,10 @@ impl ExternalProviderSupervisor {
         self.inner
             .live_doors()
             .into_iter()
+            // Managed notice and wake tiers must leave native delivery to the Codex route.
+            .filter(|binding| {
+                binding.identity.runtime.provider != collaboration_protocol::ProviderKind::Codex
+            })
             .filter_map(move |binding| {
                 let target = SessionRef {
                     endpoint: binding.identity.endpoint.clone(),

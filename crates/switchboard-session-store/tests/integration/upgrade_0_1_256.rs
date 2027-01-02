@@ -413,7 +413,7 @@ async fn model_and_effort_upgrade_preserves_resets_and_registration_visibility()
         installed,
         [
             versions,
-            vec![20261230000001, 20261230000002, 20261231000001]
+            vec![20261230000001, 20261230000002, 20270101000001, 20270102000001]
         ]
         .concat()
     );
@@ -485,7 +485,7 @@ async fn filled_store_preserves_outer_session_and_round_trips_latest_inner_conve
 
 #[tokio::test]
 async fn an_upgrade_never_authorizes_recreating_existing_histories() {
-    for version in [20261230000001, 20261230000002] {
+    for version in [20261230000001, 20261230000002, 20270101000001] {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("before-empty-flag.sqlite");
         let versions = write_rows_at(&path, version).await.unwrap();
@@ -508,7 +508,7 @@ async fn an_upgrade_never_authorizes_recreating_existing_histories() {
 async fn invalid_empty_proof_refuses_the_saved_session() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("invalid-flag.sqlite");
-    write_rows_at(&path, 20261231000001).await.unwrap();
+    write_rows_at(&path, 20270102000001).await.unwrap();
     let mut db = SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&path))
         .await
         .unwrap();

@@ -55,6 +55,7 @@ async fn acp_invalid_create_setting_is_known_unsent_and_offers_only_correction()
                 registration:
                     provider_session_machines::harness_lifecycle::CreateRegistration::Standalone,
                 setup: OpenSetup {
+                    requested_access: None,
                     cwd: fixture._root.path().to_owned(),
                     work_roots: Default::default(),
                     scratch_folder: None,
@@ -397,6 +398,7 @@ async fn load_fixture_binding(
                 session: HarnessSessionId("reactive-session-1".into()),
                 via: RestoreVia::Load,
                 setup: OpenSetup {
+                    requested_access: None,
                     cwd: fixture._root.path().to_owned(),
                     work_roots: Default::default(),
                     scratch_folder: None,

@@ -60,6 +60,22 @@ pub(crate) async fn ensure_provider_session_loaded(
     target: &SessionRef,
     load_policy: LoadPolicy,
 ) -> ProviderSessionLoadOutcome {
+    if ProviderOperationStore::wait_for_account(store, target)
+        .await
+        .is_err()
+    {
+        return unavailable("session account state unavailable");
+    }
+    ensure_authorized_session_loaded(supervisor, store, ownership, target, load_policy).await
+}
+
+pub(crate) async fn ensure_authorized_session_loaded(
+    supervisor: &ExternalProviderSupervisor,
+    store: &Arc<Mutex<ProviderOperationStore>>,
+    ownership: &dyn LiveSessionOwnershipCheck,
+    target: &SessionRef,
+    load_policy: LoadPolicy,
+) -> ProviderSessionLoadOutcome {
     load_for_delivery(
         supervisor,
         checked_loadability(supervisor, store, ownership, target, load_policy),

@@ -1,10 +1,10 @@
-//! Native fork refusal through the joined command service.
+//! A saved Codex record allows discovery. A Claude-only supervisor still cannot fork it.
 use super::*;
 
 impl Case<'_> {
     pub(super) async fn native(&self) {
         let directory = self.directory;
-        let supervisor = self.supervisor;
+        let adapter = self.adapter;
         let writer = self.writer;
         let mut request = (self.command)(fork());
         use collaboration_protocol::{
@@ -16,51 +16,31 @@ impl Case<'_> {
         use switchboard_session_registration::{
             OperatorWorkspaceSelection, ProviderStartAuthority,
         };
-        let mut record = directory
-            .saved_session(&request.address.session_id)
-            .await
-            .unwrap();
+        let source = &request.address.session_id;
+        let mut record = directory.saved_session(source).await.unwrap();
         let id: workspace_ids::SessionId = "native-parent".parse().unwrap();
         record.target.endpoint.endpoint_id = "codex-local".to_string().try_into().unwrap();
         record.target.session_id = id.as_str().to_string().try_into().unwrap();
         record.resume.requested_mode = Some("auto".into());
         let target = record.target.clone();
-        {
-            use switchboard_session_command_service::CommandAgentPort;
-            let native = switchboard_session_log::SessionLogKey::for_hub_session(
-                &String::from(target.endpoint.service_id.clone()),
-                "codex-local",
-                id.as_str(),
-            );
-            let view = self
-                .adapter
+        use switchboard_session_command_service::CommandAgentPort;
+        use switchboard_session_log::SessionLogKey;
+        use switchboard_session_payloads::session_client::{
+            ActionAvailability, ActionReason, AgentLoadState, AgentProgram,
+        };
+        let service_id = String::from(target.endpoint.service_id.clone());
+        let native = SessionLogKey::for_hub_session(&service_id, "codex-local", id.as_str());
+        assert!(
+            adapter
                 .capabilities_for_client(&native, true, true, true)
                 .await
-                .unwrap();
-            assert!(view.working_directory.is_none());
-            assert_eq!(
-                view.agent_program,
-                switchboard_session_payloads::session_client::AgentProgram::Codex
-            );
-            assert_eq!(
-                self.adapter.working_directory(&native).await,
-                switchboard_session_command_service::SessionFolder::Missing
-            );
-            use switchboard_session_payloads::session_client::{ActionAvailability, ActionReason};
-            for (driver, owner, reason) in [
-                (false, true, ActionReason::NotDriver),
-                (true, false, ActionReason::NotOwner),
-            ] {
-                let view = self
-                    .adapter
-                    .capabilities_for_client(&native, driver, owner, true)
-                    .await
-                    .unwrap();
-                for action in [view.can.change_settings, view.can.find_files, view.can.fork] {
-                    assert_eq!(action, ActionAvailability::No(reason));
-                }
-            }
-        }
+                .is_none()
+        );
+        assert_eq!(
+            adapter.working_directory(&native).await,
+            switchboard_session_command_service::SessionFolder::Missing
+        );
+        let folder = String::from(record.working_directory.clone());
         let start = ConversationCreateRequest {
             session_kind: None,
             operation_id: OperationId::generate(),
@@ -78,19 +58,14 @@ impl Case<'_> {
             target_machine_id: None,
             full_access_approval_id: None,
         };
-        let workspace = super::super::SESSION_WORKSPACE
-            .parse::<workspace_ids::WorkspaceId>()
-            .unwrap();
-        let registrar = supervisor.registration_slot();
+        let workspace: workspace_ids::WorkspaceId =
+            super::super::SESSION_WORKSPACE.parse().unwrap();
+        let registrar = self.supervisor.registration_slot();
         let registrar = registrar.get().unwrap();
-        let admitted = registrar
-            .admit_fixture_start(
-                start,
-                ProviderStartAuthority::Operator {
-                    workspace: OperatorWorkspaceSelection::Named(workspace.clone()),
-                },
-            )
-            .unwrap();
+        let authority = ProviderStartAuthority::Operator {
+            workspace: OperatorWorkspaceSelection::Named(workspace.clone()),
+        };
+        let admitted = registrar.admit_fixture_start(start, authority).unwrap();
         let (_, registration) = registrar.prepare_start(admitted).await.unwrap();
         registration
             .with_record(move |_, _| record)
@@ -98,6 +73,32 @@ impl Case<'_> {
             .await
             .unwrap();
         let key = directory.locate(&id).await.unwrap().log_key;
+        let view = adapter
+            .capabilities_for_client(&key, true, true, true)
+            .await
+            .unwrap();
+        assert_eq!(view.agent_program, AgentProgram::Codex);
+        assert_eq!(view.state, AgentLoadState::NotLoaded);
+        assert_eq!(view.working_directory.as_deref(), Some(folder.as_str()));
+        assert_eq!(view.current.mode.as_deref(), Some("auto"));
+        assert_eq!(
+            view.can.fork,
+            ActionAvailability::No(ActionReason::NotLoaded)
+        );
+        assert!(view.models.is_empty() && view.modes.is_empty());
+        assert!(view.skills.is_empty() && view.commands.is_empty());
+        for (driver, owner, reason) in [
+            (false, true, ActionReason::NotDriver),
+            (true, false, ActionReason::NotOwner),
+        ] {
+            let view = adapter
+                .capabilities_for_client(&key, driver, owner, true)
+                .await
+                .unwrap();
+            for action in [view.can.change_settings, view.can.find_files, view.can.fork] {
+                assert_eq!(action, ActionAvailability::No(reason));
+            }
+        }
         let central = registrar
             .registered_central_session_id(&target)
             .await
@@ -117,10 +118,8 @@ impl Case<'_> {
             .unwrap();
 
         request.address.session_id = id;
-        let result = self
-            .service
-            .submit_command(self.driver, request.clone())
-            .await;
+        let service = self.service;
+        let result = service.submit_command(self.driver, request.clone()).await;
         assert!(matches!(
             result,
             CommandResponse::Answered {

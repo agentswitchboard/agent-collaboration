@@ -4,16 +4,17 @@ import {
   lstatSync,
   mkdirSync,
   readFileSync,
+  readlinkSync,
   realpathSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { userInfo } from "node:os";
-import { dirname, join, relative, resolve, sep } from "node:path";
+import { tmpdir, userInfo } from "node:os";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { stringify } from "smol-toml";
 import { z } from "zod";
-import type { Target } from "../observations/features/target.ts";
+import type { CallerHarness, Target } from "../observations/features/target.ts";
 import {
   accountsSentinelName,
   type Addresses,
@@ -79,14 +80,92 @@ function makeParent(boundaryRoot: string, file: string): void {
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
 }
 
-function resolvedPlace(requested: string): string {
-  let existing = requested;
+function isPermissionError(error: unknown): boolean {
+  return (
+    error instanceof Error && "code" in error && (error.code === "EPERM" || error.code === "EACCES")
+  );
+}
+
+function resolvedPlace(requested: string, hops = 0): string {
+  if (hops > 40) throw new Error(`${requested} has too many symbolic links`);
+  let existing = resolve(requested);
   const missing: string[] = [];
   while (!existsSync(existing)) {
-    missing.unshift(existing.split(sep).at(-1) ?? "");
-    existing = dirname(existing);
+    const entry = lstatSync(existing, { throwIfNoEntry: false });
+    if (entry?.isSymbolicLink()) {
+      const parent = resolvedPlace(dirname(existing), hops + 1);
+      const target = resolve(parent, readlinkSync(existing));
+      return resolvedPlace(join(target, ...missing), hops + 1);
+    }
+    const parent = dirname(existing);
+    if (parent === existing) break;
+    missing.unshift(basename(existing));
+    existing = parent;
   }
-  return join(realpathSync(existing), ...missing);
+  return join(realpathSync.native(existing), ...missing);
+}
+
+const staticEphemeralRoots = [
+  "/tmp",
+  "/private/tmp",
+  "/var/tmp",
+  "/private/var/tmp",
+  "/System/Volumes/Data/private/tmp",
+  "/System/Volumes/Data/private/var/tmp",
+] as const;
+
+function tryResolveDefaultRoot(candidate: string): string | undefined {
+  try {
+    return resolvedPlace(candidate);
+  } catch (error) {
+    if (isPermissionError(error)) return undefined;
+    throw error;
+  }
+}
+
+export function defaultEphemeralRoots(): readonly string[] {
+  const candidates = [...staticEphemeralRoots, tmpdir()];
+  const resolved = candidates.flatMap((candidate) => {
+    const canonical = tryResolveDefaultRoot(candidate);
+    return canonical === undefined ? [resolve(candidate)] : [canonical, resolve(candidate)];
+  });
+  return [...new Set(resolved)];
+}
+
+function isSameOrInside(place: string, root: string): boolean {
+  if (process.platform === "darwin") {
+    const lowerPlace = place.toLowerCase();
+    const lowerRoot = root.toLowerCase();
+    return lowerPlace === lowerRoot || lowerPlace.startsWith(`${lowerRoot}${sep}`);
+  }
+  return place === root || place.startsWith(`${root}${sep}`);
+}
+
+/** Refuses ephemeral temporary storage (such as /tmp, /var/tmp or $TMPDIR), also through a link. */
+export function requireDurablePlace(
+  requested: string,
+  ephemeralRoots: readonly string[] = defaultEphemeralRoots(),
+): string {
+  const roots = ephemeralRoots.map(
+    (candidate) => tryResolveDefaultRoot(candidate) ?? resolve(candidate),
+  );
+  const rejectIfEphemeral = (candidatePath: string): void => {
+    for (const root of roots) {
+      if (isSameOrInside(candidatePath, root))
+        throw new Error(
+          `${requested} lies in ephemeral temporary storage (${root}); use a durable directory outside /tmp (for example under ~/.cache/sb-prev/)`,
+        );
+    }
+  };
+  let place: string;
+  try {
+    place = resolvedPlace(requested);
+  } catch (error) {
+    if (isPermissionError(error)) rejectIfEphemeral(resolve(requested));
+    throw error;
+  }
+  rejectIfEphemeral(place);
+  return place;
 }
 
 /** Refuses the owner's own Routers and logins, also through a link. */
@@ -443,6 +522,9 @@ const programs: Target["programs"] = [
   },
 ];
 
+/** Harness admitted for Preview's synthetic caller session. */
+export const previewCallerHarness = "claude" as const satisfies CallerHarness;
+
 /** The target that `verification/observations/features/run.ts` reads. */
 export function featureTarget(addresses: Addresses, cli: string): Target {
   const [macA, macB] = addresses.macs;
@@ -451,6 +533,7 @@ export function featureTarget(addresses: Addresses, cli: string): Target {
     cli,
     serviceDirectory: macA.serviceDirectory,
     callerSessionId: addresses.callerSessionId,
+    callerHarness: previewCallerHarness,
     workspaceId: addresses.workspaceId,
     areaId: addresses.areaId,
     folder: macA.folder,

@@ -46,6 +46,7 @@ impl SavedSessionLoads for NoSavedLoads {
 
 /// One listener, its session and the stand-ins the command owner talks to.
 pub(crate) struct CommandRig {
+    pub(crate) commands: switchboard_session_command_service::SessionCommandService,
     pub(crate) feed: ReadTicketFixture,
     pub(crate) session: OneSessionReader,
     pub(crate) central: Arc<CentralTitles>,
@@ -78,8 +79,19 @@ impl CommandRig {
         saved: Option<switchboard_session_calls::session_client::AgentProgram>,
         refusal: Option<switchboard_session_payloads::CommandRefusalCode>,
     ) -> Self {
-        Self::with_restore(feed, bound_to, saved, refusal, None).await
+        Self::configured(feed, bound_to, saved, refusal, None).await
     }
+
+    pub(crate) async fn configured(
+        feed: ReadTicketFixture,
+        bound_to: Option<u16>,
+        saved: Option<switchboard_session_calls::session_client::AgentProgram>,
+        refusal: Option<switchboard_session_payloads::CommandRefusalCode>,
+        accounts: Option<switchboard_session_command_service::AccountSwitchRuntime>,
+    ) -> Self {
+        Self::build(feed, bound_to, saved, refusal, accounts, None).await
+    }
+
     pub(crate) async fn with_restore(
         feed: ReadTicketFixture,
         bound_to: Option<u16>,
@@ -87,16 +99,37 @@ impl CommandRig {
         refusal: Option<switchboard_session_payloads::CommandRefusalCode>,
         restore_error: Option<switchboard_session_command_service::RestoreOutcome>,
     ) -> Self {
+        Self::build(feed, bound_to, saved, refusal, None, restore_error).await
+    }
+
+    async fn build(
+        feed: ReadTicketFixture,
+        bound_to: Option<u16>,
+        saved: Option<switchboard_session_calls::session_client::AgentProgram>,
+        refusal: Option<switchboard_session_payloads::CommandRefusalCode>,
+        accounts: Option<switchboard_session_command_service::AccountSwitchRuntime>,
+        restore_error: Option<switchboard_session_command_service::RestoreOutcome>,
+    ) -> Self {
         switchboard_outbound_tls::install_post_quantum_tls_provider().expect("TLS provider");
         let directory = tempfile::tempdir().expect("tempdir");
         let bound_to = bound_to.map(|index| workspace(index).parse().expect("workspace"));
-        let session = OneSessionReader::open_bound_to(
+        let key = if accounts.is_some() {
+            switchboard_session_events::SessionLogKey::for_hub_session(
+                SERVICE_ID,
+                "claude-local",
+                "in-workspace",
+            )
+        } else {
+            switchboard_session_events::SessionLogKey::new("service/endpoint/in-workspace")
+        };
+        let session = OneSessionReader::open_for_log_key(
             directory.path(),
             MACHINE.parse().expect("machine"),
             bound_to.as_ref(),
             Arc::clone(feed.gate.gate()),
             feed.clock.clone(),
             ReadLimits::default(),
+            key,
         )
         .await
         .expect("session log");
@@ -105,6 +138,21 @@ impl CommandRig {
         let proofs = LocalOwnerProofAuthority::new(501).expect("proof key");
         let limits = ReadLimits::default();
         let shutdown = CancellationToken::new();
+        let commands = match saved {
+            None => command_owner(&session, &feed, Arc::clone(&central)),
+            Some(program) => crate::command_owner_fixture::command_owner_for(
+                &session,
+                &feed,
+                Arc::clone(&central),
+                program,
+                false,
+                restore_error,
+                refusal,
+            ),
+        };
+        if let Some(accounts) = accounts {
+            accounts.install(&commands);
+        }
         let config = CollaborationApiConfig {
             application: ApplicationFixture::new(SERVICE_ID, SERVICE_EPOCH)
                 .expect("service identity")
@@ -135,18 +183,7 @@ impl CommandRig {
                 loads: Arc::new(NoSavedLoads),
                 local_owner: ProviderIdentity::try_human("fixture-owner".to_owned())
                     .expect("owner identity"),
-                commands: Some(match saved {
-                    None => command_owner(&session, &feed, Arc::clone(&central)),
-                    Some(program) => crate::command_owner_fixture::command_owner_for(
-                        &session,
-                        &feed,
-                        Arc::clone(&central),
-                        program,
-                        false,
-                        restore_error,
-                        refusal,
-                    ),
-                }),
+                commands: Some(commands.clone()),
             }),
             concurrent_requests: DEFAULT_CONCURRENT_REQUESTS,
             shutdown: shutdown.clone(),
@@ -164,6 +201,7 @@ impl CommandRig {
         );
         let served = tokio::spawn(serve_collaboration_api(listener, api, shutdown.clone()));
         Self {
+            commands,
             feed,
             session,
             central,

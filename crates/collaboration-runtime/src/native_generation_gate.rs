@@ -18,6 +18,7 @@ struct GenerationState {
 #[derive(Clone)]
 pub struct NativeAdmission {
     schemas: Option<Arc<codex_native_integration::NativePayloadSchemas>>,
+    epoch: uuid::Uuid,
     generation: CodexGeneration,
     backend_path: PathBuf,
     retirement: CancellationToken,
@@ -26,6 +27,10 @@ impl NativeAdmission {
     #[must_use]
     pub fn schemas(&self) -> Option<Arc<codex_native_integration::NativePayloadSchemas>> {
         self.schemas.clone()
+    }
+    #[must_use]
+    pub fn epoch(&self) -> uuid::Uuid {
+        self.epoch
     }
     #[must_use]
     pub fn generation(&self) -> &CodexGeneration {
@@ -62,6 +67,21 @@ impl NativeGenerationGate {
         backend_path: PathBuf,
         schemas: Option<Arc<codex_native_integration::NativePayloadSchemas>>,
     ) -> io::Result<()> {
+        let epoch = uuid::Uuid::parse_str(&String::from(crate::new_service_uuid()?))
+            .map_err(io::Error::other)?;
+        self.activate_with_epoch(generation, backend_path, schemas, epoch)
+    }
+
+    pub fn activate_with_epoch(
+        &self,
+        generation: CodexGeneration,
+        backend_path: PathBuf,
+        schemas: Option<Arc<codex_native_integration::NativePayloadSchemas>>,
+        epoch: uuid::Uuid,
+    ) -> io::Result<()> {
+        if epoch.get_version_num() != 7 || epoch.get_variant() != uuid::Variant::RFC4122 {
+            return Err(io::Error::other("native child epoch must be UUIDv7"));
+        }
         if !backend_path.is_absolute() {
             return Err(io::Error::other("backend path must be absolute"));
         }
@@ -86,11 +106,21 @@ impl NativeGenerationGate {
         state.last_generation = Some(generation.clone());
         state.accepting = Some(NativeAdmission {
             schemas,
+            epoch,
             generation,
             backend_path,
             retirement: CancellationToken::new(),
         });
         Ok(())
+    }
+    pub fn has_live_turn(&self, thread: &str, turn: &str) -> bool {
+        let approvals = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .approvals
+            .clone();
+        approvals.is_some_and(|registry| registry.has_live_turn(thread, turn))
     }
     pub fn acquire(&self) -> io::Result<NativeAdmission> {
         self.state

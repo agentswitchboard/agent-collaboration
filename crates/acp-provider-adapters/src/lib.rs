@@ -1,6 +1,8 @@
 //! Concrete provider interpretation, kept outside the shared ACP runtime.
 
 mod antigravity_behavior;
+#[cfg(unix)]
+pub mod antigravity_chat_migration;
 pub mod antigravity_profile_adapter;
 pub mod antigravity_steps;
 mod cursor;

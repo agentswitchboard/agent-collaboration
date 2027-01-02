@@ -91,8 +91,11 @@ impl CodexApprovalAttachment {
 #[derive(Clone, Default)]
 pub struct CodexApprovals(Arc<Registry>);
 
+type SupervisorOwned = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
 #[derive(Default)]
 struct Registry {
+    supervisor_owned: OnceLock<SupervisorOwned>,
     generation: AtomicU64,
     attachment: OnceLock<(EndpointRef, CodexApprovalAttachment)>,
     readers: Mutex<HashMap<TurnKey, Reader>>,
@@ -138,6 +141,19 @@ impl CodexApprovals {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
+    pub fn set_supervisor_owned_guard(&self, guard: SupervisorOwned) -> Result<(), &'static str> {
+        self.0
+            .supervisor_owned
+            .set(guard)
+            .map_err(|_| "Codex supervisor ownership already attached")
+    }
+
+    pub fn has_live_turn(&self, thread: &str, turn: &str) -> bool {
+        self.readers().iter().any(|(key, reader)| {
+            key.thread == thread && key.turn == turn && matches!(reader, Reader::Live { .. })
+        })
+    }
+
     pub fn accept_turn(
         &self,
         generation: &CodexGeneration,
@@ -147,7 +163,13 @@ impl CodexApprovals {
         static NEXT_RUN: AtomicU64 = AtomicU64::new(1);
         let key = TurnKey::new(generation, thread, turn);
         let mut readers = self.readers();
-        if readers.contains_key(&key) {
+        if readers.contains_key(&key)
+            || self
+                .0
+                .supervisor_owned
+                .get()
+                .is_some_and(|owns| owns(thread))
+        {
             return None;
         }
         let run = NonZeroU64::new(NEXT_RUN.fetch_add(1, Ordering::Relaxed))?;

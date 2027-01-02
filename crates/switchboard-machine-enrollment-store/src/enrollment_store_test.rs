@@ -238,7 +238,10 @@ async fn typed_corruption_is_preserved_while_unreadable_active_bytes_can_be_ende
         fixture.detail().await,
         Err(ReadFailure::Corrupt(EnrollmentRowCorruption::Json))
     ));
-    assert_eq!(fixture.store.read().await, Err(CredentialStoreError::Read));
+    assert_eq!(
+        fixture.store.read().await,
+        Err(CredentialStoreError::Decode)
+    );
     assert_eq!(
         fixture
             .store
@@ -804,7 +807,10 @@ async fn retirement_uses_valid_metadata_even_when_the_sealed_column_is_unusable(
             .unwrap();
         fixture.keychain.unavailable.store(true, SeqCst);
         let reads = fixture.keychain.reads.load(SeqCst);
-        assert_eq!(fixture.store.read().await, Err(CredentialStoreError::Read));
+        assert_eq!(
+            fixture.store.read().await,
+            Err(CredentialStoreError::Decode)
+        );
 
         let owner = RefreshOwner::new(
             fixture.store.clone(),

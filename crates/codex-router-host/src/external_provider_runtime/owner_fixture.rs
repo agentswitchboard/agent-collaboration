@@ -119,6 +119,7 @@ impl ExternalProviderRuntime {
                 fixture.binding.endpoint.clone(),
                 operation.clone(),
                 OpenSetup {
+                    requested_access: None,
                     cwd: cwd.clone(),
                     work_roots: Default::default(),
                     scratch_folder: None,

@@ -13,6 +13,9 @@ pub const GOOGLE_APPLICATION_CREDENTIALS_ENV: &str = "GOOGLE_APPLICATION_CREDENT
 pub const GATEWAY_BASE_URL_ENV: &str = "GOOGLE_GEMINI_BASE_URL";
 const FILE_TOKEN_STORAGE_ON: &str = "1";
 const LOG_FILE: &str = "acp.log";
+/// `agy` keeps its workspace list and rules per process, not per session. Sharing one process
+/// puts every session's folders into every prompt and discards the prompt cache.
+const PROCESS_PER_SESSION_FLAG: &str = "--process-per-session";
 
 /// Removed from every configured and ambient source before the profile's own values apply,
 /// so no ambient Google credential reaches a personal OAuth launch and no source moves `HOME`.
@@ -26,8 +29,8 @@ pub const STRIPPED_LAUNCH_ENV: [&str; 8] = [
     HOME_ENV,
     AGY_FORCE_FILE_TOKEN_STORAGE_ENV,
 ];
-/// Whole families of Google and Vertex configuration are stripped the same way.
-pub const STRIPPED_ENV_PREFIXES: [&str; 2] = ["GOOGLE_", "VERTEX_"];
+/// Whole families of Google, Vertex, and Rex configuration are stripped the same way.
+pub const STRIPPED_ENV_PREFIXES: [&str; 3] = ["GOOGLE_", "VERTEX_", "REX_"];
 
 /// The only ambient variables an `agy` child inherits from the Host process. `HOME`
 /// is never inherited: the profile pins its own.
@@ -165,7 +168,7 @@ fn utf8(path: &std::path::Path) -> Result<&str, Error> {
     })
 }
 
-/// `acp --gemini-dir <host> --app-data-dir <relative> --disable-telemetry --log-file <home>/acp.log`.
+/// `acp --process-per-session --gemini-dir <host> --app-data-dir <relative> --disable-telemetry --log-file <home>/acp.log`.
 fn acp_arguments(
     home: &AntigravityProfileHome,
     host_gemini_dir: &std::path::Path,
@@ -173,6 +176,7 @@ fn acp_arguments(
 ) -> Result<Vec<String>, Error> {
     Ok(vec![
         "acp".to_owned(),
+        PROCESS_PER_SESSION_FLAG.to_owned(),
         "--gemini-dir".to_owned(),
         utf8(host_gemini_dir)?.to_owned(),
         "--app-data-dir".to_owned(),

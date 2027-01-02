@@ -21,8 +21,11 @@ pub struct Surface {
     pub admitted_only: Option<SessionRef>,
     /// Runs once, right after a line was typed without its Enter.
     pub after_line: Option<Box<dyn FnOnce() + Send>>,
-    pub router_pid: Option<i32>,
     pub descendant: bool,
+    /// When set, returned verbatim by `with_ancestors` instead of `[caller, pid]`.
+    pub ancestors: Option<Vec<i32>>,
+    /// When set, returned by `ProcessIncarnationPort::router_pid`.
+    pub router_pid: Option<i32>,
     pub pid: i32,
     pub started: Option<i64>,
     pub uid: u32,
@@ -58,8 +61,9 @@ impl Default for Surface {
             admitted: true,
             admitted_only: None,
             after_line: None,
-            router_pid: None,
             descendant: true,
+            ancestors: None,
+            router_pid: None,
             pid: BOUND_PID,
             started: Some(1234),
             uid: 501,
@@ -123,11 +127,11 @@ impl AdmittedSessionLookupPort for FakeRex {
     }
 }
 impl ProcessIncarnationPort for FakeRex {
-    fn router_pid(&self) -> Option<i32> {
-        self.state().router_pid
-    }
     fn owner_uid(&self) -> u32 {
         501
+    }
+    fn router_pid(&self) -> Option<i32> {
+        self.state().router_pid
     }
     fn started_at(&self, _: i32) -> BoxFuture<'_, ProcessStart> {
         let mut state = self.state();
@@ -142,6 +146,8 @@ impl ProcessIncarnationPort for FakeRex {
         let state = self.state();
         Box::pin(std::future::ready(if state.failure == Some("ancestry") {
             ProcessAncestors::NoAnswer
+        } else if let Some(chain) = &state.ancestors {
+            ProcessAncestors::Known(chain.clone())
         } else if state.descendant {
             ProcessAncestors::Known(vec![caller, state.pid])
         } else {

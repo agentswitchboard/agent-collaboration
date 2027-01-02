@@ -241,11 +241,11 @@ async fn ended_enrollment_refuses_a_noncanonical_stored_deployment() {
     ));
     assert_eq!(
         fixture.store.read_for_key(&key).await,
-        Err(CredentialStoreError::Read)
+        Err(CredentialStoreError::Decode)
     );
     assert_eq!(
         fixture.store.read_metadata().await,
-        Err(CredentialStoreError::Read)
+        Err(CredentialStoreError::Decode)
     );
     assert_eq!(
         fixture.store.replace(generation(1), &replacement).await,

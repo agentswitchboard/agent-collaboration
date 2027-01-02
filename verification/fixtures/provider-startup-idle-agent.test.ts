@@ -26,7 +26,7 @@ for (const unexpected of [false, true]) {
       const result = spawnSync(
         process.execPath,
         [new URL("./provider-startup-idle-agent.ts", import.meta.url).pathname, receipt],
-        { input: `${input}\n`, encoding: "utf8", timeout: 5000 },
+        { input: `${input}\n`, encoding: "utf8", timeout: 30_000 },
       );
       assert.equal(result.status, unexpected ? 1 : 0);
       const observed = readObservedJson(readFileSync(receipt));

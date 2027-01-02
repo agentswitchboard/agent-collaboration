@@ -105,7 +105,8 @@ pub fn compute_session_groups<'a, TZone: TimeZone>(
             SessionGroupFacet::Provider => {
                 use collaboration_protocol::ProviderKind;
                 let order = match row.provider_family {
-                    SessionProviderFamily::Codex => 0,
+                    SessionProviderFamily::Codex
+                    | SessionProviderFamily::External(ProviderKind::Codex) => 0,
                     SessionProviderFamily::External(ProviderKind::ClaudeCode) => 1,
                     SessionProviderFamily::External(ProviderKind::Cursor) => 2,
                     SessionProviderFamily::External(ProviderKind::Antigravity) => 3,

@@ -779,6 +779,13 @@ impl ClaudeAttemptPipeline for ClaudeServerAttemptPipeline<'_> {
             } else {
                 self.record_window_rejections(attempt, outcome).await
             };
+            if matches!(
+                outcome,
+                AttemptOutcome::CredentialRejected | AttemptOutcome::SharedWindowExhausted { .. }
+            ) && let Err(error) = self.release_attempt_pin(attempt).await
+            {
+                tracing::error!(error = %error, "codex_router.claude_final_pin_release_failed");
+            }
             if let Err(error) = result {
                 tracing::error!(error = %error, "codex_router.claude_final_restriction_failed");
             }

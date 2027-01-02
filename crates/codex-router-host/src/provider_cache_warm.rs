@@ -52,6 +52,7 @@ pub(crate) fn wire_model(confirmed: &SettingValueId) -> Option<KeepWarmModelWire
 
 fn harness_for_provider(provider: ProviderKind) -> Option<WarmHarness> {
     match provider {
+        ProviderKind::Codex => None,
         ProviderKind::ClaudeCode => Some(WarmHarness::Claude),
         ProviderKind::Cursor => Some(WarmHarness::Cursor),
         ProviderKind::Antigravity => Some(WarmHarness::Antigravity),

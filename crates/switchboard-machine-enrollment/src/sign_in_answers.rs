@@ -184,11 +184,13 @@ fn invalid_reason(error: &str) -> InvalidReason {
     }
 }
 
-/// Rate limiting and gateway or server outages that a later attempt can outlast.
+/// Rate limiting and every server error: a later attempt can outlast them, so none of them
+/// ends an enrollment.
+///
 /// Sign-in or a proxy in front of it may answer these with any body (HTML, empty,
 /// oversized), so the status alone decides: the body is never read or decoded.
 pub(crate) const fn is_transient_status(status: u16) -> bool {
-    matches!(status, 429 | 500 | 502 | 503 | 504)
+    matches!(status, 429 | 500..=599)
 }
 
 pub fn decode_poll(status: u16, retry_after: Option<Duration>, body: &[u8]) -> PollAnswer {

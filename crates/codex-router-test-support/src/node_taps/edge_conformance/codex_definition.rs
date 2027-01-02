@@ -1,5 +1,5 @@
-//! Codex app-server frames against the pinned 0.166.0 `--experimental` export and the pairing
-//! transcribed from `common.rs` at `rust-v0.166.0`.
+//! Codex app-server frames against the pinned 0.179.0 `--experimental` export and the pairing
+//! transcribed from `common.rs` at `rust-v0.179.0`.
 //!
 //! A request or notification is checked whole against its own variant of the exported
 //! `ClientRequest`, `ServerRequest`, `ClientNotification` or `ServerNotification` union, so its

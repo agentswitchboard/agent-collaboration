@@ -16,7 +16,7 @@
 //!   `thought_level`); no vendor metadata describes them.
 
 use acp_client_runtime::{
-    NoAnswerCarrier, PreparedCompact, ProviderBehavior, ProviderError, ProviderFacts,
+    LostSession, NoAnswerCarrier, PreparedCompact, ProviderBehavior, ProviderError, ProviderFacts,
     ProviderUpdate, RouterMcpToolCallCandidate, RouterMcpToolCallKind, SteerWire,
     UnansweredAskKind,
 };
@@ -117,6 +117,21 @@ impl ProviderBehavior for AntigravityAcpBehavior {
         code == -32_603
             && message.contains("Can't add this prompt")
             && message.contains("is waiting for a permission or question answer")
+    }
+
+    /// With one process for each session, agy 1.6.7 answers so when a session's own process
+    /// has ended: the turn that ran, and then every later prompt. The front process and the
+    /// other sessions go on.
+    fn prompt_error_means_session_lost(&self, code: i32, message: &str) -> Option<LostSession> {
+        match code {
+            -32_002 if message.starts_with("Session not found") => {
+                Some(LostSession::BeforeThePrompt)
+            }
+            -32_603 if message.contains("process serving this session exited") => {
+                Some(LostSession::DuringTheTurn)
+            }
+            _ => None,
+        }
     }
 
     /// agy 1.5.20 compiles tool schema patterns with Go's RE2

@@ -74,7 +74,7 @@ impl WholeWay {
     /// `conversation load`, asked for by the Lead.
     pub(super) async fn load(&self, target: &SessionRef) {
         let input = ConversationLoadInput {
-            operation_id: None,
+            operation_id: (target.endpoint != self.endpoint("codex")).then(OperationId::generate),
             target: target.clone(),
             working_directory: self.work.clone(),
             requested_by: self.lead.clone().into(),
@@ -108,8 +108,33 @@ impl WholeWay {
         }
         let planned = calls.len();
         self.model.plan(calls);
+        let ended = self.prompt(program, target, OperationId::generate()).await;
+        self.keep(target);
+        assert!(
+            matches!(ended, Ok(ConversationOperationResult::Completed { .. })),
+            "{program}: {ended:?}; {:?}",
+            self.model.results()
+        );
+        let mut results = self.model.results();
+        assert_eq!(results.len(), planned, "{program}: {results:?}");
+        if program == "codex" {
+            results.remove(0);
+        }
+        Turn {
+            servers: self.model.offered_servers(),
+            results,
+        }
+    }
+
+    /// The Lead's prompt `go`, however it ends. Codex names its turns itself.
+    pub(super) async fn prompt(
+        &self,
+        program: &str,
+        target: &SessionRef,
+        operation: OperationId,
+    ) -> Result<ConversationOperationResult, ConversationClientError> {
         let input = ConversationPromptInput {
-            operation_id: (program != "codex").then(OperationId::generate),
+            operation_id: (program != "codex").then_some(operation),
             target: target.clone(),
             working_directory: (program == "codex").then(|| self.work.clone()),
             requested_by: self.lead.clone().into(),
@@ -129,22 +154,7 @@ impl WholeWay {
                 .prompt(input, STEP, CancellationToken::new())
                 .await
         };
-        let ended = self.guard.during(prompt).await;
-        self.keep(target);
-        assert!(
-            matches!(ended, Ok(ConversationOperationResult::Completed { .. })),
-            "{program}: {ended:?}; {:?}",
-            self.model.results()
-        );
-        let mut results = self.model.results();
-        assert_eq!(results.len(), planned, "{program}: {results:?}");
-        if program == "codex" {
-            results.remove(0);
-        }
-        Turn {
-            servers: self.model.offered_servers(),
-            results,
-        }
+        self.guard.during(prompt).await
     }
 
     /// Writes what the model was sent and what the calls gave back, for the one who judges.

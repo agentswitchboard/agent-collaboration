@@ -44,6 +44,9 @@ use switchboard_credentials_store::StoredCredentialHarness;
 use switchboard_message_custody::fallback_nudge::{
     FallbackNudgePort, WaitingFallbackBatch, WaitingFallbackPayload,
 };
+use switchboard_message_custody::recipient_sessions::{
+    DeliveryKind, RecipientSessionDirectory, SavedDelivery,
+};
 use switchboard_message_system::approval_notice_driver::{
     ApprovalNoticeDelivery as Answer, ApprovalNoticeDeliveryPort, ApprovalRequestId,
     CentralSessionId,
@@ -232,6 +235,31 @@ impl CompositeApprovalNoticeDeliveryPort {
             #[cfg(any(test, feature = "test-support"))]
             pauses: None,
         })
+        .with_codex_directory(push.directory.clone())
+    }
+
+    // NotHere normally permits a Rex nudge. A saved close must stop before fallback.
+    fn with_codex_directory(mut self, directory: Arc<dyn RecipientSessionDirectory>) -> Self {
+        let lookup = self.lookup;
+        self.lookup = Arc::new(move |id| {
+            let resolve = lookup(id);
+            let directory = directory.clone();
+            Box::pin(async move {
+                let Some(row) = resolve.await? else {
+                    return Ok(None);
+                };
+                if matches!(row.program, Some(StoredCredentialHarness::Codex)) {
+                    let id = &row.target.session_id;
+                    match directory.saved_delivery(id, DeliveryKind::Message).await {
+                        SavedDelivery::Closed => return Ok(None),
+                        SavedDelivery::Unavailable => return Err(()),
+                        SavedDelivery::Unrestricted => {}
+                    }
+                }
+                Ok(Some(row))
+            })
+        });
+        self
     }
 
     pub(super) fn assemble(assembly: ApprovalNoticeAssembly) -> Self {

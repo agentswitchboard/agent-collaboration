@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(in crate::session_owner) struct OwnerProjection {
-    capabilities: Option<CapabilityReport>,
+    pub(super) capabilities: Option<CapabilityReport>,
     settings: Option<SessionSettings>,
     pub(super) skills: SkillView,
     offered_commands: Vec<session_event_model::OfferedCommand>,
@@ -320,6 +320,7 @@ impl OwnerTransition {
             | SessionEvent::InputAccepted { .. }
             | SessionEvent::TurnEnded { .. }
             | SessionEvent::StateChanged { .. }
+            | SessionEvent::AccountStateChanged { .. }
             | SessionEvent::ResyncRequired { .. } => return Err(OwnerRejection::IgnoredLate),
         }
         Ok(())

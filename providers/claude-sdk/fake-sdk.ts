@@ -82,6 +82,7 @@ type Options = Pick<
   | "mcpServers"
   | "canUseTool"
   | "effort"
+  | "settings"
 >;
 type View = Pick<
   SDKControlInitializeResponse,
@@ -118,14 +119,7 @@ function sideQuestion(prompt: string, o: Options): object {
   );
 }
 
-export function query({
-  prompt,
-  options: o,
-}: {
-  prompt: AsyncIterable<unknown> | string;
-  options: Options;
-}): object {
-  if (typeof prompt === "string") return sideQuestion(prompt, o);
+function validateLaunch(o: Options): void {
   if (
     o.pluginDelivery !== "initialize" ||
     o.mcpServersDelivery !== "initialize" ||
@@ -136,8 +130,25 @@ export function query({
     (o.cwd === "/unsafe" && o.permissionMode !== "plan" && o.permissionMode !== "default")
   )
     throw Error("bad launch");
+}
+
+export function query({
+  prompt,
+  options: o,
+}: {
+  prompt: AsyncIterable<unknown> | string;
+  options: Options;
+}): object {
+  if (typeof prompt === "string") return sideQuestion(prompt, o);
+  validateLaunch(o);
   const failedResume = emptyRestore(o);
   if (failedResume) return failedResume;
+  if (o.cwd === "/cache-lifetime") {
+    const idleCompaction = typeof o.settings === "object" ? o.settings.idleCompaction : undefined;
+    throw Error(
+      `cache lifetime ${o.env?.CLAUDE_CODE_PROMPT_CACHE_TTL}, idle compaction ${idleCompaction}`,
+    );
+  }
   if (o.cwd === "/missing-session") throw Error("No conversation found for this session");
   if (o.cwd === "/auth-failure" || (o.resume && o.cwd === "/resume-auth"))
     throw Error(

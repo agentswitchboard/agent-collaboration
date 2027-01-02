@@ -19,7 +19,7 @@ use crate::command_requests::{
     every_tool_call, finalize_stage, local_owner, refusal_of, rename, status, ticket,
     unavailable_of, unknown_blob,
 };
-use crate::read_ticket_fixture::{OWNER, ReadTicketFixture};
+use crate::read_ticket_fixture::{OWNER, ReadTicketFixture, v7};
 use crate::session_command_rig::CommandRig;
 
 /// An agent session's `Bearer` token, bound to a session the Router holds.
@@ -41,6 +41,9 @@ fn agent_bearer(registry: &SessionMcpTokenRegistry) -> (&'static str, String) {
     (AUTHORIZATION.as_str(), format!("Bearer {token}"))
 }
 
+#[path = "account_switch_http.rs"]
+mod account_switch_http;
+
 #[tokio::test]
 async fn the_session_endpoint_lists_the_command_tools_and_no_other_endpoint_does() {
     let rig = CommandRig::open(ReadTicketFixture::synced(2), None).await;
@@ -59,10 +62,21 @@ async fn the_session_endpoint_lists_the_command_tools_and_no_other_endpoint_does
         contract(schemars::schema_for!(RequestStatusRequest)),
         contract(schemars::schema_for!(BodyRangeRequest)),
     ];
+    use switchboard_session_calls::session_account::{
+        SessionAccountOptionsRequest, SessionAccountSwitchRequest,
+    };
     use switchboard_session_calls::session_client::{
         CapabilitiesRequest, SettingsChangeRequest, StartOptionsRequest,
     };
     let client = [
+        (
+            "session_account_options",
+            contract(schemars::schema_for!(SessionAccountOptionsRequest)),
+        ),
+        (
+            "session_account_switch",
+            contract(schemars::schema_for!(SessionAccountSwitchRequest)),
+        ),
         (
             "session_files_find",
             contract(schemars::schema_for!(
@@ -262,7 +276,7 @@ async fn assert_rejected_before_lookup(rig: &CommandRig) {
     for (tool, mut body) in calls {
         for version in [
             json!(0),
-            json!(3),
+            json!(4),
             json!(99),
             json!("1"),
             json!(4294967296_u64),
@@ -349,7 +363,11 @@ async fn session_tools_require_the_served_read_version_before_lookup() {
     let rig = CommandRig::open(ReadTicketFixture::synced(2), None).await;
     assert_rejected_before_lookup(&rig).await;
     drop(rig);
-    for version in [ReadContractVersion::V1, ReadContractVersion::V2] {
+    for version in [
+        ReadContractVersion::V1,
+        ReadContractVersion::V2,
+        ReadContractVersion::V3,
+    ] {
         let rig = CommandRig::open(ReadTicketFixture::synced(2), None).await;
         let before = rig.session.directory_lookups();
         exercise_reads(&rig, version).await;
@@ -430,6 +448,12 @@ async fn session_client_tools_enforce_version_and_ticket_scope_before_effects() 
         .await
         .2;
     assert_eq!(view["can"]["changeSettings"], json!({"yes":true}));
+    assert!(view.get("currentAccountLabel").is_none());
+    assert!(view.get("accountSwitchSupported").is_none());
+    let v3 = json!({"address":address,"readVersion":3});
+    let view = rig.call("session_capabilities", &v3, &owner).await.2;
+    assert_eq!(view["accountSwitchSupported"], false);
+    assert_eq!(view["can"]["changeSettings"], json!({"yes":true}));
     let found = rig.call("session_files_find", &files, &owner).await.2;
     assert_eq!(found["entries"][0]["path"], "a.txt");
     for limit in [0, 101] {
@@ -453,7 +477,7 @@ async fn session_client_tools_enforce_version_and_ticket_scope_before_effects() 
 }
 
 #[tokio::test]
-async fn settings_load_an_idle_saved_session_but_codex_stays_unloaded() {
+async fn settings_load_saved_sessions_and_codex_accepts_its_advertised_choices_and_images() {
     use switchboard_session_calls::session_client::AgentProgram;
     for program in [AgentProgram::Claude, AgentProgram::Codex] {
         let rig =
@@ -468,42 +492,93 @@ async fn settings_load_an_idle_saved_session_but_codex_stays_unloaded() {
         let view = json!({"readVersion":2,"address":address});
         let before = rig.call("session_capabilities", &view, &owner).await.2;
         assert_eq!(before["state"], "notLoaded");
-        let change = json!({"readVersion":2,"address":address,"model":"second"});
-        let outcome = rig.call("session_settings_change", &change, &owner).await.2;
-        let after = rig.call("session_capabilities", &view, &owner).await.2;
+        let call = async |tool: &str, args: &Value| rig.call(tool, args, &owner).await.2;
+        let mut change = json!({"readVersion":2,"address":address,"model":"second"});
         if program == AgentProgram::Codex {
-            assert!(before.get("workingDirectory").is_none());
-            for action in ["changeSettings", "findFiles", "fork", "compact", "attach"] {
-                assert_eq!(
-                    before["can"][action]["no"], "routerNotConnected",
-                    "{before}"
-                );
+            assert_eq!(before["workingDirectory"], "/work");
+            assert_eq!(before["can"]["changeSettings"], json!({"yes":true}));
+            for action in ["fork", "compact", "attach"] {
+                assert_eq!(before["can"][action]["no"], "notLoaded", "{before}");
             }
-            let files = rig
-                .call(
-                    "session_files_find",
-                    &json!({"address":address,"query":"","limit":10,"kind":"any","readVersion":2}),
-                    &owner,
-                )
-                .await
-                .2;
-            assert_eq!(files, json!({"refused":"folderMissing"}));
-            let begin = image_upload(&rig);
-            let upload = rig
-                .call("session_command_stage_begin", &begin, &owner)
-                .await
-                .2;
+            change["effort"] = json!("high");
+            change["mode"] = json!("plan");
+        }
+        let outcome = call("session_settings_change", &change).await;
+        let after = call("session_capabilities", &view).await;
+        assert_eq!(after["state"], "loaded", "{after}");
+        assert!(outcome.get("refused").is_none(), "{outcome}");
+        if program == AgentProgram::Claude {
+            assert_eq!(outcome["applied"], json!({"model":"second"}));
+            continue;
+        }
+        assert_eq!(
+            outcome["applied"],
+            json!({"model":"second","effort":"high","mode":"plan"})
+        );
+        assert_eq!(outcome["current"], outcome["applied"]);
+        assert_eq!(after["current"], outcome["current"]);
+        assert_eq!(after["models"][0]["efforts"], json!(["low"]));
+        assert_eq!(after["models"][1]["efforts"], json!(["high"]));
+        assert_eq!(after["attachments"]["measured"], true);
+        assert_eq!(
+            after["attachments"]["mediaTypes"],
+            json!(["image/png", "image/jpeg", "image/gif", "image/webp"])
+        );
+        for action in ["changeSettings", "findFiles", "fork", "compact", "attach"] {
+            assert_eq!(after["can"][action], json!({"yes":true}), "{after}");
+        }
+        let found = call(
+            "session_files_find",
+            &json!({"address":address,"query":"a","limit":50,"kind":"any","readVersion":2}),
+        )
+        .await;
+        assert_eq!(found["entries"][0]["path"], "a.txt");
+
+        for (setting, offered) in [
+            ("model", "first, second"),
+            ("effort", "high"),
+            ("mode", "default, plan"),
+        ] {
+            let mut request = view.clone();
+            request[setting] = json!("not-in-catalogue");
+            let refused = call("session_settings_change", &request).await;
+            assert_eq!(refused["applied"], json!({}));
+            assert_eq!(refused["current"], after["current"]);
+            assert_eq!(refused["refused"]["setting"], setting);
+            assert_eq!(refused["refused"]["reason"], "notOffered");
+            assert!(
+                refused["refused"]["detail"]
+                    .as_str()
+                    .expect("explanation")
+                    .contains(offered),
+                "{refused}"
+            );
+        }
+        for (request, media) in [
+            (0xa120, "application/pdf"),
+            (0xa121, "audio/mpeg"),
+            (0xa122, "image/tiff"),
+        ] {
+            let mut unsupported = image_upload(&rig);
+            unsupported["requestId"] = json!(crate::read_ticket_fixture::v7(request));
+            unsupported["mediaType"] = json!(media);
+            let upload = call("session_command_stage_begin", &unsupported).await;
             assert_eq!(
                 upload["response"]["ending"]["reason"], "contentUnsupported",
                 "{upload}"
             );
-            assert_eq!(outcome["refused"]["reason"], "notOffered");
-            assert_eq!(outcome["applied"], json!({}));
-            assert_eq!(after["state"], "notLoaded");
-        } else {
-            assert_eq!(outcome["applied"], json!({"model":"second"}));
-            assert_eq!(after["state"], "loaded");
+            assert_eq!(upload["response"]["ending"]["next"], "nothing", "{upload}");
         }
+        let stage = call("session_command_stage_begin", &image_upload(&rig)).await;
+        let id = stage["stageId"].as_str().expect("Codex image stage");
+        let mut append = append_piece(&rig, id);
+        append["piece"] = json!("iVBORw0KGgo=");
+        assert_eq!(
+            call("session_command_stage_append", &append).await["receivedBytes"],
+            12
+        );
+        let stored = call("session_command_stage_finalize", &finalize_stage(&rig, id)).await;
+        assert_eq!(stored["kind"], "attachmentStored", "{stored}");
     }
 }
 
@@ -678,6 +753,8 @@ fn image_upload(rig: &CommandRig) -> Value {
 async fn revoked_tickets_release_no_client_reply() {
     use crate::read_ticket_fixture::workspace;
     for tool in [
+        "session_account_options",
+        "session_account_switch",
         "session_capabilities",
         "session_start_options",
         "session_settings_change",
@@ -691,6 +768,10 @@ async fn revoked_tickets_release_no_client_reply() {
         ))];
         let address = rig.session.address();
         let args = match tool {
+            "session_account_options" => json!({"address":address,"readVersion":3}),
+            "session_account_switch" => {
+                json!({"address":address,"readVersion":3,"requestId":v7(0x7401),"targetProfileId":"b","timing":"atTurnEnd"})
+            }
             "session_start_options" => json!({"workspaceId":workspace(1),"readVersion":2}),
             "session_files_find" => {
                 json!({"address":address,"kind":"any","query":"a","limit":50,"readVersion":2})

@@ -30,6 +30,73 @@ pub struct RouterThreadServers {
 }
 
 impl RouterThreadServers {
+    /// Keep the user's narrower tool restrictions when making this thread's servers mandatory.
+    pub fn with_bearer(
+        servers: &[acp_client_runtime::McpHttpServer],
+        bearer: &str,
+        mut settings: Map<String, Value>,
+    ) -> Self {
+        for server in servers {
+            let own = settings
+                .entry(server.name.clone())
+                .or_insert_with(|| serde_json::json!({}));
+            if let Some(own) = own.as_object_mut() {
+                own.insert("required".into(), Value::Bool(true));
+                own.entry("default_tools_approval_mode")
+                    .or_insert_with(|| Value::String("approve".into()));
+            }
+        }
+        Self {
+            grant: None,
+            servers: servers.iter().map(|s| s.codex_http(bearer)).collect(),
+            settings,
+        }
+    }
+
+    /// A legacy record without a scratch folder keeps its access profile but supplies no TMPDIR.
+    pub async fn native_launch_config(
+        mut self,
+        access: collaboration_protocol::RouterAccess,
+        cwd: &Path,
+        scratch: Option<&Path>,
+        roots: &[PathBuf],
+    ) -> Result<Map<String, Value>, SessionSetupError> {
+        self.grant = scratch.map(|folder| RouterThreadGrant {
+            access,
+            working_directory: cwd.into(),
+            scratch_folder: folder.into(),
+        });
+        let mut catalog =
+            AcpSchemaCatalog::load().map_err(|_| SessionSetupError::SchemaUnavailable)?;
+        let mut launch = self.native_resume_config(&mut catalog, None).await?;
+        if scratch.is_none() {
+            let profile = RouterSessionProfile::without_scratch(access, cwd).await?;
+            launch.config.extend(profile.native_config());
+        }
+        if access == collaboration_protocol::RouterAccess::WorkspaceWrite && !roots.is_empty() {
+            let name = launch
+                .config
+                .get("default_permissions")
+                .and_then(Value::as_str)
+                .ok_or(SessionSetupError::InvalidParameters)?;
+            let filesystem = launch
+                .config
+                .get_mut(&format!("permissions.{name}.filesystem"))
+                .and_then(Value::as_object_mut)
+                .ok_or(SessionSetupError::InvalidParameters)?;
+            for path in roots {
+                let root = path
+                    .to_str()
+                    .filter(|_| path.is_absolute())
+                    .ok_or(SessionSetupError::InvalidParameters)?;
+                filesystem
+                    .entry(root)
+                    .or_insert_with(|| Value::String("write".into()));
+            }
+        }
+        Ok(launch.config)
+    }
+
     pub async fn native_resume_config(
         &self,
         catalog: &mut AcpSchemaCatalog,

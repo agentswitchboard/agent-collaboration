@@ -93,6 +93,12 @@ tap holds the first registration while the local row is `Launched`.
 The case checks the registered row and Central credential, a managed caller's
 create-and-prompt, the absence of new approval cards, and fresh HTTP credentials after a Host restart and ACP load.
 
+The signed-in person case in `managed_codex_admission::remote_codex_first_turn`
+creates through Central, checks the live supervisor and both stores before turn
+one, then verifies the first prompt on the original socket without a resume.
+The fallback case in `joined_remote_create_stack` exercises the adapter callback
+on a Mac with no native Codex binding.
+
 The same two-Mac root holds the parent-approval cases (`approvals/DEL-15`). A
 live parent on Mac A is served by its real link, Hop 1 MCP listener, approval
 unit, notice lane and `ExternalProviderSupervisor`. Its delegate child sits on
@@ -285,6 +291,8 @@ and in a helper that Antigravity starts; a person's Codex chat in the shared ser
 three programs in a terminal, the plain set. Where the name of the program above counts, the test runs
 itself again through a link with the name `codex-router`. `collaboration_api_serving` in the unit tests
 checks each kind of chain with such links instead of the installed programs.
+It also ends the process of one Antigravity session: the other session goes on, and the lost one can be
+loaded again.
 
 `live_claude_haiku` is an ignored live gate. The 🔬 Verifier supplies
 `V10_LIVE_CLAUDE_PROXY_BINARY` (signed debug proxy),

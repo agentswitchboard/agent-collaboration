@@ -530,12 +530,12 @@ fn a_missing_pinned_file_refuses_to_load() {
     std::fs::remove_file(
         directory
             .path()
-            .join("codex-app-server-0.166.0.pairing.json"),
+            .join("codex-app-server-0.179.0.pairing.json"),
     )
     .expect("remove");
     assert!(matches!(
         EdgeDefinitions::load_from(directory.path()),
-        Err(PinError::Missing { file, .. }) if file == "codex-app-server-0.166.0.pairing.json"
+        Err(PinError::Missing { file, .. }) if file == "codex-app-server-0.179.0.pairing.json"
     ));
 }
 

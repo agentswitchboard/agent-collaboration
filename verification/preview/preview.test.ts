@@ -276,6 +276,7 @@ test("a lasting home keeps what a sign-in wrote and gets this run's ports", () =
 
 test("the target is one that the feature checks accept, with each program's own start", () => {
   const target = targetSchema.parse(featureTarget(addresses(), "/checkout/agent-collaboration"));
+  assert.equal(target.callerHarness, "claude");
   const starts = Object.fromEntries(target.programs.map((one) => [one.name, one]));
   assert.equal(starts["Codex"]?.asking, undefined);
   assert.deepEqual(starts["Codex"]?.auto, { mode: "auto", model: "gpt-6-luna", effort: "low" });
@@ -737,6 +738,41 @@ test("the command refuses an unknown word and a state that is not there", () => 
   assert.match(ask("up", "--state-dir", join(scratch, "x")).stderr, /switchboard-dir/u);
   assert.ok(!existsSync(join(scratch, "x")), "a refused start leaves nothing behind");
   assert.equal(ask("down", "--state-dir", realpathSync(scratch)).status, 1);
+});
+
+test("init-root and init-central refuse ephemeral temporary roots and leave no directory behind", () => {
+  const missingDir = join(scratch, "missing-settings-ephemeral");
+  const suffix = requestIdentity().slice(-8);
+  const ask = (...args: string[]): { status: number | null; stderr: string } =>
+    spawnSync(process.execPath, [join(import.meta.dirname, "preview.ts"), ...args], {
+      encoding: "utf8",
+      env: { ...process.env, SWITCHBOARD_PREVIEW_CONFIG: join(missingDir, "config.json") },
+    });
+
+  for (const base of ["/tmp", "/private/tmp", "/var/tmp"]) {
+    const rootTarget = join(base, `sb-init-root-${suffix}`);
+    const rootResult = ask("init-root", "--root", rootTarget);
+    assert.equal(rootResult.status, 1, rootTarget);
+    assert.match(rootResult.stderr, /ephemeral temporary storage/u, rootTarget);
+    assert.ok(!existsSync(rootTarget), `init-root must leave no directory at ${rootTarget}`);
+
+    const centralTarget = join(base, `sb-init-central-${suffix}`);
+    const centralResult = ask(
+      "init-central",
+      "--config",
+      join(missingDir, "no-cfg.json"),
+      "--root",
+      centralTarget,
+      "--switchboard-dir",
+      "/durable-preview-root/switchboard",
+    );
+    assert.equal(centralResult.status, 1, centralTarget);
+    assert.match(centralResult.stderr, /ephemeral temporary storage/u, centralTarget);
+    assert.ok(
+      !existsSync(centralTarget),
+      `init-central must leave no directory at ${centralTarget}`,
+    );
+  }
 });
 
 test("an aborted app walk stops before looking for scripts", async () => {

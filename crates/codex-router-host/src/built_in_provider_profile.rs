@@ -31,8 +31,11 @@ pub(crate) struct BuiltInProviderProfile {
 }
 
 /// The profile of one built-in agent.
-pub(crate) const fn built_in_provider_profile(provider: ProviderKind) -> BuiltInProviderProfile {
-    match provider {
+pub(crate) const fn built_in_provider_profile(
+    provider: ProviderKind,
+) -> Result<BuiltInProviderProfile, &'static str> {
+    Ok(match provider {
+        ProviderKind::Codex => return Err("Codex uses the native backend"),
         ProviderKind::ClaudeCode => BuiltInProviderProfile {
             label: "Claude Code",
             fallback_runtime_name: "claude-code",
@@ -75,7 +78,7 @@ pub(crate) const fn built_in_provider_profile(provider: ProviderKind) -> BuiltIn
             install_fix: "install the Antigravity CLI (agy) or set the Antigravity executable in the settings.jsonc providers section or --antigravity-acp-executable",
             full_access_flag: Some("--dangerously-skip-permissions"),
         },
-    }
+    })
 }
 
 #[cfg(test)]

@@ -32,8 +32,61 @@ async fn session_account_affinity_v12_migrates_to_provider_scoped_rows() {
             "session_id",
             "account_id",
             "last_seen_unix_seconds",
-            "pin_version"
+            "pin_version",
+            "manual_pin",
+            "manual_pin_set_at_unix_seconds"
         ]
+    );
+}
+
+#[tokio::test]
+async fn session_account_affinity_upgrade_preserves_old_pin_and_guards_manual_replacement() {
+    use sqlx::Connection as _;
+    let dir = TestTempDir::new("manual_affinity_upgrade");
+    let path = dir.path().join("state.sqlite");
+    let options = sqlx::sqlite::SqliteConnectOptions::new()
+        .filename(&path)
+        .create_if_missing(true);
+    let mut old = sqlx::SqliteConnection::connect_with(&options)
+        .await
+        .expect("old store");
+    crate::account_migrations::MIGRATOR
+        .run_direct(Some(202612110001), &mut old, false)
+        .await
+        .expect("v0.1.288 migrations");
+    sqlx::query("INSERT INTO session_account_affinities(provider,session_id,account_id,last_seen_unix_seconds,pin_version) VALUES ('openai','chat','acct_a',10,3)")
+        .execute(&mut old).await.expect("legacy row");
+    old.close().await.expect("close");
+    let store = AsyncSqliteStateStore::open(&path).await.expect("upgrade");
+    let provider = Provider::Openai;
+    let stale = store
+        .load_session_account_affinity(provider, "chat")
+        .await
+        .expect("read")
+        .expect("old pin");
+    assert_eq!(stale.account_id(), Some(&account_id("acct_a")));
+    assert_eq!(stale.manual_pin_set_at_unix_seconds(), None);
+    seed_account_records(&store, provider, &["acct_a", "acct_b"]).await;
+    let picked = store
+        .force_rebind_session_account_affinity(provider, "chat", &account_id("acct_b"), 15)
+        .await
+        .expect("rebind")
+        .expect("account B");
+    assert_eq!(picked.pin_version(), 4);
+    assert_eq!(picked.manual_pin_set_at_unix_seconds(), Some(15));
+    store
+        .upsert_session_account_affinity(&stale)
+        .await
+        .expect("late A");
+    store
+        .purge_session_account_affinities_before(5000)
+        .await
+        .expect("idle purge");
+    store.close().await.expect("close");
+    let store = AsyncSqliteStateStore::open(&path).await.expect("reopen");
+    assert_eq!(
+        store.load_session_account_affinity(provider, "chat").await,
+        Ok(Some(picked))
     );
 }
 

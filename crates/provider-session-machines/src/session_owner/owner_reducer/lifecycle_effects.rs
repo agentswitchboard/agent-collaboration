@@ -611,6 +611,36 @@ impl OwnerTransition {
         {
             return Err(OwnerRejection::IgnoredLate);
         }
+        // A writer elsewhere refused activation, but the exact load supplied a complete
+        // read-only replay. Commit only its history, never an Activated fact.
+        if matches!(
+            self.next.restore,
+            Some(PendingRestore::Wire {
+                via: RestoreVia::Load,
+                ..
+            })
+        ) && matches!(
+            failure,
+            RestoreFailure::Refused(crate::session_owner::ProviderWireFailure {
+                kind: crate::session_owner::ProviderWireFailureKind::Recognized {
+                    explanation: "live elsewhere"
+                },
+                ..
+            })
+        ) && !self.next.ports.replay.is_empty()
+        {
+            use crate::session_owner::{PublicationFact, SessionObservation};
+            let mut facts = vec![PublicationFact::ReplayBoundary(run)];
+            facts.extend(
+                std::mem::take(&mut self.next.ports.replay)
+                    .into_iter()
+                    .map(|item| match item {
+                        SessionObservation::Item(fact) => PublicationFact::ReplayItem { run, fact },
+                        SessionObservation::Event(event) => PublicationFact::Replay { run, event },
+                    }),
+            );
+            self.offer_commit(facts);
+        }
         let remote = if failure == RestoreFailure::NotEnqueued
             || failure
                 .coded_evidence()

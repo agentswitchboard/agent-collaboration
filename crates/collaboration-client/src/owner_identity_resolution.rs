@@ -29,6 +29,7 @@ async fn resolve_with_command(
     timeout: Duration,
 ) -> Result<HumanId, OwnerIdentityError> {
     let mut command = Command::new(command_path);
+    codex_native_integration::strip_rex_env_tokio(&mut command);
     command.arg("-un").kill_on_drop(true);
     let output = tokio::time::timeout(timeout, command.output())
         .await

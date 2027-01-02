@@ -11,7 +11,9 @@ use collaboration_protocol::{EndpointRef, SessionId, SessionRef};
 use provider_session_machines::{
     MonotonicInstant, ProviderSettingKind,
     cache_warm_machine::{CacheWarmEffect, CacheWarmEvent, CacheWarmMachine, WarmCadence},
-    cache_warm_policy::{PolicyWarmCadence, WarmFireDecision, WarmScheduleDecision, WarmTimerKind},
+    cache_warm_policy::{
+        PolicyWarmCadence, WarmFireDecision, WarmInstant, WarmScheduleDecision, WarmTimerKind,
+    },
     session_owner::SettingEvidence,
     session_setting_machine::SettingValueId,
 };
@@ -363,7 +365,7 @@ impl ProviderCacheWarmRuntime {
                 });
             }
             SessionEvent::TurnEnded { .. } => {
-                let at = machine_instant(inner.clock.as_ref());
+                let at = warm_instant(inner.clock.as_ref());
                 let lookup = inner.cell_for_run(session_id, run, |cell| {
                     inner.save_real_end(session_id, cell, managed_mode);
                     if managed_mode {
@@ -380,7 +382,11 @@ impl ProviderCacheWarmRuntime {
                         let _ = inner.apply_standalone(
                             cell,
                             session_id,
-                            CacheWarmEvent::TurnEnded { at, cadence },
+                            CacheWarmEvent::TurnEnded {
+                                at,
+                                now: at,
+                                cadence,
+                            },
                         );
                     }
                     None
@@ -400,6 +406,7 @@ impl ProviderCacheWarmRuntime {
             | SessionEvent::StateChanged { .. }
             | SessionEvent::CapabilitiesChanged { .. }
             | SessionEvent::SettingsChanged { .. }
+            | SessionEvent::AccountStateChanged { .. }
             | SessionEvent::ResyncRequired { .. } => {}
         }
     }
@@ -553,6 +560,10 @@ fn machine_instant(clock: &dyn RuntimeClock) -> MonotonicInstant {
             .saturating_duration_since(ClockInstant::ZERO)
             .saturating_add(warm_history::HISTORY_WINDOW),
     )
+}
+
+fn warm_instant(clock: &dyn RuntimeClock) -> WarmInstant {
+    WarmInstant::new(machine_instant(clock), clock.utc_now().timestamp_millis())
 }
 
 #[cfg(test)]

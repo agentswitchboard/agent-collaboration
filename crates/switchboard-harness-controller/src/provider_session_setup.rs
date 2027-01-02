@@ -4,12 +4,14 @@
 pub mod session_work_roots;
 
 use self::session_work_roots::ProviderWorkRoots;
+use collaboration_protocol::RouterAccess;
 use provider_session_machines::harness_lifecycle::{
     AUTO_PERMISSION_MODE, OpenSetup, PermissionModeReport, SessionWorkRoots,
 };
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
+use switchboard_harness_contracts::OpenAccess;
 use switchboard_session_store_contracts::ProviderSessionResumeInputs;
 
 test_visible! {
@@ -78,33 +80,26 @@ impl BindingSessionSetup {
     }
 }
 
-/// A session's setup, rebuilt as its create built it: in auto, the binding's
-/// configured roots and the roots its creator named; in a named mode, only
-/// its own folders. A record without a requested mode (written before these
-/// were kept) rebuilds nothing.
+pub(crate) const fn open_access(access: RouterAccess) -> OpenAccess {
+    match access {
+        RouterAccess::WriteRestricted => OpenAccess::WriteRestricted,
+        RouterAccess::WorkspaceWrite => OpenAccess::WorkspaceWrite,
+    }
+}
+
+/// Only auto sessions inherit configured and named roots. Access and scratch
+/// remain part of the launch even for records written before modes were saved.
 pub(crate) fn restore_setup(
     configured: &ProviderWorkRoots,
     cwd: PathBuf,
+    access: RouterAccess,
     resume: &ProviderSessionResumeInputs,
 ) -> OpenSetup {
-    let Some(requested_mode) = resume.requested_mode.as_deref() else {
-        return OpenSetup {
-            cwd,
-            work_roots: SessionWorkRoots::default(),
-            scratch_folder: None,
-            mcp_session_auth: None,
-        };
-    };
-    let auto = requested_mode == AUTO_PERMISSION_MODE;
+    let auto = resume.requested_mode.as_deref() == Some(AUTO_PERMISSION_MODE);
     let scratch_folder = resume
         .scratch_folder
         .clone()
         .map(|folder| PathBuf::from(String::from(folder)));
-    let configured = if auto {
-        configured.clone()
-    } else {
-        ProviderWorkRoots::default()
-    };
     let named: Vec<PathBuf> = if auto {
         resume
             .work_roots
@@ -115,9 +110,10 @@ pub(crate) fn restore_setup(
     } else {
         Vec::new()
     };
-    let work_roots = session_work_roots(&configured, &cwd, &named, auto);
+    let work_roots = session_work_roots(configured, &cwd, &named, auto);
     OpenSetup {
         cwd,
+        requested_access: Some(open_access(access)),
         scratch_folder,
         work_roots,
         mcp_session_auth: None,

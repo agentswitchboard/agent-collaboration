@@ -37,6 +37,15 @@ fn validate_debug_directory(directory: &Path, port: u16) -> io::Result<PathBuf> 
 
 /// Installs the post-quantum TLS provider before the Tokio runtime exists.
 fn main() -> Result<(), Box<dyn Error>> {
+    #[cfg(all(target_os = "macos", debug_assertions))]
+    if let Err(error) = switchboard_local_peer_auth::require_signed_debug_process(
+        switchboard_local_peer_auth::BOARD_DEBUG_RUNTIME_IDENTIFIER,
+        "board-debug-runtime",
+        std::env::var_os("GITHUB_ACTIONS").is_some_and(|value| value == "true"),
+    ) {
+        eprintln!("{error}");
+        std::process::exit(2);
+    }
     switchboard_outbound_tls::install_post_quantum_tls_provider()?;
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()

@@ -191,6 +191,12 @@ impl AsyncSqliteStateStore {
                     route_band,
                     windows,
                 )
+                .with_cooldown_until(
+                    route_band_state
+                        .as_ref()
+                        .filter(|state| state.is_active_suspect_exhausted(now_unix_seconds))
+                        .and_then(|state| state.expires_unix_seconds),
+                )
                 .with_credential_maintenance(credential_maintenance)
                 .with_window_state(window_observations, window_rejections)
                 .with_canonical_responses_windows(canonical_responses_windows)

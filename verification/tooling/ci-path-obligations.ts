@@ -181,8 +181,13 @@ export function evaluatePrecheck(
 ): CiPrecheck {
   if (eventName === "push" && mergeQueueActive)
     return { cacheWarm: true, needsCargo: false, docsOnly: false, tsOnly: false };
-  if (eventName !== "pull_request" || changedPaths.length === 0) {
-    return { cacheWarm: false, needsCargo: true, docsOnly: false, tsOnly: false };
+  if ((eventName !== "pull_request" && eventName !== "merge_group") || changedPaths.length === 0) {
+    return {
+      cacheWarm: false,
+      needsCargo: eventName !== "merge_group",
+      docsOnly: false,
+      tsOnly: false,
+    };
   }
   const classified = changedPaths.map((path) => classifyChangedPath(path, index));
   if (classified.every((entry) => entry.kind === "documentation")) {
@@ -191,5 +196,10 @@ export function evaluatePrecheck(
   const tsOnly = classified.every(
     (entry) => entry.kind === "documentation" || isTsOnlyObligation(entry),
   );
-  return { cacheWarm: false, needsCargo: !tsOnly, docsOnly: false, tsOnly };
+  return {
+    cacheWarm: false,
+    needsCargo: !tsOnly && eventName === "pull_request",
+    docsOnly: false,
+    tsOnly,
+  };
 }

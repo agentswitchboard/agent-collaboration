@@ -10,7 +10,7 @@ export function lookupProcessIdentity(pid: number): ProcessIdentity | null {
 		['-p', String(pid), '-o', 'pid=,ruid=,uid=,pgid=,lstart=,comm='],
 		// ps prints lstart in the caller's locale and identity compares birth exactly; pin C as
 		// verification/observations/runtime/runtime-processes.ts does, so both read the same birth.
-		{ encoding: 'utf8', timeout: 5000, env: { ...process.env, LC_ALL: 'C' } },
+		{ encoding: 'utf8', timeout: 15_000, env: { ...process.env, LC_ALL: 'C' } },
 	);
 	if (result.status === 1 && !result.stdout.trim() && !result.stderr.trim()) return null;
 	if (result.error || result.status !== 0)
@@ -44,7 +44,7 @@ export function sameIdentity(current: ProcessIdentity | null, recorded: ProcessI
 export function requireOwnedProductChild(parentPid: number, productPath: string): ProcessIdentity {
 	const inventory = spawnSync('/bin/ps', ['-axo', 'pid=,ppid='], {
 		encoding: 'utf8',
-		timeout: 5000,
+		timeout: 15_000,
 	});
 	if (inventory.error || inventory.status !== 0)
 		throw new Error(

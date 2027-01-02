@@ -1,4 +1,4 @@
-//! Native delivery preserves capability fallback and recorded authority.
+//! Native delivery preserves explicit delivery modes and recorded authority.
 use super::*;
 
 #[derive(Clone, Copy)]
@@ -14,6 +14,7 @@ enum QueueFallbackReply {
 // Upstream schemas and replies are stand-ins; dispatch, validation and sockets stay real.
 async fn queue_capability_probe(
     queue_supported: bool,
+    delivery: MessageDelivery,
     reply: QueueFallbackReply,
 ) -> Result<NativeMessageOutcome, TestError> {
     let directory = tempfile::Builder::new()
@@ -49,6 +50,16 @@ async fn queue_capability_probe(
                 }
                 "thread/turns/list" => {
                     json!({"data":if matches!(reply, QueueFallbackReply::MissingTurn) {vec![]} else {vec![json!({"id":"active-native-turn","status":"inProgress"})]}})
+                }
+                "turn/start" => {
+                    if request["params"]["threadId"] != THREAD
+                        || request["params"]["clientUserMessageId"] != "queue-fallback-correlation"
+                        || request["params"]["input"]
+                            != json!([{"type":"text","text":"queue fallback exact body λ"}])
+                    {
+                        return Err("idle queue changed target, correlation or content".into());
+                    }
+                    json!({"turn":{"id":"new-native-turn"}})
                 }
                 "turn/steer" | "thread/queue/add" => {
                     if method
@@ -101,7 +112,7 @@ async fn queue_capability_probe(
             body: NativeMessageBody::PreparedPush(
                 "queue fallback exact body λ".to_owned().try_into()?,
             ),
-            delivery: MessageDelivery::Queue,
+            delivery,
             client_user_message_id: Some("queue-fallback-correlation".to_owned().try_into()?),
         },
         id: json!("queue-fallback-request"),
@@ -114,22 +125,22 @@ async fn queue_capability_probe(
     .await;
     let _ = finished_sender.send(());
     let requests = server.await??;
-    let expected = if matches!(
-        reply,
-        QueueFallbackReply::Idle | QueueFallbackReply::NotLoaded
-    ) {
-        vec!["initialize", "thread/read"]
-    } else if matches!(reply, QueueFallbackReply::MissingTurn) {
-        vec!["initialize", "thread/read", "thread/turns/list"]
-    } else if queue_supported {
-        vec!["initialize", "thread/read", "thread/queue/add"]
-    } else {
-        vec![
+    let expected = match (delivery, queue_supported, reply) {
+        (MessageDelivery::Queue, false, QueueFallbackReply::Idle) => {
+            vec!["initialize", "thread/read", "turn/start"]
+        }
+        (_, _, QueueFallbackReply::Idle | QueueFallbackReply::NotLoaded)
+        | (MessageDelivery::Queue, false, _) => vec!["initialize", "thread/read"],
+        (MessageDelivery::Steer, _, QueueFallbackReply::MissingTurn) => {
+            vec!["initialize", "thread/read", "thread/turns/list"]
+        }
+        (MessageDelivery::Queue, true, _) => vec!["initialize", "thread/read", "thread/queue/add"],
+        _ => vec![
             "initialize",
             "thread/read",
             "thread/turns/list",
             "turn/steer",
-        ]
+        ],
     };
     let observed = requests
         .iter()
@@ -142,13 +153,41 @@ async fn queue_capability_probe(
 }
 
 #[tokio::test]
-async fn missing_native_queue_schema_steers_exact_message_into_active_turn() {
-    let NativeMessageOutcome::Accepted(receipt) =
-        queue_capability_probe(false, QueueFallbackReply::Accepted)
+async fn missing_native_queue_schema_refuses_busy_and_starts_idle_without_steering() {
+    let NativeMessageOutcome::Failed(failure) =
+        queue_capability_probe(false, MessageDelivery::Queue, QueueFallbackReply::Accepted)
             .await
             .unwrap()
     else {
-        panic!("missing queue capability must use native steer");
+        panic!("busy queue was submitted")
+    };
+    let data = &failure.response["error"]["data"];
+    assert_eq!(data["reason"], "queueUnsupported");
+    assert!(data["message"].as_str().unwrap().contains("busy"));
+    assert_eq!(
+        data["effects"],
+        json!({"resume":"notRequested","submission":"notDispatched"})
+    );
+    let NativeMessageOutcome::Accepted(receipt) =
+        queue_capability_probe(false, MessageDelivery::Queue, QueueFallbackReply::Idle)
+            .await
+            .unwrap()
+    else {
+        panic!("idle queue refused")
+    };
+    assert!(
+        matches!(receipt.acceptance,collaboration_protocol::NativeSendAcceptance::NativeInputAccepted{turn_id,..} if String::from(turn_id.clone())=="new-native-turn")
+    );
+}
+
+#[tokio::test]
+async fn explicit_steer_sends_exact_message_into_active_turn() {
+    let NativeMessageOutcome::Accepted(receipt) =
+        queue_capability_probe(false, MessageDelivery::Steer, QueueFallbackReply::Accepted)
+            .await
+            .unwrap()
+    else {
+        panic!("explicit steer was refused");
     };
     assert_eq!(
         String::from(receipt.client_user_message_id),
@@ -164,16 +203,18 @@ async fn missing_native_queue_schema_steers_exact_message_into_active_turn() {
 }
 
 #[tokio::test]
-async fn missing_native_queue_schema_preserves_active_turn_requirements() {
+async fn explicit_steer_preserves_active_turn_requirements() {
     for (reply, kind) in [
         (QueueFallbackReply::Idle, "noActiveTurn"),
-        (QueueFallbackReply::NotLoaded, "notLoaded"),
+        (QueueFallbackReply::NotLoaded, "noActiveTurn"),
         (QueueFallbackReply::MissingTurn, "localRejection"),
     ] {
         let NativeMessageOutcome::Failed(failure) =
-            queue_capability_probe(false, reply).await.unwrap()
+            queue_capability_probe(false, MessageDelivery::Steer, reply)
+                .await
+                .unwrap()
         else {
-            panic!("native steer fallback must require an active turn");
+            panic!("explicit steer must require an active turn");
         };
         assert_eq!(
             failure.response.pointer("/error/data/kind"),
@@ -189,11 +230,7 @@ async fn missing_native_queue_schema_preserves_active_turn_requirements() {
         );
         assert_eq!(
             failure.response.pointer("/error/data/stage"),
-            Some(&json!(if matches!(reply, QueueFallbackReply::NotLoaded) {
-                "start"
-            } else {
-                "steer"
-            }))
+            Some(&json!("steer"))
         );
     }
 }
@@ -205,11 +242,17 @@ async fn native_queue_and_steer_failures_preserve_effects_without_replay() {
             (QueueFallbackReply::Rejected, "nativeRejected", "rejected"),
             (QueueFallbackReply::Lost, "outcomeUnknown", "unknown"),
         ] {
-            let NativeMessageOutcome::Failed(failure) =
-                queue_capability_probe(queue_supported, reply)
-                    .await
-                    .unwrap()
-            else {
+            let NativeMessageOutcome::Failed(failure) = queue_capability_probe(
+                queue_supported,
+                if queue_supported {
+                    MessageDelivery::Queue
+                } else {
+                    MessageDelivery::Steer
+                },
+                reply,
+            )
+            .await
+            .unwrap() else {
                 panic!("native mutation failure must remain a failure");
             };
             assert_eq!(
@@ -252,7 +295,9 @@ async fn policy_loaded_generic_preserves_each_mode_without_resume() {
             },
         )
         .unwrap();
-        let first = tokio::time::timeout(
+        let clock = router_clock::ManualClock::new(chrono::DateTime::UNIX_EPOCH);
+        let first = router_clock::timeout(
+            &clock,
             Duration::from_secs(5),
             dispatch_message(fixture.message_request()),
         )
@@ -260,16 +305,17 @@ async fn policy_loaded_generic_preserves_each_mode_without_resume() {
         .unwrap();
         let mut request = fixture.message_request();
         request.params.delivery = mode;
-        let second = tokio::time::timeout(Duration::from_secs(5), dispatch_message(request))
-            .await
-            .unwrap();
-        let requests = tokio::time::timeout(Duration::from_secs(5), server)
+        let second =
+            router_clock::timeout(&clock, Duration::from_secs(5), dispatch_message(request))
+                .await
+                .unwrap();
+        let requests = router_clock::timeout(&clock, Duration::from_secs(5), server)
             .await
             .unwrap()
             .unwrap()
             .unwrap();
         assert!(
-            matches!(first, NativeMessageOutcome::Failed(failure) if failure.response["error"]["data"]["kind"] == "notLoaded")
+            matches!(first, NativeMessageOutcome::Failed(failure) if failure.response["error"]["data"]["reason"] == "settingsUnresolved" && failure.response["error"]["data"]["effects"]["resume"]=="notRequested")
         );
         let NativeMessageOutcome::Accepted(receipt) = second else {
             panic!("generic loaded route refused");

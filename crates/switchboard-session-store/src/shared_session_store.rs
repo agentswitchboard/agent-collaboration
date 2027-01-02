@@ -27,6 +27,13 @@ impl SharedSessionStore {
 struct LockedProviderOperationStore(OwnedMutexGuard<ProviderOperationStore>);
 
 impl SessionStore for SharedSessionStore {
+    fn wait_for_account<'a>(&'a self, target: &'a SessionRef) -> StoreFuture<'a, ()> {
+        Box::pin(async move {
+            ProviderOperationStore::wait_for_account(&self.0, target)
+                .await
+                .map_err(Into::into)
+        })
+    }
     fn lock(&self) -> Pin<Box<dyn Future<Output = Box<dyn SessionStoreGuard + Send>> + Send + '_>> {
         Box::pin(async move {
             let guard = Arc::clone(&self.0).lock_owned().await;

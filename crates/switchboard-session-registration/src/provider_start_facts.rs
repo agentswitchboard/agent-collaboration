@@ -30,6 +30,19 @@ impl AdmittedProviderStart {
         &self.request
     }
 
+    /// Only a signed-in person receives a Central grant without a creating session.
+    #[must_use]
+    pub fn is_person_create(&self) -> bool {
+        matches!(
+            self.authority,
+            ProviderStartAuthority::CentralGrant {
+                parent: None,
+                session_creator: None,
+                ..
+            }
+        )
+    }
+
     pub fn operation_id(&self) -> &collaboration_protocol::OperationId {
         &self.request.operation_id
     }

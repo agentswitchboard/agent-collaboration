@@ -40,7 +40,7 @@ const fn parent_profile(access: RouterAccess) -> &'static str {
 pub(crate) struct RouterSessionProfile {
     access: RouterAccess,
     /// The session's scratch folder as native sees it; also its shell `TMPDIR`.
-    scratch: String,
+    scratch: Option<String>,
     writable_roots: BTreeSet<String>,
     read_only_exceptions: BTreeSet<String>,
 }
@@ -174,11 +174,25 @@ impl RouterSessionProfile {
     ) -> Result<Self, SessionSetupError> {
         let host = HostLocations::resolve(access).await?;
         let scratch_root = scratch_root_for_native(scratch).await;
-        Ok(Self::with_host(access, cwd, &scratch_root, &host))
+        Ok(Self::with_host(access, cwd, Some(&scratch_root), &host))
     }
 
-    fn with_host(access: RouterAccess, cwd: &Path, scratch: &Path, host: &HostLocations) -> Self {
-        let mut writable_roots = BTreeSet::from([scratch.to_string_lossy().into_owned()]);
+    pub(crate) async fn without_scratch(
+        access: RouterAccess,
+        cwd: &Path,
+    ) -> Result<Self, SessionSetupError> {
+        let host = HostLocations::resolve(access).await?;
+        Ok(Self::with_host(access, cwd, None, &host))
+    }
+
+    fn with_host(
+        access: RouterAccess,
+        cwd: &Path,
+        scratch: Option<&Path>,
+        host: &HostLocations,
+    ) -> Self {
+        let scratch = scratch.map(|path| path.to_string_lossy().into_owned());
+        let mut writable_roots = scratch.iter().cloned().collect::<BTreeSet<_>>();
         writable_roots.extend(
             tool_locations(access)
                 .iter()
@@ -203,7 +217,7 @@ impl RouterSessionProfile {
             .collect();
         Self {
             access,
-            scratch: scratch.to_string_lossy().into_owned(),
+            scratch,
             writable_roots,
             read_only_exceptions,
         }
@@ -238,13 +252,15 @@ impl RouterSessionProfile {
                 Value::Object(filesystem),
             ),
         ]);
-        if self.access == RouterAccess::WorkspaceWrite {
+        if self.access == RouterAccess::WorkspaceWrite
+            && let Some(scratch) = &self.scratch
+        {
             // Temporary files of git, cargo or pnpm land in the session's own
             // folder instead of asking. One dotted key leaves the user's own
             // `set` entries in place.
             config.insert(
                 "shell_environment_policy.set.TMPDIR".to_owned(),
-                json!(self.scratch),
+                json!(scratch),
             );
         }
         config

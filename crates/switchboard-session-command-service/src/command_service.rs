@@ -63,6 +63,8 @@ impl SessionCommandService {
     /// Stop and drain outstanding forks before the Host releases its providers and writer.
     pub async fn stop_forks(&self) {
         self.core.fork_stop.cancel();
+        self.core.switch_tasks.close();
+        self.core.switch_tasks.wait().await;
         self.core.fork_tasks.close();
         self.core.fork_tasks.wait().await;
     }
@@ -223,13 +225,6 @@ impl SessionCommandService {
         }
         if let Some(answer) = self.repeat(&state, &admitted, &request_text, &digest).await {
             return command(answer);
-        }
-        if matches!(
-            request.verb,
-            switchboard_session_calls::StagedVerb::Attachment
-        ) && self.core.agent.is_codex_session(&admitted.log_key)
-        {
-            return command(unrecorded(CommandRefusalCode::ContentUnsupported));
         }
         if let Err(reason) = self
             .core

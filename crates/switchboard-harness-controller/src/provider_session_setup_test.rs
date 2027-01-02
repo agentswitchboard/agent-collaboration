@@ -1,12 +1,13 @@
 //! A session's setup rebuilt from its record (D1 R18; owner Decision 3): as
 //! its create built it, with the binding's roots as configured now, and
-//! nothing for a record written before the resume inputs were kept.
+//! no automatic roots for a record written before modes were kept.
 
 use super::session_work_roots::ProviderWorkRoots;
 use super::{BindingSessionSetup, restore_setup};
-use collaboration_protocol::ProviderWorkingDirectory;
+use collaboration_protocol::{ProviderWorkingDirectory, RouterAccess};
 use provider_session_machines::harness_lifecycle::SessionWorkRoots;
 use std::path::Path;
+use switchboard_harness_contracts::OpenAccess;
 use switchboard_session_store_contracts::ProviderSessionResumeInputs;
 
 fn folder(path: &Path) -> ProviderWorkingDirectory {
@@ -20,8 +21,7 @@ fn configured(root: &Path) -> ProviderWorkRoots {
 }
 
 /// Oracle: owner Decision 3, "old rows keep the fallback": a record without a
-/// requested mode rebuilds nothing (no folders, no Router auto), so the
-/// restored session asks for everything, as before.
+/// requested mode or folders receives no Router auto grants.
 #[test]
 fn a_record_from_before_the_resume_inputs_rebuilds_nothing() {
     // Arrange
@@ -31,13 +31,41 @@ fn a_record_from_before_the_resume_inputs_rebuilds_nothing() {
     let setup = restore_setup(
         &configured(root.path()),
         root.path().to_owned(),
+        RouterAccess::WriteRestricted,
         &ProviderSessionResumeInputs::default(),
     );
 
     // Assert
     assert_eq!(setup.cwd, root.path());
+    assert_eq!(setup.requested_access, Some(OpenAccess::WriteRestricted));
     assert_eq!(setup.work_roots, SessionWorkRoots::default());
     assert_eq!(setup.scratch_folder, None);
+}
+
+#[test]
+fn a_record_with_no_mode_preserves_access_and_scratch_without_auto_grants() {
+    let root = tempfile::tempdir().expect("root");
+    let scratch = root.path().join("scratch/session-1");
+    let resume = ProviderSessionResumeInputs {
+        scratch_folder: Some(folder(&scratch)),
+        work_roots: Some(vec![folder(&root.path().join("named"))]),
+        ..Default::default()
+    };
+    for (access, expected) in [
+        (RouterAccess::WriteRestricted, OpenAccess::WriteRestricted),
+        (RouterAccess::WorkspaceWrite, OpenAccess::WorkspaceWrite),
+    ] {
+        let setup = restore_setup(
+            &configured(root.path()),
+            root.path().to_owned(),
+            access,
+            &resume,
+        );
+
+        assert_eq!(setup.requested_access, Some(expected));
+        assert_eq!(setup.scratch_folder.as_deref(), Some(scratch.as_path()));
+        assert_eq!(setup.work_roots, SessionWorkRoots::default());
+    }
 }
 
 #[test]
@@ -57,10 +85,16 @@ fn an_auto_record_rebuilds_the_configured_and_named_roots_with_its_scratch_folde
     };
 
     // Act
-    let setup = restore_setup(&configured(root.path()), root.path().to_owned(), &resume);
+    let setup = restore_setup(
+        &configured(root.path()),
+        root.path().to_owned(),
+        RouterAccess::WriteRestricted,
+        &resume,
+    );
 
     // Assert
     assert_eq!(setup.cwd, root.path());
+    assert_eq!(setup.requested_access, Some(OpenAccess::WriteRestricted));
     assert_eq!(setup.scratch_folder.as_deref(), Some(scratch.as_path()));
     assert!(setup.work_roots.router_auto);
     assert_eq!(
@@ -105,10 +139,16 @@ fn a_named_mode_record_rebuilds_only_its_scratch_folder() {
     };
 
     // Act
-    let setup = restore_setup(&configured(root.path()), root.path().to_owned(), &resume);
+    let setup = restore_setup(
+        &configured(root.path()),
+        root.path().to_owned(),
+        RouterAccess::WorkspaceWrite,
+        &resume,
+    );
 
     // Assert
     assert_eq!(setup.cwd, root.path());
+    assert_eq!(setup.requested_access, Some(OpenAccess::WorkspaceWrite));
     assert_eq!(setup.scratch_folder.as_deref(), Some(scratch.as_path()));
     assert_eq!(setup.work_roots, SessionWorkRoots::default());
 }

@@ -4,6 +4,7 @@ use crate::{
     command_core::{DRIVE, NotAdmitted, READ},
 };
 use std::sync::Arc;
+use switchboard_session_calls::session_account as account;
 use switchboard_session_calls::{
     ReadContractVersion, UnavailableReason,
     session_client::{
@@ -24,6 +25,8 @@ fn omit_v2_approval_flags(modes: &mut [AgentMode]) {
 }
 
 fn v2_capabilities(mut capabilities: SessionCapabilities) -> SessionCapabilities {
+    capabilities.current_account_label = None;
+    capabilities.account_switch_supported = None;
     omit_v2_approval_flags(&mut capabilities.modes);
     capabilities
 }
@@ -73,12 +76,95 @@ impl SessionCommandService {
         )
     }
 
+    pub(crate) async fn admit_account_options(
+        &self,
+        principal: &VerifiedReadPrincipal,
+        request: account::SessionAccountOptionsRequest,
+    ) -> GuardedReply<account::SessionAccountOptionsResponse> {
+        let core = &self.core;
+        if !request.read_version.supports_v3() {
+            return denied(NotAdmitted::Refused);
+        }
+        let admitted = match core
+            .admit(principal, &request.address, request.read_version, READ)
+            .await
+        {
+            Ok(value) => value,
+            Err(error) => return denied(error),
+        };
+        let answer = self.read_account_options(&admitted.log_key).await;
+        self.client_reply(admitted.fence, answer)
+    }
+
+    pub(crate) async fn admit_switch_account(
+        &self,
+        principal: &VerifiedReadPrincipal,
+        request: account::SessionAccountSwitchRequest,
+    ) -> GuardedReply<account::SessionAccountSwitchResponse> {
+        let core = &self.core;
+        if !request.read_version.supports_v3()
+            || !core.agent.owns_machine(principal.person_id())
+            || request
+                .request_id
+                .parse::<workspace_ids::RequestId>()
+                .is_err()
+        {
+            return denied(NotAdmitted::Refused);
+        }
+        let admitted = match core
+            .admit(principal, &request.address, request.read_version, DRIVE)
+            .await
+        {
+            Ok(value) => value,
+            Err(error) => return denied(error),
+        };
+        let service = self.clone();
+        let fence = admitted.fence.clone();
+        let key = admitted.log_key;
+        // A disconnected HTTP reader cannot abandon an already journaled filesystem move.
+        let answer = core
+            .switch_tasks
+            .spawn(async move {
+                let execution = service.core.switch_execution(&key);
+                loop {
+                    // A contender can observe the durable hold under the command lock.
+                    // Never await the driver while owning that lock.
+                    let driver = execution.try_lock();
+                    let order = service.core.owner(&key).lock_owned().await;
+                    if !service.core.gate.holds(&fence) || service.core.fork_stop.is_cancelled() {
+                        return None;
+                    }
+                    if let Ok(_driver) = driver {
+                        let result = service.submit_switch(&key, request, fence, order).await;
+                        if !service.core.switch_held(&key).await {
+                            service.dispatch_waiting(&key).await;
+                        }
+                        return result;
+                    }
+                    match service.concurrent_switch(&key, &request).await? {
+                        std::ops::ControlFlow::Break(answer) => return Some(answer),
+                        std::ops::ControlFlow::Continue(()) => {
+                            drop(order);
+                            tokio::select! {
+                                () = service.core.fork_stop.cancelled() => return None,
+                                guard = execution.lock() => drop(guard),
+                            }
+                        }
+                    }
+                }
+            })
+            .await
+            .ok()
+            .flatten();
+        self.client_reply(admitted.fence, answer)
+    }
+
     pub async fn capabilities(
         &self,
         principal: &VerifiedReadPrincipal,
         request: CapabilitiesRequest,
     ) -> GuardedReply<ClientReply<SessionCapabilities>> {
-        if request.read_version != ReadContractVersion::V2 {
+        if !request.read_version.supports_v2() {
             return denied(NotAdmitted::Refused);
         }
         let core = &self.core;
@@ -106,7 +192,24 @@ impl SessionCommandService {
             .agent
             .capabilities_for_client(&admitted.log_key, driver, owner, open)
             .await;
-        self.client_reply(admitted.fence, answer.map(v2_capabilities))
+        let badge = if request.read_version.supports_v3() {
+            self.read_account_options(&admitted.log_key).await
+        } else {
+            None
+        };
+        self.client_reply(
+            admitted.fence,
+            answer.map(|mut capabilities| {
+                if request.read_version.supports_v3() {
+                    capabilities.account_switch_supported =
+                        Some(badge.as_ref().is_some_and(|b| b.can_switch_in_place));
+                    capabilities.current_account_label = badge.and_then(|b| b.current_label);
+                    capabilities
+                } else {
+                    v2_capabilities(capabilities)
+                }
+            }),
+        )
     }
 }
 
@@ -117,9 +220,7 @@ impl SessionCommandService {
         request: StartOptionsRequest,
     ) -> GuardedReply<ClientReply<StartOptions>> {
         let core = &self.core;
-        if request.read_version != ReadContractVersion::V2
-            || !core.agent.owns_machine(principal.person_id())
-        {
+        if !request.read_version.supports_v2() || !core.agent.owns_machine(principal.person_id()) {
             return denied(NotAdmitted::Refused);
         }
         let Some(fence) =
@@ -168,6 +269,31 @@ impl SessionCommandService {
     }
 }
 
+fn describe_choices(refusal: &mut SettingRefusal, view: &SessionCapabilities) {
+    if view.agent_program != AgentProgram::Codex || refusal.reason != SettingReason::NotOffered {
+        return;
+    }
+    let choices: Vec<&str> = match refusal.setting {
+        ClientSetting::Model => view.models.iter().map(|model| model.id.as_str()).collect(),
+        ClientSetting::Mode => view.modes.iter().map(|mode| mode.id.as_str()).collect(),
+        ClientSetting::Effort => view
+            .models
+            .iter()
+            .find(|model| view.current.model.as_ref() == Some(&model.id))
+            .into_iter()
+            .flat_map(|model| model.efforts.iter().map(String::as_str))
+            .collect(),
+    };
+    if !choices.is_empty() {
+        if !refusal.detail.ends_with('.') {
+            refusal.detail.push('.');
+        }
+        refusal.detail.push_str(" Choose from ");
+        refusal.detail.push_str(&choices.join(", "));
+        refusal.detail.push('.');
+    }
+}
+
 impl SessionCommandService {
     pub async fn change_settings(
         &self,
@@ -184,9 +310,7 @@ impl SessionCommandService {
             return denied(NotAdmitted::Refused);
         };
         let core = &self.core;
-        if request.read_version != ReadContractVersion::V2
-            || !core.agent.owns_machine(principal.person_id())
-        {
+        if !request.read_version.supports_v2() || !core.agent.owns_machine(principal.person_id()) {
             return denied(NotAdmitted::Refused);
         }
         let admitted = match core
@@ -213,16 +337,10 @@ impl SessionCommandService {
         };
         let mut result = SettingsChange {
             applied: SessionChoices::default(),
-            current: view.current,
+            current: view.current.clone(),
             refused: None,
         };
-        if view.agent_program == AgentProgram::Codex {
-            result.refused = Some(SettingRefusal {
-                setting: first,
-                reason: SettingReason::NotOffered,
-                detail: "The Router has no catalogue for Codex.".into(),
-            });
-        } else if let Err(reason) = core
+        if let Err(reason) = core
             .agent
             .check_saved_state(key, crate::SavedSessionCommand::Prompt)
             .await
@@ -245,11 +363,31 @@ impl SessionCommandService {
             .as_deref()
             .is_some_and(|mode| core.agent.needs_approval(key, mode))
         {
-            result.refused = Some(SettingRefusal {
-                setting: ClientSetting::Mode,
-                reason: SettingReason::NeedsApproval,
-                detail: "Full access requires approval in Switchboard.".into(),
-            });
+            // A privilege check can veto an unknown mode before the setter sees it.
+            // An absent mode cannot be unlocked by asking for approval.
+            result.refused = Some(
+                if view.agent_program == AgentProgram::Codex
+                    && view.state == AgentLoadState::Loaded
+                    && request
+                        .mode
+                        .as_ref()
+                        .is_some_and(|mode| !view.modes.iter().any(|row| &row.id == mode))
+                {
+                    let mut refusal = SettingRefusal {
+                        setting: ClientSetting::Mode,
+                        reason: SettingReason::NotOffered,
+                        detail: "Codex does not offer this mode.".into(),
+                    };
+                    describe_choices(&mut refusal, &view);
+                    refusal
+                } else {
+                    SettingRefusal {
+                        setting: ClientSetting::Mode,
+                        reason: SettingReason::NeedsApproval,
+                        detail: "Full access requires approval in Switchboard.".into(),
+                    }
+                },
+            );
         } else {
             let changes = [
                 (ClientSetting::Model, request.model),
@@ -328,15 +466,16 @@ impl SessionCommandService {
                         *applied = Some(confirmed.clone().unwrap_or(value));
                         result.current = current;
                     }
-                    Err(refusal) => {
-                        result.refused = Some(refusal);
+                    Err(mut refusal) => {
                         if let Some(view) = core
                             .agent
                             .capabilities_for_client(key, true, true, true)
                             .await
                         {
+                            describe_choices(&mut refusal, &view);
                             result.current = view.current;
                         }
+                        result.refused = Some(refusal);
                         break;
                     }
                 }
@@ -354,9 +493,7 @@ impl SessionCommandService {
     ) -> GuardedReply<ClientReply<switchboard_session_payloads::session_client::FileResults>> {
         use switchboard_session_payloads::session_client::{FileRefusal, FileResults};
         let core = &self.core;
-        if request.read_version != ReadContractVersion::V2
-            || !core.agent.owns_machine(principal.person_id())
-        {
+        if !request.read_version.supports_v2() || !core.agent.owns_machine(principal.person_id()) {
             return denied(NotAdmitted::Refused);
         }
         let admitted = match core
@@ -415,7 +552,7 @@ impl SessionCommandService {
         action: SideQuestionAction,
     ) -> GuardedReply<ClientReply<SideQuestionReply>> {
         let core = &self.core;
-        if version != ReadContractVersion::V2
+        if !version.supports_v2()
             || !core.agent.owns_machine(principal.person_id())
             || matches!(&action, SideQuestionAction::Ask(text)
                 if text.len() > 64 * 1024 || !text.chars().any(|ch| !ch.is_whitespace() && !ch.is_control()))

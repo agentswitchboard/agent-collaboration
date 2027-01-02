@@ -3,6 +3,7 @@
 mod external_approval_dispatch;
 mod managed_refusal_reason;
 mod permission_answer_without_person;
+use crate::approval_turn_cancellation::AcpApprovalConnection;
 #[cfg(feature = "test-support")]
 pub use permission_answer_without_person::router_mcp_tool_allowance_for_test;
 mod ephemeral_side_question;
@@ -39,7 +40,7 @@ pub(crate) use crate::provider_frame_observation::ProviderFrameObservation;
 #[cfg(any(test, feature = "test-observation"))]
 pub(crate) use crate::provider_frame_observation::frame_limit_exceeded_count_for_test;
 use crate::{AcpRequestPayloads, AcpRequestPolicy, SessionEventSink};
-use agent_client_protocol::{AcpAgent, Client, Lines};
+use agent_client_protocol::{Client, Lines};
 use external_approval_dispatch::{PermissionDispatchState, handle_incoming_permission_request};
 use provider_auth_status_update::ProviderAuthStatusHandler;
 use provider_extension_question::ProviderExtensionQuestionHandler;
@@ -75,6 +76,7 @@ enum ProviderCommand {
 }
 /// Owns the provider process and ACP connection independently of caller tasks.
 pub struct AgentSessionClient<P: AcpRequestPayloads> {
+    process: Option<(u32, std::path::PathBuf)>,
     admission: ExternalProviderAdmission,
     base_capabilities: ProviderCapabilityReport,
     auth_status: Arc<tokio::sync::RwLock<session_event_model::ProviderAuthStatus>>,
@@ -127,7 +129,16 @@ impl<P: AcpRequestPayloads> AgentSessionClient<P> {
         clock: Arc<dyn router_clock::RuntimeClock>,
     ) -> Result<Self, ExternalProviderRuntimeError> {
         let transport = provider_transport::ProviderTransport::spawn(&launch)?;
-        Self::initialize_over_transport(
+        let pid = match &transport.lifetime {
+            provider_transport::ProviderLifetime::Process(child) => child.id(),
+            #[cfg(feature = "test-support")]
+            provider_transport::ProviderLifetime::InProcess(_) => {
+                return Err(ExternalProviderRuntimeError::Launch(
+                    "expected process".into(),
+                ));
+            }
+        };
+        let mut client = Self::initialize_over_transport(
             transport,
             launch.persistence_target,
             model_picker,
@@ -138,7 +149,16 @@ impl<P: AcpRequestPayloads> AgentSessionClient<P> {
             behavior,
             clock,
         )
-        .await
+        .await?;
+        client.process = Some((pid, launch.executable));
+        Ok(client)
+    }
+
+    pub fn live_process(&self) -> Option<(u32, std::path::PathBuf)> {
+        if self.retirement.is_cancelled() {
+            return None;
+        }
+        self.process.clone()
     }
 
     #[cfg(feature = "test-support")]

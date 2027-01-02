@@ -350,3 +350,24 @@ fn exhausted_silent_load_explains_how_to_reopen_the_chat() {
         )
     );
 }
+
+#[test]
+fn only_agys_own_words_for_a_lost_session_mean_that_it_has_to_be_loaded_again() {
+    use acp_client_runtime::LostSession;
+    // agy 1.6.7 with --process-per-session, after the session's own process was killed: the
+    // turn that ran, and the next prompt.
+    let died = "The Antigravity process serving this session exited unexpectedly";
+    let unknown = "Session not found: 895e0a00-9c05-46be-afd8-3cb5dc94643c";
+    let lost =
+        |code, message: &str| AntigravityAcpBehavior.prompt_error_means_session_lost(code, message);
+
+    assert_eq!(lost(-32_603, died), Some(LostSession::DuringTheTurn));
+    assert_eq!(lost(-32_002, unknown), Some(LostSession::BeforeThePrompt));
+    assert_eq!(lost(-32_603, unknown), None);
+    assert_eq!(lost(-32_002, died), None);
+    assert_eq!(lost(-32_603, "Internal error"), None);
+    assert_eq!(
+        lost(-32_002, "Resource not found: file:///picture.png"),
+        None
+    );
+}
