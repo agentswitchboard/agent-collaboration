@@ -169,7 +169,14 @@ async fn inherited_pane_environment_never_establishes_presence() {
         registrar.services.live_terminal_status(&target).await,
         Presence::Absent
     );
-    assert!(fake.state().calls.is_empty());
+    assert!(fake.state().saved.is_empty());
+    assert!(
+        fake.state()
+            .calls
+            .iter()
+            .all(|call| matches!(*call, "status" | "inspect" | "process"))
+    );
+    assert!(!registrar.services.registry.is_presence_unknown(&target));
     recipient.finish(&[]).await;
 }
 
