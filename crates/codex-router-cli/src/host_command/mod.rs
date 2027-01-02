@@ -142,6 +142,12 @@ impl HostCommand {
         if !parsed.claude_acp_executable.is_empty() || !parsed.claude_acp_arguments.is_empty() {
             return Err("--claude-acp-executable and --claude-acp-arguments have been retired; Claude now runs through the native Claude Agent SDK. Use --claude-sdk-path or providers.claude.sdkPath in settings.jsonc.".to_owned());
         }
+        if !parsed.harness_accounts_v2.is_empty() {
+            return Err(
+                "--harness-accounts-v2 has been retired; remove --harness-accounts-v2 and re-run without it."
+                    .to_owned(),
+            );
+        }
         if let Some(action) = parsed.action {
             start_flag_validation::reject_start_only_flags_for_action(action, &parsed)?;
         }
@@ -230,6 +236,15 @@ struct ClapHostCommand {
     claude_acp_executable: Vec<OsString>,
     #[arg(long, global = true, hide = true, num_args = 0..=1, default_missing_value = "retired", allow_hyphen_values = true)]
     claude_acp_arguments: Vec<OsString>,
+    #[arg(
+        long,
+        global = true,
+        hide = true,
+        num_args = 0..=1,
+        default_missing_value = "retired",
+        require_equals = true
+    )]
+    harness_accounts_v2: Vec<OsString>,
     #[arg(long)]
     cursor_acp_executable: Option<PathBuf>,
     #[arg(long, allow_hyphen_values = true, requires = "cursor_acp_executable")]
