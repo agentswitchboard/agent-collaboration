@@ -116,6 +116,9 @@ pub(crate) async fn serve_one_operator_exchange_with_rex(
     handle_operator_work(
         work,
         OperatorRuntimeContext {
+            host_clock: std::sync::Arc::new(router_clock::ManualClock::new(
+                chrono::DateTime::UNIX_EPOCH,
+            )),
             rex_binding,
             state: &mut state,
             app_server: &mut app_server,

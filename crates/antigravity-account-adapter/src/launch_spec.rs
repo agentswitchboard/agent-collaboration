@@ -29,8 +29,8 @@ pub const STRIPPED_LAUNCH_ENV: [&str; 8] = [
     HOME_ENV,
     AGY_FORCE_FILE_TOKEN_STORAGE_ENV,
 ];
-/// Whole families of Google and Vertex configuration are stripped the same way.
-pub const STRIPPED_ENV_PREFIXES: [&str; 2] = ["GOOGLE_", "VERTEX_"];
+/// Whole families of Google, Vertex, and Rex configuration are stripped the same way.
+pub const STRIPPED_ENV_PREFIXES: [&str; 3] = ["GOOGLE_", "VERTEX_", "REX_"];
 
 /// The only ambient variables an `agy` child inherits from the Host process. `HOME`
 /// is never inherited: the profile pins its own.

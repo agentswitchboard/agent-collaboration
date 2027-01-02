@@ -255,7 +255,12 @@ test("Clippy starts TUI before Rust setup and the unconditional harness before m
   for (const name of earlyScripts)
     assert.ok(clippyJob.indexOf(clippyStep(name)) < clippyJob.indexOf(rust), name);
   const harness = clippyStep(harnessCheck);
-  assert.ok(clippyJob.indexOf(rust) < clippyJob.indexOf(harness));
+  const fetch = clippyStep("Fetch locked dependencies for release metadata");
+  assert.ok(clippyJob.indexOf(rust) < clippyJob.indexOf(fetch));
+  assert.ok(clippyJob.indexOf(fetch) < clippyJob.indexOf(harness));
+  assert.match(fetch, /^        run: cargo fetch --locked$/mu);
+  assert.doesNotMatch(fetch, /background: true/u);
+  assert.match(harness, /^          CARGO_NET_OFFLINE: "true"$/mu);
   assert.ok(clippyJob.indexOf(harness) < clippyJob.indexOf(mbx));
   assert.match(harness, /^        id: verification_tests$/mu);
   assert.doesNotMatch(harness, /^        if:/mu);

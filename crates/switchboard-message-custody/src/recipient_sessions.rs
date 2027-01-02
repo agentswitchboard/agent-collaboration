@@ -528,13 +528,19 @@ impl RecipientSessionDirectory for CombinedRecipientSessionDirectory {
             if managed == SavedDelivery::Closed {
                 return managed;
             }
-            let Some(interactive) = self.admitted_interactive.as_ref() else {
-                return managed;
-            };
-            match interactive.saved_delivery(id, kind).await {
-                SavedDelivery::Unrestricted => managed,
-                other => other,
+            let mut answer = managed;
+            for source in self
+                .admitted_interactive
+                .iter()
+                .chain(std::iter::once(&self.sources.codex))
+            {
+                match source.saved_delivery(id, kind).await {
+                    SavedDelivery::Closed => return SavedDelivery::Closed,
+                    SavedDelivery::Unavailable => answer = SavedDelivery::Unavailable,
+                    SavedDelivery::Unrestricted => {}
+                }
             }
+            answer
         })
     }
 
