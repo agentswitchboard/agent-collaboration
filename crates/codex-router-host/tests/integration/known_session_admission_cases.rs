@@ -22,9 +22,10 @@ use std::sync::{
 };
 
 use admission_support::{
-    DelegateHolder, FixtureKey, MessageDeliveryTarget, call_coordination, call_coordination_status,
-    captured_bearer, close_managed_claude, http_client, send_and_wait_for_answer,
-    start_managed_claude, structured_content, wait_for_receipt_across_marks,
+    DelegateHolder, FixtureKey, MacLinkObserver, MessageDeliveryTarget, call_coordination,
+    call_coordination_status, captured_bearer, close_managed_claude, http_client,
+    send_and_wait_for_answer, start_managed_claude, structured_content,
+    wait_for_receipt_across_marks,
 };
 use approval_request_protocol::{HolderEnding, OfferedOptionId, PrivateEnding};
 use central_link_client::WelcomeClockAnchor;
@@ -63,6 +64,7 @@ struct ScenarioEnv<'a> {
     clock: &'a ManualClock,
     anchor: WelcomeClockAnchor,
     machine: &'a MachineId,
+    link: &'a MacLinkObserver,
     holder: &'a mut DelegateHolder,
     child: &'a CentralSessionId,
 }
@@ -85,6 +87,7 @@ async fn verify_all_tools_in_scenario(
         clock: env.clock,
         anchor: env.anchor,
         machine: env.machine,
+        link: env.link,
     };
     // 1. Known Claude session calls approval_list, approval_read, and approval_decide.
     let req_id = env.holder.raise(env.child, ordinal).await?;
@@ -116,8 +119,8 @@ async fn verify_all_tools_in_scenario(
         return Err(format!("{label}: approval_read failed: {read_reply}"));
     }
 
-    let (decide_res, ending_res) = tokio::join!(
-        call_coordination(
+    let decide_fut = async {
+        let decide_reply = call_coordination(
             client,
             mcp_addr,
             open_bearer,
@@ -128,15 +131,23 @@ async fn verify_all_tools_in_scenario(
                 "requestId": req_id,
                 "answer": {"kind": "approval", "optionId": 1},
             }),
-        ),
-        env.holder.take_ending(),
-    );
-    let decide_reply = decide_res?;
-    let decide_sc = structured_content(&decide_reply)?;
-    if decide_sc.pointer("/value/kind").and_then(Value::as_str) != Some("savedDecision") {
-        return Err(format!("{label}: approval_decide failed: {decide_reply}"));
-    }
-    let ending = ending_res?;
+        )
+        .await?;
+        let decide_sc = structured_content(&decide_reply)?;
+        if decide_sc.pointer("/value/kind").and_then(Value::as_str) != Some("savedDecision") {
+            return Err(format!("{label}: approval_decide failed: {decide_reply}"));
+        }
+        Ok(decide_reply)
+    };
+    let ending_fut = async {
+        tokio::select! {
+            ending = env.holder.take_ending() => ending,
+            dropped = env.link.link_dropped() => Err(format!(
+                "{label}: Mac link dropped while awaiting approval ending: {dropped}"
+            )),
+        }
+    };
+    let (_decide_reply, ending) = tokio::try_join!(decide_fut, ending_fut)?;
     let option_one = OfferedOptionId::new(1).map_err(|err| format!("{err:?}"))?;
     if ending.request_id() != &req_id
         || !matches!(
@@ -346,14 +357,19 @@ async fn real_host_admits_known_claude_session_without_codex_and_with_unreadable
     .unwrap();
     let enrolled_for_fixture = Arc::clone(&enrolled);
     let link_for_fixture = link.clone();
+    let mac_observer_slot: Arc<std::sync::Mutex<Option<MacLinkObserver>>> =
+        Arc::new(std::sync::Mutex::new(None));
+    let mac_observer_slot_for_fixture = Arc::clone(&mac_observer_slot);
     let fixture = HostMessageSystemFixture::new(move |_, clock, recipients, events| {
         let enrolled = Arc::clone(&enrolled_for_fixture);
         let link = link_for_fixture.clone();
+        let mac_observer_slot = Arc::clone(&mac_observer_slot_for_fixture);
         Box::pin(async move {
-            enrolled
+            let running = enrolled
                 .start_with_events(link, clock, recipients, |_| events)
-                .await
-                .system
+                .await;
+            *mac_observer_slot.lock().unwrap() = Some(MacLinkObserver::capture(&running));
+            running.system
         })
     });
     let capture_path = root.join("claude-bearers.jsonl");
@@ -459,6 +475,11 @@ async fn real_host_admits_known_claude_session_without_codex_and_with_unreadable
         central_time: clock.utc_now(),
         observed_at: clock.monotonic_now(),
     };
+    let mac_link = mac_observer_slot
+        .lock()
+        .unwrap()
+        .take()
+        .expect("fixture Mac link observer captured at startup");
     let open_bearer = captured_bearer(&capture_path, &open_id).unwrap();
     let closed_bearer = captured_bearer(&capture_path, &closed_id).unwrap();
     let mut env = ScenarioEnv {
@@ -471,6 +492,7 @@ async fn real_host_admits_known_claude_session_without_codex_and_with_unreadable
         clock: &clock,
         anchor,
         machine: &machine,
+        link: &mac_link,
         holder: &mut holder,
         child: &child,
     };
@@ -560,7 +582,7 @@ async fn receipt_one_mark_late_arrives_on_the_following_mark() {
         }
     });
     let asks = Arc::new(AtomicUsize::new(0));
-    let status = wait_for_receipt_across_marks(&clock, anchor, &machine, flush_mark, || {
+    let status = wait_for_receipt_across_marks(&clock, anchor, &machine, flush_mark, None, || {
         let delivered = Arc::clone(&delivered);
         let asks = Arc::clone(&asks);
         async move {

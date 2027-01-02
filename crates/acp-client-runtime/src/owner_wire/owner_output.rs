@@ -365,13 +365,21 @@ impl ResponseKind {
                 if connection_lost {
                     turns.primary_lost(key);
                     completion.send(WorkReply::ConnectionLost);
-                } else if let Some((terminal, reader)) = turns.primary_settled(
-                    key,
-                    PromptTerminal::new(turn, compact, authorization, reply, completion)
-                        .with_quota(quota),
-                    reader,
-                ) {
-                    terminal.route(reader);
+                } else {
+                    let lost_session = match &reply {
+                        Some(Err(error)) => behavior
+                            .prompt_error_means_session_lost(error.code.into(), &error.message),
+                        _ => None,
+                    };
+                    if let Some((terminal, reader)) = turns.primary_settled(
+                        key,
+                        PromptTerminal::new(turn, compact, authorization, reply, completion)
+                            .with_quota(quota)
+                            .with_lost_session(lost_session),
+                        reader,
+                    ) {
+                        terminal.route(reader);
+                    }
                 }
             }
             Self::ConcurrentSteer { ticket } => {

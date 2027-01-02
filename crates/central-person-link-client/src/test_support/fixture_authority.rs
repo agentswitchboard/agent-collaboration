@@ -37,22 +37,15 @@ pub(super) fn fresh_request_id(now: i64) -> String {
     clock_uuid(now.saturating_sub(1).saturating_mul(1_000)).to_string()
 }
 
-/// An in-memory login item. Clients sharing one `Arc` share its refresh lock
-/// file, so their refreshes contend on a real `flock`.
-pub struct FixtureCredential {
-    stored: Mutex<Option<Zeroizing<Vec<u8>>>>,
-    pub refuse_successor: AtomicBool,
-    pub public_key: Vec<u8>,
-    pub jkt: String,
-    lock_directory: PathBuf,
-    refresh_lock: PathBuf,
+/// The DPoP key of one login. Each login has its own.
+pub(super) struct LoginKey {
+    pub(super) private_key: String,
+    public_key: Vec<u8>,
+    pub(super) jkt: String,
 }
 
-/// The access token the fixture item starts with; expired, so the first use refreshes.
-pub const EXPIRED_INITIAL_ACCESS: &str = "fixture.expired-initial.access";
-
-impl FixtureCredential {
-    pub fn new() -> Arc<Self> {
+impl LoginKey {
+    pub(super) fn generate() -> Arc<Self> {
         let random = SystemRandom::new();
         let pkcs8 =
             EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &random).unwrap();
@@ -64,25 +57,51 @@ impl FixtureCredential {
             "crv":"P-256", "kty":"EC", "x":B64.encode(public.get(1..33).unwrap()),
             "y":B64.encode(public.get(33..65).unwrap()),
         });
-        let jkt = sha256_url(&serde_json::to_vec(&coordinates).unwrap());
+        Arc::new(Self {
+            private_key: B64.encode(pkcs8.as_ref()),
+            public_key: public.to_vec(),
+            jkt: sha256_url(&serde_json::to_vec(&coordinates).unwrap()),
+        })
+    }
+}
+
+/// An in-memory login item. Clients sharing one `Arc` share its refresh lock
+/// file, so their refreshes contend on a real `flock`.
+pub struct FixtureCredential {
+    stored: Mutex<Option<Zeroizing<Vec<u8>>>>,
+    /// The key of the login the item starts with, when it starts with one.
+    pub(super) initial_key: Option<Arc<LoginKey>>,
+    pub refuse_successor: AtomicBool,
+    lock_directory: PathBuf,
+    refresh_lock: PathBuf,
+}
+
+/// The access token the fixture item starts with; expired, so the first use refreshes.
+pub const EXPIRED_INITIAL_ACCESS: &str = "fixture.expired-initial.access";
+
+impl FixtureCredential {
+    pub fn new() -> Arc<Self> {
+        let key = LoginKey::generate();
         let stored = json!({
             "state":"ready",
-            "private_key":B64.encode(pkcs8.as_ref()),
+            "private_key":key.private_key,
             "refresh_token":fresh_request_id(INITIAL_SECONDS),
             "access":{"token":EXPIRED_INITIAL_ACCESS, "expires_at_seconds":INITIAL_SECONDS},
         });
         Self::holding(
             Some(Zeroizing::new(serde_json::to_vec(&stored).unwrap())),
-            public.to_vec(),
-            jkt,
+            Some(key),
         )
     }
 
     pub fn empty() -> Arc<Self> {
-        Self::holding(None, Vec::new(), String::new())
+        Self::holding(None, None)
     }
 
-    fn holding(stored: Option<Zeroizing<Vec<u8>>>, public_key: Vec<u8>, jkt: String) -> Arc<Self> {
+    fn holding(
+        stored: Option<Zeroizing<Vec<u8>>>,
+        initial_key: Option<Arc<LoginKey>>,
+    ) -> Arc<Self> {
         // A UUIDv7 stamped at the fixture's fixed instant, never the system clock;
         // its random bits keep concurrent fixtures apart.
         let lock_directory = std::env::temp_dir().join(format!(
@@ -91,9 +110,8 @@ impl FixtureCredential {
         ));
         Arc::new(Self {
             stored: Mutex::new(stored),
+            initial_key,
             refuse_successor: AtomicBool::new(false),
-            public_key,
-            jkt,
             refresh_lock: lock_directory.join("central-login.lock"),
             lock_directory,
         })
@@ -109,6 +127,11 @@ impl FixtureCredential {
             .and_then(Value::as_str)
             .unwrap()
             .to_owned()
+    }
+
+    /// Removes the item, as someone can in Keychain Access.
+    pub fn delete(&self) {
+        *self.stored.lock().unwrap() = None;
     }
 
     pub fn document(&self) -> Value {
@@ -220,7 +243,7 @@ pub fn fleet_claims(person: FixturePerson, issuer: &str, now: i64, jkt: &str) ->
 
 pub(super) fn verify_dpop(
     proof: &str,
-    credential: &FixtureCredential,
+    key: &LoginKey,
     method: &str,
     url: &str,
     at: i64,
@@ -228,8 +251,8 @@ pub(super) fn verify_dpop(
 ) -> Option<uuid::Uuid> {
     verify_dpop_key(
         proof,
-        &credential.public_key,
-        &credential.jkt,
+        &key.public_key,
+        &key.jkt,
         method,
         url,
         at,

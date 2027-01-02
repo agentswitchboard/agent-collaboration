@@ -38,6 +38,9 @@ impl ProcessIncarnationPort for PsProcessIncarnationAdapter {
     fn owner_uid(&self) -> u32 {
         geteuid().as_raw()
     }
+    fn router_pid(&self) -> Option<i32> {
+        i32::try_from(std::process::id()).ok()
+    }
     fn started_at(&self, pid: i32) -> BoxFuture<'_, ProcessStart> {
         Box::pin(async move {
             if Pid::from_raw(pid).is_none_or(|pid| test_kill_process(pid).is_err()) {

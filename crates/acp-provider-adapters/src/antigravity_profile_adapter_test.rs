@@ -1,6 +1,6 @@
 use super::{
     NativeAntigravityCli, ProbeUnavailable, ensure_profile_acp_settings, parse_status, parse_usage,
-    prune_stale_router_mcp_cache_dirs,
+    prune_session_process_logs, prune_stale_router_mcp_cache_dirs,
 };
 use std::{fs, path::Path};
 
@@ -181,6 +181,7 @@ fn acp_routes_each_profile_relative_to_the_host_gemini_directory() {
             launch.arguments,
             [
                 "acp",
+                "--process-per-session",
                 "--gemini-dir",
                 "/Users/alice/.gemini",
                 "--app-data-dir",
@@ -592,4 +593,50 @@ fn pruning_preserves_matching_symlink_entries_and_continues_to_real_siblings() {
     assert!(!stale.exists());
     assert_eq!(fs::read_link(&link).unwrap(), target);
     assert_eq!(fs::read(target.join("keep")).unwrap(), b"fixture");
+}
+
+#[test]
+fn only_the_logs_of_earlier_session_processes_are_removed() {
+    let root = tempfile::tempdir().unwrap();
+    let profile = root.path().join("antigravity-accounts/first/home");
+    fs::create_dir_all(&profile).unwrap();
+    let kept = [
+        "acp.log",
+        "acp.log.",
+        "acp.log.old",
+        "acp.log.12a",
+        "other.log.12",
+    ];
+    for name in ["acp.log.13301", "acp.log.7"].into_iter().chain(kept) {
+        fs::write(profile.join(name), b"log").unwrap();
+    }
+    fs::create_dir(profile.join("acp.log.99")).unwrap();
+
+    let pruned = prune_session_process_logs(root.path(), &profile).unwrap();
+
+    assert_eq!(pruned, 2);
+    let mut left: Vec<_> = fs::read_dir(&profile)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    left.sort();
+    let mut expected: Vec<_> = kept.map(str::to_owned).into();
+    expected.push("acp.log.99".to_owned());
+    expected.sort();
+    assert_eq!(left, expected);
+}
+
+#[test]
+fn the_logs_of_a_folder_that_is_no_account_of_the_router_are_left_alone() {
+    let root = tempfile::tempdir().unwrap();
+    let elsewhere = root.path().join("elsewhere/home");
+    fs::create_dir_all(&elsewhere).unwrap();
+    let log = elsewhere.join("acp.log.13301");
+    fs::write(&log, b"log").unwrap();
+
+    assert_eq!(
+        prune_session_process_logs(root.path(), &elsewhere).unwrap(),
+        0
+    );
+    assert!(log.exists());
 }

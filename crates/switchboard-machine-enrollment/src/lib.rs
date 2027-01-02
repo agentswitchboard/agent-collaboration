@@ -13,6 +13,7 @@ mod enrollment_identity;
 mod enrollment_outcome;
 mod refresh_lease;
 mod refresh_owner;
+mod refresh_telemetry;
 mod renewal_admission;
 mod renewal_machine;
 mod response_object;

@@ -469,31 +469,31 @@ impl Model {
 
 fn draw_step(tc: &TestCase) -> Step {
     let session = tc.draw(gs::integers::<u8>().min_value(0).max_value(1));
-    match tc.draw(gs::integers::<u8>().min_value(0).max_value(14)) {
-        0 | 1 => Step::Notice {
+    match tc.draw(gs::integers::<u8>().min_value(0).max_value(21)) {
+        0..=2 => Step::Notice {
             session,
             id: tc.draw(gs::integers::<u8>().min_value(0).max_value(7)),
         },
-        2 => Step::LoadLoaded { session },
-        3 => Step::LoadGoneForGood { session },
-        4 => Step::LoadLiveElsewhere {
+        3 | 4 => Step::LoadLoaded { session },
+        5 => Step::LoadGoneForGood { session },
+        6 | 7 => Step::LoadLiveElsewhere {
             session,
             settle_mask: tc.draw(gs::integers::<u8>()),
             give_up_remaining: tc.draw(gs::booleans()),
         },
-        5 | 6 => Step::LoadFailed { session },
-        7 | 8 => Step::TimeReached { session },
-        9 | 10 => {
-            let mono_secs = tc.draw(gs::sampled_from(vec![15_u64, 30, 300, 3600]));
-            let sleep_jump = tc.draw(gs::sampled_from(vec![0_u64, 0, 0, 7200]));
+        8..=10 => Step::LoadFailed { session },
+        11..=13 => Step::TimeReached { session },
+        14..=16 => {
+            let mono_secs = tc.draw(gs::sampled_from(vec![15_u64, 30, 60, 120, 240, 300, 3600]));
+            let sleep_jump = tc.draw(gs::sampled_from(vec![0_u64, 0, 0, 0, 7200]));
             Step::Advance {
                 mono_secs,
                 utc_secs: mono_secs.saturating_add(sleep_jump),
             }
         }
-        11 => Step::Close { session },
-        12 => Step::Stop { session },
-        13 => Step::ReplaceRun { session },
+        17 => Step::Close { session },
+        18 => Step::Stop { session },
+        19 => Step::ReplaceRun { session },
         _ => Step::DrainIdle { session },
     }
 }
@@ -512,7 +512,7 @@ fn generated_wake_orders_never_lose_duplicate_or_overlap_loads() {
             *totals.entry(branch).or_default() += hits;
         }
     })
-    .settings(Settings::new().test_cases(250))
+    .settings(Settings::new().test_cases(500))
     .run();
 
     let totals = seen.into_inner().unwrap();

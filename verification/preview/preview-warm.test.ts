@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -16,6 +17,7 @@ import { prepareMac, routerSettings } from "./preview-accounts.ts";
 import {
   lockCentral,
   newCentralRoot,
+  openCentralRoot,
   publishCentralRoot,
   unlockCentral,
   warmMetadata,
@@ -197,4 +199,27 @@ test("lasting settings survive an in-place provider run", () => {
   assert.ok(readFileSync(settings, "utf8").includes(plan.folder));
   restoreSettings(home);
   assert.equal(readFileSync(settings, "utf8"), original);
+});
+
+test("newCentralRoot and openCentralRoot reject ephemeral temporary roots and symlinks into them", () => {
+  const suffix = requestIdentity().slice(-8);
+  const linkToTmp = join(home, "central-link-tmp");
+  const danglingLink = join(home, "central-dangling-tmp");
+  symlinkSync("/private/tmp", linkToTmp);
+  symlinkSync(`/private/tmp/sb-c-dangling-${suffix}`, danglingLink);
+
+  const ephemeralTargets = [
+    `/tmp/sb-c-${suffix}`,
+    `/private/tmp/sb-c-${suffix}`,
+    `/var/tmp/sb-c-${suffix}`,
+    `/private/var/tmp/sb-c-${suffix}`,
+    join(linkToTmp, `sb-c-${suffix}`),
+    danglingLink,
+  ];
+
+  for (const target of ephemeralTargets) {
+    assert.throws(() => newCentralRoot(target), /ephemeral temporary storage/u, target);
+    assert.throws(() => openCentralRoot(target), /ephemeral temporary storage/u, target);
+    assert.ok(!existsSync(target), `no directory created at ${target}`);
+  }
 });

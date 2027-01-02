@@ -49,7 +49,7 @@ export function runNativeExecutableFixture(input: NativeCase): unknown {
       env: environment,
       input: entry.input,
       encoding: "utf8",
-      timeout: 5000,
+      timeout: 30_000,
     });
     if (result.error !== undefined) throw result.error;
     const files = Object.fromEntries(

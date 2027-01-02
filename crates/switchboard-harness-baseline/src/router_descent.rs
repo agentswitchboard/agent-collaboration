@@ -36,6 +36,12 @@ pub enum RouterDescent {
 #[must_use]
 pub fn router_descent(programs: &[RunningProgram<'_>], reaches_the_top: bool) -> RouterDescent {
     let started_by_a_router = match programs {
+        // `agy acp --process-per-session`: the Router starts the front process, which starts one
+        // worker for each session. The front runs no session and no command of an agent, so a
+        // program that an agent starts stands below a worker, at least one step further down.
+        [asks, front, above, ..] if is_antigravity(asks) && is_antigravity(front) => {
+            is_router(above)
+        }
         [asks, above, ..] if is_antigravity(asks) => is_router(above),
         [asks, adapter, above, ..] if is_claude(asks) => adapter.name == "node" && is_router(above),
         _ => false,

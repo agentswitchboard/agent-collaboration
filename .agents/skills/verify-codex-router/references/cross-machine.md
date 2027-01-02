@@ -1,5 +1,7 @@
 # Cross-machine
 
+On macOS, run `scripts/cargo_debug_signing_runner.sh --sign-only <path>...` after each build, before recording hashes or launching debug executables directly.
+
 For central-storage-reset D1, use [D1 central mail](d1-central-mail.md). The existing two-machine cases below do not establish the corrected queue-held stages, three-Router topology or new Fleet Push failure cuts.
 
 ## Current entry

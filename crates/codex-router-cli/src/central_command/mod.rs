@@ -3,6 +3,8 @@ mod arguments;
 mod bots;
 mod collaborations;
 mod engine;
+#[cfg(any(target_os = "macos", test))]
+mod login_ready_marker;
 mod machines;
 mod person_connection;
 #[path = "person/person_management.rs"]

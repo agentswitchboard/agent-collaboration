@@ -5,8 +5,141 @@ use codex_native_integration::NativeProtocolConnection;
 use collaboration_runtime::{NativeGenerationGate, NativeRelayListener};
 use futures_util::{FutureExt, StreamExt};
 use native_list_fixture::NativeListFixture;
-use std::{os::unix::fs::PermissionsExt, pin::pin, time::Duration};
+use std::{
+    future::Future,
+    os::unix::fs::PermissionsExt,
+    pin::pin,
+    sync::atomic::{AtomicUsize, Ordering},
+    time::Duration,
+};
+use switchboard_message_custody::recipient_sessions::{
+    DeliveryKind, InventoryRead, SavedDeliveryRead, SessionInventoryPart,
+};
+use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+struct LookupProgress {
+    managed_parts_settled: u64,
+    saved_deliveries_completed: u64,
+}
+
+enum ObservedRole {
+    ManagedParts,
+    SavedDeliveryTail { active_parts: Arc<AtomicUsize> },
+}
+
+struct ActivePartGuard(Arc<AtomicUsize>);
+
+impl Drop for ActivePartGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+struct ObservedSessionInventory<T> {
+    inner: Arc<T>,
+    role: ObservedRole,
+    progress: Arc<watch::Sender<LookupProgress>>,
+}
+
+impl<T: SessionInventory> ObservedSessionInventory<T> {
+    fn new(
+        inner: Arc<T>,
+        role: ObservedRole,
+        progress: Arc<watch::Sender<LookupProgress>>,
+    ) -> Self {
+        Self {
+            inner,
+            role,
+            progress,
+        }
+    }
+}
+
+impl<T: SessionInventory + 'static> SessionInventory for ObservedSessionInventory<T> {
+    fn saved_delivery<'a>(
+        &'a self,
+        id: &'a SessionId,
+        kind: DeliveryKind,
+    ) -> SavedDeliveryRead<'a> {
+        let read = self.inner.saved_delivery(id, kind);
+        match &self.role {
+            ObservedRole::ManagedParts => read,
+            ObservedRole::SavedDeliveryTail { .. } => {
+                let progress = Arc::clone(&self.progress);
+                Box::pin(async move {
+                    let result = read.await;
+                    progress.send_modify(|state| {
+                        state.saved_deliveries_completed += 1;
+                    });
+                    result
+                })
+            }
+        }
+    }
+
+    fn lookup_session<'lookup>(
+        &'lookup self,
+        session_id: &'lookup SessionId,
+    ) -> InventoryRead<'lookup> {
+        self.inner.lookup_session(session_id)
+    }
+
+    fn lookup_parts<'lookup>(
+        &'lookup self,
+        session_id: &'lookup SessionId,
+        deadline: Option<router_clock::ClockInstant>,
+    ) -> Vec<SessionInventoryPart<'lookup>> {
+        let parts = self.inner.lookup_parts(session_id, deadline);
+        match &self.role {
+            ObservedRole::SavedDeliveryTail { active_parts } => parts
+                .into_iter()
+                .map(|part| {
+                    active_parts.fetch_add(1, Ordering::AcqRel);
+                    let guard = ActivePartGuard(Arc::clone(active_parts));
+                    let read = part.read;
+                    SessionInventoryPart {
+                        read: Box::pin(async move {
+                            let _guard = guard;
+                            read.await
+                        }),
+                        ..part
+                    }
+                })
+                .collect(),
+            ObservedRole::ManagedParts => {
+                if parts.is_empty() {
+                    self.progress.send_modify(|state| {
+                        state.managed_parts_settled += 1;
+                    });
+                    return parts;
+                }
+                let remaining = Arc::new(AtomicUsize::new(parts.len()));
+                parts
+                    .into_iter()
+                    .map(|part| {
+                        let remaining = Arc::clone(&remaining);
+                        let progress = Arc::clone(&self.progress);
+                        let read = part.read;
+                        SessionInventoryPart {
+                            read: Box::pin(async move {
+                                let answer = read.await;
+                                if remaining.fetch_sub(1, Ordering::AcqRel) == 1 {
+                                    progress.send_modify(|state| {
+                                        state.managed_parts_settled += 1;
+                                    });
+                                }
+                                answer
+                            }),
+                            ..part
+                        }
+                    })
+                    .collect()
+            }
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 enum CodexCatalogue {
@@ -23,6 +156,8 @@ struct HostAdmission {
     terminal: Arc<ClaudeTerminalSessionInventory>,
     provider_store: Arc<Mutex<ProviderOperationStore>>,
     clock: Arc<router_clock::ManualClock>,
+    lookup_progress: Arc<watch::Sender<LookupProgress>>,
+    codex_parts_in_flight: Arc<AtomicUsize>,
 }
 
 impl HostAdmission {
@@ -67,12 +202,25 @@ impl HostAdmission {
             clock.clone(),
             Arc::new(IgnoreCustodyEvents),
         ));
+        let (lookup_progress, _) = watch::channel(LookupProgress::default());
+        let lookup_progress = Arc::new(lookup_progress);
+        let codex_parts_in_flight = Arc::new(AtomicUsize::new(0));
         let inbox = Admission::new(
             root,
             clock.clone(),
             RecipientSessionSources {
-                codex: codex.clone(),
-                managed_providers: managed.clone(),
+                codex: Arc::new(ObservedSessionInventory::new(
+                    codex.clone(),
+                    ObservedRole::SavedDeliveryTail {
+                        active_parts: Arc::clone(&codex_parts_in_flight),
+                    },
+                    Arc::clone(&lookup_progress),
+                )),
+                managed_providers: Arc::new(ObservedSessionInventory::new(
+                    managed.clone(),
+                    ObservedRole::ManagedParts,
+                    Arc::clone(&lookup_progress),
+                )),
                 claude_terminal: terminal.clone(),
                 antigravity_cli: Arc::new(AntigravityCliSessionInventory::new(
                     root.join("antigravity-conversations"),
@@ -87,6 +235,27 @@ impl HostAdmission {
             terminal,
             provider_store,
             clock,
+            lookup_progress,
+            codex_parts_in_flight,
+        }
+    }
+
+    fn codex_parts_in_flight(&self) -> Arc<AtomicUsize> {
+        Arc::clone(&self.codex_parts_in_flight)
+    }
+
+    fn next_managed_lookup_settled(&self) -> impl Future<Output = ()> + use<> {
+        let mut rx = self.lookup_progress.subscribe();
+        let before = *rx.borrow();
+        let target_managed = before.managed_parts_settled + 1;
+        let target_saved = before.saved_deliveries_completed + 1;
+        async move {
+            rx.wait_for(|state| {
+                state.managed_parts_settled >= target_managed
+                    && state.saved_deliveries_completed >= target_saved
+            })
+            .await
+            .unwrap();
         }
     }
 
@@ -396,20 +565,38 @@ async fn hung_codex_app_server_waits_the_ten_second_budget_then_admits_a_known_s
     let target = session_id(SAVED);
     host.save_managed(0, root.path(), &target).await;
     let clock = host.clock.clone();
+    let codex_parts_in_flight = host.codex_parts_in_flight();
     let budget = switchboard_message_custody::recipient_sessions::RECIPIENT_LOOKUP_BUDGET;
+    let settled = host.next_managed_lookup_settled();
     let mut offer = pin!(host.inbox.expect_accepted(&target));
     // The hung Codex app-server accepts the native list request and never replies.
+    // Wait for both the hung native request and the concurrent managed SQLite lookup
+    // plus saved-delivery checks to settle before advancing the manual clock.
     let (_wire, _request) = tokio::select! {
         _ = &mut offer => panic!("custody must still wait for the hung native list up to 10 s"),
-        request = native.request() => request,
+        request = async {
+            let request = native.request().await;
+            settled.await;
+            request
+        } => request,
     };
     clock.advance(Duration::from_secs(9)).unwrap();
     assert!(
         offer.as_mut().now_or_never().is_none(),
         "known session must wait the full 10 s lookup budget for a potential duplicate"
     );
+    assert_eq!(
+        codex_parts_in_flight.load(Ordering::Acquire),
+        1,
+        "directory lookup must still be waiting on the hung native list at 9 s"
+    );
     clock.advance(budget - Duration::from_secs(9)).unwrap();
     offer.await;
+    assert_eq!(
+        codex_parts_in_flight.load(Ordering::Acquire),
+        0,
+        "directory lookup must finish once the 10 s budget expires"
+    );
     native.assert_no_connection();
 }
 

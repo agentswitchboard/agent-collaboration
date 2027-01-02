@@ -136,9 +136,10 @@ impl BrokerServer {
         );
         let clock = &self.services.registry.clock;
         let deadline = clock.monotonic_now().after(MINT_DRAIN_BUDGET);
-        // Stopping at the deadline never sends a refresh token twice. If the predecessor was
-        // sent, its `LoginRequired` marker was committed first. A blocked load or a pending
-        // marker save that outlives the drain never started an exchange.
+        // No connection can ask for a mint any more. A refresh that still runs gets until the
+        // deadline to save the login Sign-in issued. If its answer or its save is lost after
+        // that, the item still holds the login it sent, and Sign-in accepts that one again until
+        // its successor is used.
         self.services.mint.drain(deadline).await;
         mint.and(broker)
     }

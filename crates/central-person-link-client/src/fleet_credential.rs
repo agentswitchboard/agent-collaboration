@@ -5,15 +5,16 @@ use reqwest::{
     Client, StatusCode,
     header::{AUTHORIZATION, HeaderValue},
 };
-use router_clock::RuntimeClock;
+use router_clock::{ClockInstant, RuntimeClock, timeout_at};
 use serde::{Deserialize, Serialize};
 use url::Url;
 use zeroize::Zeroizing;
 
 use crate::{
-    FleetCredentialError, FleetTarget, PersonLinkError, TokenExchangeError,
+    FleetCredentialError, FleetTarget, MintErrorCode, OAuthTokenError, PersonLinkError,
+    TokenExchangeError,
     dpop_proof::{DpopKey, ProofRequest},
-    sign_in_body::read_bounded_body,
+    sign_in_body::{decode_object, read_bounded_body, read_error_code},
 };
 
 /// The Rust Central login item. Saving must atomically match the expected item or its absence.
@@ -37,7 +38,8 @@ pub(crate) enum StoredFleetCredential {
         refresh_token: Zeroizing<String>,
         access: CachedFleetAccess,
     },
-    /// A refresh sent, or may have sent, the predecessor and saved no successor.
+    /// Only a new login helps. Sign-in refused the saved one with `invalid_grant`, or an older
+    /// build sent its refresh token and saved no successor.
     LoginRequired { refresh_attempt: uuid::Uuid },
 }
 
@@ -180,12 +182,39 @@ impl FleetAccessGrant {
         http: &Client,
         target: &FleetTarget,
         clock: &dyn RuntimeClock,
+        deadline: ClockInstant,
         attempt: CliMintAttempt,
     ) -> Result<CliWsUpgrade, PersonLinkError> {
-        self.mint_upgrade(http, target, clock, attempt, None).await
+        self.mint_upgrade(http, target, clock, deadline, attempt, None)
+            .await
     }
 
+    /// Asks Sign-in for one single-use WebSocket credential and logs a failure.
     pub(crate) async fn mint_upgrade(
+        &self,
+        http: &Client,
+        target: &FleetTarget,
+        clock: &dyn RuntimeClock,
+        deadline: ClockInstant,
+        attempt: CliMintAttempt,
+        target_machine_id: Option<&workspace_ids::MachineId>,
+    ) -> Result<CliWsUpgrade, PersonLinkError> {
+        let minting = self.request_upgrade(http, target, clock, attempt, target_machine_id);
+        let minted = timeout_at(clock, deadline, minting)
+            .await
+            .unwrap_or(Err(PersonLinkError::Deadline));
+        if let Err(error) = &minted {
+            tracing::warn!(
+                step = "mint_upgrade",
+                failure_kind = error.failure_kind(),
+                http_status = error.http_status(),
+                "Sign-in issued no WebSocket credential for the saved Central login"
+            );
+        }
+        minted
+    }
+
+    async fn request_upgrade(
         &self,
         http: &Client,
         target: &FleetTarget,
@@ -223,8 +252,16 @@ impl FleetAccessGrant {
             .send()
             .await
             .map_err(|_| PersonLinkError::MintTransport)?;
-        if response.status() != StatusCode::OK {
-            return Err(PersonLinkError::MintRefused(response.status()));
+        let status = response.status();
+        if status != StatusCode::OK {
+            let error = if status == StatusCode::UNAUTHORIZED {
+                read_error_code(&mut response)
+                    .await
+                    .map(|code| MintErrorCode::from_code(&code))
+            } else {
+                None
+            };
+            return Err(PersonLinkError::MintRefused { status, error });
         }
         const INVALID: PersonLinkError = PersonLinkError::InvalidMintResponse;
         let body = read_bounded_body(&mut response)
@@ -360,8 +397,19 @@ pub(crate) async fn exchange_token(
                 TokenExchangeError::Transport
             }
         })?;
-    if !response.status().is_success() {
-        return Err(TokenExchangeError::Refused(response.status()));
+    let status = response.status();
+    if status != StatusCode::OK {
+        let oauth_error = if status == StatusCode::BAD_REQUEST {
+            read_error_code(&mut response)
+                .await
+                .map(|code| OAuthTokenError::from_code(&code))
+        } else {
+            None
+        };
+        return Err(TokenExchangeError::Refused {
+            status,
+            oauth_error,
+        });
     }
     let body = read_bounded_body(&mut response)
         .await
@@ -375,7 +423,7 @@ pub(crate) fn decode_and_verify_token_response(
     thumbprint: &str,
 ) -> Result<FleetTokenExchange, TokenExchangeError> {
     let invalid = TokenExchangeError::InvalidResponse;
-    let tokens: TokenResponse = serde_json::from_slice(body).map_err(|_| invalid)?;
+    let tokens: TokenResponse = decode_object(body).map_err(|_| invalid)?;
     let TokenType::DPoP = tokens.token_type;
     if tokens.access_token.is_empty() || tokens.refresh_token.is_empty() {
         return Err(invalid);

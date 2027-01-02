@@ -312,15 +312,30 @@ pub(super) async fn custody_over(
     clock: &Arc<ManualClock>,
     port: Arc<ScriptedNoticePort>,
 ) -> CustodyLink {
+    custody_with_lane(database, clock, port).await.0
+}
+
+pub(super) async fn custody_with_lane(
+    database: &Path,
+    clock: &Arc<ManualClock>,
+    port: Arc<ScriptedNoticePort>,
+) -> (CustodyLink, Arc<ScriptedBatchLane>) {
     let machine = recipient_session().machine_id;
     let lane = Arc::new(ScriptedBatchLane::new(
         new_admission(machine.clone(), clock.clone()),
         clock.clone(),
         Default::default(),
     ));
-    custody_with_store(database, lane, clock.clone(), clock.clone(), machine)
-        .await
-        .with_notice_port(port)
+    let custody = custody_with_store(
+        database,
+        lane.clone(),
+        clock.clone(),
+        clock.clone(),
+        machine,
+    )
+    .await
+    .with_notice_port(port);
+    (custody, lane)
 }
 
 /// A running custody unit. Its caller handle stays open so the worker keeps running.

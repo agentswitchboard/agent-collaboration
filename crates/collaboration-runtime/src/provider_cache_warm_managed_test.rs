@@ -337,7 +337,7 @@ async fn scoped_refresh_suppresses_fallback_only_for_matching_sessions() {
     warmed.sort();
     assert_eq!(warmed, ["local-b", "local-c"]);
     assert_eq!(resolver.calls().len(), 9);
-    resolver.set(Some(Some(cadence(4, 2))));
+    resolver.set(Some(Some(cadence(59, 2))));
     harness.warm.notify_policy_changed(&WarmChangeNotice {
         scope: WarmChangeScope::Session("central-a".to_owned()),
         harness: WarmHarness::Claude,
@@ -585,11 +585,27 @@ async fn offline_resolver_falls_back_to_compiled_defaults_when_never_resolved() 
 #[path = "provider_cache_warm_concurrency_test.rs"]
 mod concurrency_tests;
 
+#[path = "provider_cache_warm_missed_ping_test.rs"]
+mod missed_ping_tests;
+
 #[tokio::test]
 async fn restored_policy_counts_the_two_hours_before_clock_origin() {
     use router_clock::ClockNow;
-    for (age, delay, expected) in [(7200, 3599, 1), (7200, 3600, 0), (10801, 0, 0)] {
-        let resolver = ScriptedPolicyResolver::new(Some(Some(cadence(55, 3))));
+    let window = Duration::from_secs(3 * 3600);
+    for (age, every, delay, expected) in [
+        // 2h before origin + 3599s = 10799s < 3h window: on-time cadence fires 1.
+        (7200, Duration::from_secs(10_799), 3599, 1),
+        // 2h before origin + 3600s = 10800s == 3h window: expired window fires 0.
+        (7200, Duration::from_secs(10_800), 3600, 0),
+        // 2h before origin on 55m cadence: target_fire was missed 65m ago -> fires 0.
+        (7200, Duration::from_secs(55 * 60), 3599, 0),
+        // Beyond the 3h HISTORY_WINDOW -> ignored, fires 0.
+        (10_801, Duration::from_secs(55 * 60), 0, 0),
+    ] {
+        let resolver = ScriptedPolicyResolver::new(Some(Some(PolicyWarmCadence {
+            every,
+            keep_warm_for: window,
+        })));
         let harness = managed_harness(WarmHarness::Claude, None, resolver);
         let id = "restored";
         let run = fixture_run();
@@ -599,7 +615,11 @@ async fn restored_policy_counts_the_two_hours_before_clock_origin() {
         let end = harness.clock.utc_now().timestamp_millis() - age * 1000;
         harness.warm.inner.seed_history(id, run, end);
         harness.advance(Duration::from_secs(delay)).await;
-        assert_eq!(harness.attempts(), expected, "age {age}, delay {delay}");
+        assert_eq!(
+            harness.attempts(),
+            expected,
+            "age {age}, every {every:?}, delay {delay}"
+        );
         harness.warm.shutdown().await;
     }
 }
