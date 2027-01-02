@@ -68,6 +68,173 @@ async fn degraded_queue_health_emits_static_rejection_and_keeps_503_body() {
 }
 
 #[tokio::test]
+async fn manual_pin_overrides_openai_floor_but_cannot_transfer_a_response() {
+    use codex_router_core::affinity::{
+        PreviousResponseId, RouterAffinityHashSecret, hash_previous_response_id,
+    };
+    use codex_router_state::{
+        account_routing_policy::WeeklyQuotaFloorBasisPoints,
+        affinity_owner::{AffinitySourceTransport, PreviousResponseAffinityOwnerRecord},
+        quota_snapshot::{PersistedSelectorQuotaWindow, SelectorQuotaWindowStatus},
+    };
+    let (dir, store) = open_local_migrated_store().await;
+    let owner = seed_eligible_account(&store, "owner").await;
+    let target = seed_eligible_account(&store, "target").await;
+    codex_router_state::sqlite::AsyncWeeklyQuotaFloorMutationStore::open(
+        &dir.path().join("selection.sqlite"),
+    )
+    .await
+    .expect("weekly floor store")
+    .set_weekly_quota_floor_by_account_id(
+        &target,
+        Some(WeeklyQuotaFloorBasisPoints::new(1200).expect("floor")),
+    )
+    .await
+    .expect("floor write");
+    store
+        .upsert_selector_quota_window(
+            &PersistedSelectorQuotaWindow::new(
+                target.clone(),
+                "responses",
+                604800,
+                SelectorQuotaWindowStatus::Eligible,
+            )
+            .with_remaining_headroom(4)
+            .with_observed_unix_seconds(1000)
+            .with_reset_unix_seconds(605800),
+        )
+        .await
+        .expect("weekly evidence");
+    let secret = RouterAffinityHashSecret::new("0".repeat(64)).expect("fixture");
+    let hash = hash_previous_response_id(
+        &secret,
+        &PreviousResponseId::new("resp_owned").expect("response"),
+    )
+    .expect("owner hash");
+    store
+        .write_previous_response_owner(&PreviousResponseAffinityOwnerRecord::new(
+            hash,
+            owner,
+            1,
+            RouteBand::Responses,
+            AffinitySourceTransport::HttpSse,
+            1000,
+        ))
+        .await
+        .expect("owner");
+    store
+        .force_rebind_session_account_affinity(Provider::Openai, "manual", &target, 1000)
+        .await
+        .expect("rebind")
+        .expect("target account");
+    let selector = selector_with_runtime_state(&store, default_runtime_state());
+    let fresh =
+        responses_request().with_header(crate::headers::Header::new("session-id", "manual"));
+    let continuation = fresh
+        .clone()
+        .with_body(br#"{"previous_response_id":"resp_owned"}"#.to_vec());
+    assert!(matches!(
+        selector
+            .select_upstream_account(&continuation, TokenGeneration::new(1), Some(&secret))
+            .await,
+        Err(crate::http_sse::HttpProxyError::Selection {
+            reason: super::QuotaAwareAccountSelectorError::AffinityOwnerUnavailable
+        })
+    ));
+    let selected = selector
+        .select_upstream_account(&fresh, TokenGeneration::new(1), None)
+        .await
+        .expect("fresh turn");
+    assert_eq!(selected.account_id(), &target);
+    assert_eq!(selected.selection_reason(), "manual_session_affinity");
+}
+
+#[tokio::test]
+async fn cached_manual_pin_survives_more_than_seventy_five_idle_minutes() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    let (_dir, store) = open_local_migrated_store().await;
+    let _other = seed_eligible_account(&store, "account-a").await;
+    let target = seed_eligible_account(&store, "account-b").await;
+    store
+        .force_rebind_session_account_affinity(
+            codex_router_core::provider::Provider::Openai,
+            "manual",
+            &target,
+            1000,
+        )
+        .await
+        .expect("pin")
+        .expect("account");
+    let now = Arc::new(AtomicU64::new(1000));
+    let clock = now.clone();
+    let selector = super::AsyncRepositoryBackedAccountSelector::new_with_runtime_dependencies(
+        &store,
+        default_runtime_state(),
+        super::DEFAULT_ACCOUNT_HOLD_COOLDOWN_SECONDS,
+        Arc::new(move || clock.load(Ordering::SeqCst)),
+    );
+    let request =
+        responses_request().with_header(crate::headers::Header::new("session-id", "manual"));
+    for at in [1000, 5501] {
+        now.store(at, Ordering::SeqCst);
+        let selected = selector
+            .select_upstream_account(&request, TokenGeneration::new(1), None)
+            .await
+            .expect("selection");
+        assert_eq!(selected.account_id(), &target);
+        assert_eq!(selected.selection_reason(), "manual_session_affinity");
+    }
+}
+#[tokio::test]
+async fn manual_pin_replaces_a_warm_cache_and_distinguishes_same_second_rejections() {
+    use codex_router_core::{provider::Provider, routes::RouteBand};
+    let (dir, proxy) = open_local_migrated_store().await;
+    let host = codex_router_state::sqlite::AsyncSqliteStateStore::open(
+        &dir.path().join("selection.sqlite"),
+    )
+    .await
+    .expect("independent host pool");
+    let a = seed_eligible_account(&proxy, "account-a").await;
+    let b = seed_eligible_account(&proxy, "account-b").await;
+    let runtime = default_runtime_state();
+    let exhaustion = Arc::clone(&runtime.runtime_exhaustions);
+    let selector = selector_with_runtime_state(&proxy, runtime);
+    let request =
+        responses_request().with_header(crate::headers::Header::new("session-id", "manual"));
+    let select = async || {
+        selector
+            .select_upstream_account(&request, TokenGeneration::new(1), None)
+            .await
+            .expect("selection")
+            .account_id()
+            .clone()
+    };
+    let pick = async |account| {
+        host.force_rebind_session_account_affinity(Provider::Openai, "manual", account, 1000)
+            .await
+            .expect("host write")
+            .expect("existing account");
+    };
+    pick(&a).await;
+    assert_eq!(select().await, a);
+    super::mark_runtime_quota_exhausted(&exhaustion, RouteBand::Responses, b.clone(), 1000)
+        .expect("before pick");
+    pick(&b).await;
+    assert_eq!(select().await, b);
+    assert_eq!(select().await, b);
+    super::mark_runtime_quota_exhausted(&exhaustion, RouteBand::Responses, b, 1000)
+        .expect("after pick");
+    assert_eq!(select().await, a);
+    let released = host
+        .load_session_account_affinity(Provider::Openai, "manual")
+        .await
+        .expect("load")
+        .expect("released row");
+    assert_eq!(released.manual_pin_set_at_unix_seconds(), None);
+    assert_eq!(released.pin_version(), 3);
+}
+
+#[tokio::test]
 async fn projection_failure_keeps_its_fixed_sqlite_error_class() {
     let (temporary_directory, store) = open_local_migrated_store().await;
     let database_path = temporary_directory.path().join("selection.sqlite");
@@ -426,4 +593,58 @@ fn selector_with_runtime_state<'a>(
 
 fn responses_request() -> crate::http_sse::HttpProxyRequest {
     crate::http_sse::HttpProxyRequest::new(crate::routes::Method::Post, "/v1/responses")
+}
+
+#[tokio::test]
+async fn manual_pin_released_by_concurrent_quota_observer_fails_over() {
+    use codex_router_state::session_account_affinity::SessionAccountAffinity;
+    let (_dir, store) = open_local_migrated_store().await;
+    let primary = seed_eligible_account(&store, "primary").await;
+    let fallback = seed_eligible_account(&store, "fallback").await;
+    let picked = store
+        .force_rebind_session_account_affinity(Provider::Openai, "manual", &primary, 1000)
+        .await
+        .expect("write")
+        .expect("pin");
+    let repo = SlowSelectionProjectionRepository::new_with_accounts(vec![
+        primary.clone(),
+        fallback.clone(),
+    ]);
+    let released = SessionAccountAffinity::with_pin_state(
+        Provider::Openai,
+        "manual",
+        None,
+        picked.pin_version() + 1,
+        1000,
+    );
+    repo.persisted_affinities.lock().expect("pins").push(picked);
+    repo.release_contention_pins
+        .lock()
+        .expect("race")
+        .push_back(released);
+    let runtime = default_runtime_state();
+    let exhaustion = runtime.runtime_exhaustions.clone();
+    let selector = AsyncRepositoryBackedAccountSelector::new_with_runtime_dependencies(
+        &repo,
+        runtime,
+        DEFAULT_ACCOUNT_HOLD_COOLDOWN_SECONDS,
+        Arc::new(|| 1000),
+    );
+    let request =
+        responses_request().with_header(crate::headers::Header::new("session-id", "manual"));
+    let select = async || {
+        selector
+            .select_upstream_account(&request, TokenGeneration::new(1), None)
+            .await
+            .expect("selection")
+            .account_id()
+            .clone()
+    };
+    assert_eq!(select().await, primary);
+    mark_runtime_quota_exhausted(&exhaustion, RouteBand::Responses, primary, 1000).expect("429");
+    assert_eq!(select().await, fallback);
+    assert_eq!(
+        repo.release_compare_and_set_count.load(Ordering::Relaxed),
+        1
+    );
 }

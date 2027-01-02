@@ -275,14 +275,31 @@ async fn watch_turn_ends(
                 return;
             }
         }
+        service
+            .observe_turn_ends(&session, &mut changes, &shutdown)
+            .await;
+    }
+    watched
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .remove(&session);
+}
+
+impl SessionCommandService {
+    pub(crate) async fn observe_turn_ends(
+        &self,
+        session: &SessionLogKey,
+        changes: &mut broadcast::Receiver<switchboard_session_events::SessionLiveEntry>,
+        shutdown: &CancellationToken,
+    ) {
         // The service has released the command lock before we subscribe.
         // Keep one owned future across unrelated log events, never a detached task.
         let subscribe = |turn: TurnId| {
-            let signal = service.core.agent.subscribe_turn_settled(&session, &turn)?;
+            let signal = self.core.agent.subscribe_turn_settled(session, &turn)?;
             Some((turn, signal))
         };
-        let mut pending_settlement = service
-            .dispatch_waiting_awaiting_settlement(&session)
+        let mut pending_settlement = self
+            .dispatch_waiting_awaiting_settlement(session)
             .await
             .and_then(subscribe);
         loop {
@@ -293,7 +310,7 @@ async fn watch_turn_ends(
                     pending_settlement = None;
                     // Re-read the ending under the lock so an outside cancellation
                     // parks the queue. A closed or premature signal must not spin.
-                    if let Some(next) = service.turn_ended_awaiting_settlement(&session, &settled).await
+                    if let Some(next) = self.turn_ended_awaiting_settlement(session, &settled).await
                         && next != settled
                     {
                         pending_settlement = subscribe(next);
@@ -308,27 +325,23 @@ async fn watch_turn_ends(
                         && let SessionLogEventPayload::TurnEnded { turn_id, .. } =
                             &event.record.payload
                     {
-                        pending_settlement = service
-                            .turn_ended_awaiting_settlement(&session, turn_id)
+                        pending_settlement = self
+                            .turn_ended_awaiting_settlement(session, turn_id)
                             .await
                             .and_then(subscribe);
                     }
                 }
-                // A missed turn end still lets the next waiting prompt run if it may.
                 Err(broadcast::error::RecvError::Lagged(_)) => {
-                    pending_settlement = service
-                        .dispatch_waiting_awaiting_settlement(&session)
+                    pending_settlement = self
+                        .dispatch_waiting_awaiting_settlement(session)
                         .await
                         .and_then(subscribe);
+                    self.recheck_pending_switch_after_lag(session).await;
                 }
                 Err(broadcast::error::RecvError::Closed) => break,
             }
         }
     }
-    watched
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .remove(&session);
 }
 
 #[cfg(test)]

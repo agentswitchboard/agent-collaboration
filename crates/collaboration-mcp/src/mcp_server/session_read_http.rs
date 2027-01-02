@@ -106,16 +106,23 @@ pub(crate) async fn serve_session_reads(
                 | SessionCommandTool::ChangeSettings
         )
     );
+    let requires_v3 = matches!(
+        &call,
+        InterceptedCall::Command { call, .. } if matches!(
+            call.tool, SessionCommandTool::AccountOptions | SessionCommandTool::AccountSwitch
+        )
+    );
     let supplied = arguments.get("readVersion");
     let version = supplied
         .and_then(serde_json::Value::as_u64)
         .and_then(|raw| ReadContractVersion::try_from(raw).ok());
-    if (requires_v2 && version != Some(ReadContractVersion::V2))
+    if (requires_v3 && !version.is_some_and(ReadContractVersion::supports_v3))
+        || (requires_v2 && !version.is_some_and(ReadContractVersion::supports_v2))
         || (supplied.is_some() && !version.is_some_and(ReadContractVersion::is_served))
     {
         return axum::Json(serde_json::json!({
             "jsonrpc": "2.0", "id": id,
-            "error": {"code": -32602, "message": format!("send readVersion {}", ReadContractVersion::SERVED.get())}
+            "error": {"code": -32602, "message": format!("send readVersion {}", if requires_v3 { ReadContractVersion::V3 } else { ReadContractVersion::SERVED }.get())}
         }))
         .into_response();
     }

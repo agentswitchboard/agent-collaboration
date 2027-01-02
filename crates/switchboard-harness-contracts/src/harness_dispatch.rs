@@ -87,6 +87,8 @@ pub enum ProviderWireFailureKind {
     QuotaInspectionUnavailable,
     AuthenticationRequired,
     SessionNotFound,
+    /// The agent lost the open session while it worked on the prompt.
+    SessionLostDuringTurn,
     ResourceNotFound,
     UnsupportedMethod,
     InvalidParams,
@@ -101,6 +103,16 @@ pub enum ProviderWireFailureKind {
 }
 
 impl ProviderWireFailure {
+    /// Whether the agent no longer has the session open that this prompt was for.
+    #[must_use]
+    pub const fn lost_the_open_session(self) -> bool {
+        matches!(
+            self.kind,
+            ProviderWireFailureKind::SessionNotFound
+                | ProviderWireFailureKind::SessionLostDuringTurn
+        )
+    }
+
     #[must_use]
     pub const fn definitely_no_effect(self) -> bool {
         matches!(

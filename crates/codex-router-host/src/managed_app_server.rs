@@ -3,9 +3,10 @@
 use std::path::Path;
 use std::time::Duration;
 
+use codex_native_integration::CodexProtocolError;
 use codex_native_integration::ExecutableIdentity;
 use codex_native_integration::RemoteControlObservation;
-use codex_native_integration::observe_app_server;
+use codex_native_integration::observe_app_server_on_clock as observe_app_server;
 use thiserror::Error;
 
 use crate::ChildCommandSpec;
@@ -258,19 +259,21 @@ impl AppServerChild {
     pub async fn await_readiness(
         &mut self,
         socket_path: &Path,
-        startup_deadline: Duration,
-        remote_control_deadline: Duration,
+        startup_wait: Duration,
+        remote_wait: Duration,
+        clock: &dyn router_clock::RuntimeClock,
     ) -> Result<AppServerReadiness, AppServerReadinessError> {
-        let started_at = tokio::time::Instant::now();
+        let started_at = clock.monotonic_now();
         loop {
             if self.process.try_wait()?.is_some() {
                 return Err(AppServerReadinessError::ChildExited);
             }
-            let Some(remaining) = startup_deadline.checked_sub(started_at.elapsed()) else {
+            let Some(remaining) = startup_wait
+                .checked_sub(clock.monotonic_now().saturating_duration_since(started_at))
+            else {
                 return Err(AppServerReadinessError::StartupTimeout);
             };
-            let observation =
-                observe_app_server(socket_path, remaining, remote_control_deadline).await;
+            let observation = observe_app_server(socket_path, remaining, remote_wait, clock).await;
             match observation {
                 Ok(observation) => {
                     if self.expected_version.as_deref() != Some(observation.running_version()) {
@@ -279,40 +282,31 @@ impl AppServerChild {
                     let running_version = observation.running_version().to_owned();
                     let remote_control_server_name =
                         remote_control_server_name(observation.remote_control());
-                    return Ok(match observation.remote_control() {
-                        RemoteControlObservation::Connected { .. } => AppServerReadiness::Ready {
-                            running_version,
-                            remote_control_server_name,
-                        },
-                        RemoteControlObservation::Connecting { .. } => {
-                            AppServerReadiness::LocalReadyRemoteDegraded {
+                    use crate::RemoteControlCondition as Condition;
+                    let remote_control = match observation.remote_control() {
+                        RemoteControlObservation::Connected { .. } => {
+                            return Ok(AppServerReadiness::Ready {
                                 running_version,
-                                remote_control: crate::RemoteControlCondition::Connecting,
                                 remote_control_server_name,
-                            }
+                            });
                         }
-                        RemoteControlObservation::Errored { .. } => {
-                            AppServerReadiness::LocalReadyRemoteDegraded {
-                                running_version,
-                                remote_control: crate::RemoteControlCondition::Errored,
-                                remote_control_server_name,
-                            }
-                        }
-                        RemoteControlObservation::Disabled { .. } => {
-                            AppServerReadiness::LocalReadyRemoteDegraded {
-                                running_version,
-                                remote_control: crate::RemoteControlCondition::Disabled,
-                                remote_control_server_name,
-                            }
-                        }
+                        RemoteControlObservation::Connecting { .. } => Condition::Connecting,
+                        RemoteControlObservation::Errored { .. } => Condition::Errored,
+                        RemoteControlObservation::Disabled { .. } => Condition::Disabled,
+                    };
+                    return Ok(AppServerReadiness::LocalReadyRemoteDegraded {
+                        running_version,
+                        remote_control,
+                        remote_control_server_name,
                     });
                 }
-                Err(codex_native_integration::CodexProtocolError::Connect(_))
-                | Err(codex_native_integration::CodexProtocolError::Timeout { stage: "connect" }) =>
-                {
-                    tokio::time::sleep(Duration::from_millis(20).min(remaining)).await;
+                Err(CodexProtocolError::Connect(_))
+                | Err(CodexProtocolError::Timeout { stage: "connect" }) => {
+                    clock
+                        .sleep_for(Duration::from_millis(20).min(remaining))
+                        .await;
                 }
-                Err(codex_native_integration::CodexProtocolError::Timeout {
+                Err(CodexProtocolError::Timeout {
                     stage: "native readiness",
                 }) => return Err(AppServerReadinessError::StartupTimeout),
                 Err(error) => return Err(AppServerReadinessError::Protocol(error)),
@@ -324,13 +318,7 @@ impl AppServerChild {
 fn remote_control_server_name(
     observation: &RemoteControlObservation,
 ) -> Option<RemoteControlServerName> {
-    let name = match observation {
-        RemoteControlObservation::Connected { server_name, .. }
-        | RemoteControlObservation::Connecting { server_name, .. }
-        | RemoteControlObservation::Errored { server_name, .. }
-        | RemoteControlObservation::Disabled { server_name, .. } => server_name,
-    };
-    RemoteControlServerName::try_from(name.clone()).ok()
+    RemoteControlServerName::try_from(observation.server_name().to_owned()).ok()
 }
 
 /// Spawned child failed to reach the pinned native readiness contract.

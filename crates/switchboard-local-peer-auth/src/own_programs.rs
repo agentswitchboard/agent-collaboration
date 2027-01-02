@@ -10,6 +10,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 /// Apple Developer ID team that signs every Switchboard program.
 pub const SWITCHBOARD_TEAM_ID: &str = "974QD84WVC";
 
+/// The board fixture verifies itself but cannot authenticate as a socket peer.
+#[cfg(debug_assertions)]
+pub const BOARD_DEBUG_RUNTIME_IDENTIFIER: &str = "dev.shravansunder.board-debug-runtime.debug";
+
 /// Closed set of Switchboard programs that may authenticate on local sockets or
 /// replace a running Host.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -34,6 +38,26 @@ impl OwnProgram {
     /// The two native app programs permitted to request owner proofs or attach to
     /// app-only local sockets.
     pub const APP_PROGRAMS: [Self; 2] = [Self::Gateway, Self::Daemon];
+
+    #[must_use]
+    pub const fn executable_name(self) -> &'static str {
+        match self {
+            Self::Router => "codex-router",
+            Self::Collaboration => "agent-collaboration",
+            Self::Sessions => "agent-sessions",
+            Self::Gateway => "agentstudio-gateway",
+            Self::Daemon => "agentstudio-daemon",
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn require_signed_debug_self(self, running_in_github_actions: bool) -> Result<(), String> {
+        crate::require_signed_debug_process(
+            self.debug_identifier(),
+            self.executable_name(),
+            running_in_github_actions,
+        )
+    }
 
     /// Fixed Developer ID signing identifier for release builds.
     #[must_use]

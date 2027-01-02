@@ -23,6 +23,7 @@ impl SessionCommandService {
         session: &SessionLogKey,
         turn_id: &TurnId,
     ) -> Option<TurnId> {
+        Box::pin(self.complete_pending_switch(session, turn_id)).await;
         let owner = self.core.owner(session);
         let mut state = owner.lock().await;
         self.core.turn_ended(&mut state, session, turn_id).await

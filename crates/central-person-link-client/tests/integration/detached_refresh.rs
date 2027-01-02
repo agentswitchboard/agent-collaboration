@@ -1,7 +1,7 @@
 //! A login refresh outlives the caller that started it: what Sign-in issued is saved, the
-//! next caller uses it, and the old refresh token is never sent twice.
+//! next caller uses it, and no second refresh is needed.
 //!
-//! These Sign-in fixtures have no Central, so `MintRefused(503)` means that Sign-in accepted
+//! These Sign-in fixtures have no Central, so `MintRefused` with `503` means that Sign-in accepted
 //! the caller's access token.
 
 use std::{
@@ -39,11 +39,14 @@ use super::{PERSON, test_issuer::TestIssuer};
 const REFRESH_BUDGET: Duration = Duration::from_secs(30);
 
 fn accepted_by_signin() -> PersonLinkError {
-    PersonLinkError::MintRefused(StatusCode::SERVICE_UNAVAILABLE)
+    PersonLinkError::MintRefused {
+        status: StatusCode::SERVICE_UNAVAILABLE,
+        error: None,
+    }
 }
 
 /// Asks for a gateway credential and returns how that ended.
-async fn mint(
+pub(super) async fn mint(
     client: &PersonLinkClient,
     clock: &ManualClock,
     patience: Duration,
@@ -121,7 +124,7 @@ struct RefusedMint {
 }
 
 /// Spends the refresh token and leaves the save of its successor running past its deadline.
-async fn leave_the_successor_save_running(
+pub(super) async fn leave_the_successor_save_running(
     client: &PersonLinkClient,
     clock: &ManualClock,
     store: &HungSuccessorSave,
@@ -258,9 +261,10 @@ async fn a_caller_replacing_a_refused_token_reads_the_login_again_after_the_acti
             store.started.notified().await;
             let reads = counting.elapsed_reads.load(Ordering::SeqCst);
             refused.refuse.notify_one();
-            // Everything else is blocked, so the next read is the refused caller checking its
-            // deadline. It meets the active refresh in that same poll.
-            while counting.elapsed_reads.load(Ordering::SeqCst) == reads {
+            // Everything else is blocked, so the next reads are the refused caller checking its
+            // deadline before and after its load. It meets the active refresh in the same poll as
+            // the second.
+            while counting.elapsed_reads.load(Ordering::SeqCst) < reads + 2 {
                 tokio::task::yield_now().await;
             }
             clock.advance(REFRESH_BUDGET).unwrap();

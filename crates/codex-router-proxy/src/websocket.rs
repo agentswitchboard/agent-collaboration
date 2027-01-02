@@ -203,6 +203,8 @@ pub enum WebSocketFirstFrameDecision {
 /// Safe metadata needed to record WebSocket previous-response owners.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct WebSocketAffinityOwnerContext {
+    session_id: Option<String>,
+    manual_pin_active: bool,
     affinity_secret: RouterAffinityHashSecret,
     account_id: AccountId,
     credential_generation: u64,
@@ -221,10 +223,22 @@ impl WebSocketAffinityOwnerContext {
             affinity_secret,
             account_id,
             credential_generation,
+            session_id: None,
+            manual_pin_active: false,
             credit_backed_at_selection: false,
             active_reservation_guard: None,
             session_affinity_activity_handle: None,
         }
+    }
+
+    fn with_session_id(mut self, session_id: Option<String>) -> Self {
+        self.session_id = session_id;
+        self
+    }
+
+    fn with_manual_pin_active(mut self, active: bool) -> Self {
+        self.manual_pin_active = active;
+        self
     }
 
     fn with_active_reservation_guard(

@@ -180,8 +180,10 @@ fn refresh_and_start_classify_their_own_failures() {
     );
 }
 
-/// The R46 transient set, written out independently of the decoder's own.
-const TRANSIENT: [u16; 5] = [429, 500, 502, 503, 504];
+/// The statuses that never end an enrollment, written out independently of the decoder's own.
+fn transient_statuses() -> impl Iterator<Item = u16> {
+    std::iter::once(429).chain(500..=599)
+}
 
 fn transient_bodies() -> Vec<Vec<u8>> {
     vec![
@@ -198,7 +200,7 @@ fn transient_bodies() -> Vec<Vec<u8>> {
 
 #[test]
 fn transient_statuses_are_unavailable_whatever_the_body_carries() {
-    for status in TRANSIENT {
+    for status in transient_statuses() {
         for body in transient_bodies() {
             for retry in [None, Some(Duration::from_secs(17))] {
                 assert!(
@@ -255,7 +257,7 @@ fn refusals_malformed_grants_and_excluded_statuses_stay_terminal() {
             reason: InvalidReason::MalformedAnswer
         }
     ));
-    for status in [501, 505, 511, 401, 403, 404, 408, 302] {
+    for status in [401, 403, 404, 408, 302, 428, 430, 499, 600] {
         for body in [
             &br#"{"error":"temporarily_unavailable"}"#[..],
             b"<html>gateway</html>",
@@ -293,8 +295,8 @@ fn refusals_malformed_grants_and_excluded_statuses_stay_terminal() {
 /// What the generated campaign actually drew, counted across every case.
 #[derive(Debug, Default)]
 struct GeneratedReach {
-    /// Per entry of `TRANSIENT`, in order.
-    transient: [usize; 5],
+    rate_limited: usize,
+    server_error: usize,
     non_transient: usize,
     retry_named: usize,
     retry_absent: usize,
@@ -312,10 +314,11 @@ fn generated_statuses_are_unavailable_exactly_for_the_transient_set() {
         .settings(hegel::Settings::new().test_cases(CAMPAIGN_CASES))
         .run();
 
-    // Assert: the campaign reached every transient status, a non-transient
+    // Assert: the campaign reached both kinds of transient status, a non-transient
     // status, and both a named and an absent `Retry-After`.
     eprintln!("generated decoder reach: {reach:?}");
-    assert!(reach.transient.iter().all(|count| *count > 0), "{reach:?}");
+    assert!(reach.rate_limited > 0, "{reach:?}");
+    assert!(reach.server_error > 0, "{reach:?}");
     assert!(reach.non_transient > 0, "{reach:?}");
     assert!(reach.retry_named > 0, "{reach:?}");
     assert!(reach.retry_absent > 0, "{reach:?}");
@@ -324,31 +327,17 @@ fn generated_statuses_are_unavailable_exactly_for_the_transient_set() {
 fn check_generated_status(case: &hegel::TestCase, reach: &mut GeneratedReach) {
     use hegel::generators as gs;
 
-    // Half the cases draw uniformly among the five transient statuses; the
-    // other half draw any status, which is almost always non-transient.
-    let status = if case.draw(gs::booleans()) {
-        case.draw(gs::sampled_from(TRANSIENT.to_vec()))
-    } else {
-        case.draw(gs::integers::<u16>().min_value(100).max_value(599))
+    // A third each: the rate limit, any server error, and any status at all.
+    let status = match case.draw(gs::integers::<u8>().max_value(2)) {
+        0 => 429,
+        1 => case.draw(gs::integers::<u16>().min_value(500).max_value(599)),
+        _ => case.draw(gs::integers::<u16>().min_value(100).max_value(599)),
     };
     let body = case.draw(gs::vecs(gs::integers::<u8>()).max_size(512));
     let retry = case
         .draw(gs::booleans())
         .then(|| Duration::from_secs(case.draw(gs::integers::<u64>().max_value(86_400))));
-    let expected = TRANSIENT.contains(&status);
-    match TRANSIENT
-        .iter()
-        .zip(reach.transient.iter_mut())
-        .find(|(transient, _)| **transient == status)
-    {
-        Some((_, count)) => *count += 1,
-        None => reach.non_transient += 1,
-    }
-    if retry.is_some() {
-        reach.retry_named += 1;
-    } else {
-        reach.retry_absent += 1;
-    }
+    let expected = transient_statuses().any(|transient| transient == status);
 
     // A transient status is unavailable with exactly the named delay; any other
     // status is never unavailable, whatever delay it would carry.
@@ -382,6 +371,18 @@ fn check_generated_status(case: &hegel::TestCase, reach: &mut GeneratedReach) {
             !matches!(start, SignInFailure::Unavailable { .. }),
             "start {status}: {start:?}"
         );
+    }
+
+    // Counted last, so that a case whose checks failed proves no reach.
+    match status {
+        429 => reach.rate_limited += 1,
+        500.. => reach.server_error += 1,
+        _ => reach.non_transient += 1,
+    }
+    if retry.is_some() {
+        reach.retry_named += 1;
+    } else {
+        reach.retry_absent += 1;
     }
 }
 

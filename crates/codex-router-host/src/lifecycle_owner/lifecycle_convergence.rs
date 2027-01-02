@@ -63,6 +63,7 @@ pub(super) type RecoveryFuture = Pin<Box<dyn Future<Output = RecoveryCompletion>
 pub(super) fn recovery_future(
     config: &HostConfig,
     launch_plan: AppServerLaunchPlan,
+    clock: Arc<dyn router_clock::RuntimeClock>,
 ) -> RecoveryFuture {
     let socket_path = config.app_server_socket().to_owned();
     let managed_executable = config.managed_executable().to_owned();
@@ -111,6 +112,7 @@ pub(super) fn recovery_future(
                 &socket_path,
                 deadlines.app_server_start(),
                 deadlines.remote_control(),
+                clock.as_ref(),
             )
             .await;
         match readiness {

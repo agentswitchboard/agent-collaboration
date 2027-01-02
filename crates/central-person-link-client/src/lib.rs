@@ -12,8 +12,8 @@ pub mod memberships;
 pub mod workspaces;
 
 pub use error::{
-    FleetCredentialError, FleetLoginError, FleetTargetError, PersonLinkError, RefreshUncertainty,
-    TokenExchangeError,
+    FleetCredentialError, FleetLoginError, FleetTargetError, MintErrorCode, OAuthTokenError,
+    PersonLinkError, RefreshUncertainty, TokenExchangeError,
 };
 pub use fleet_target::FleetTarget;
 

@@ -2,8 +2,12 @@
 #![deny(clippy::wildcard_enum_match_arm)]
 use super::*;
 
-fn instant(secs: u64) -> MonotonicInstant {
+fn mono(secs: u64) -> MonotonicInstant {
     MonotonicInstant::from_elapsed(Duration::from_secs(secs))
+}
+
+fn instant(secs: u64) -> WarmInstant {
+    WarmInstant::new(mono(secs), (secs * 1000).cast_signed())
 }
 
 fn cadence(every_minutes: u64, for_hours: u64) -> PolicyWarmCadence {
@@ -47,7 +51,7 @@ fn disabled_session_detects_remote_enable_via_invalidation() {
     assert_eq!(
         next,
         WarmScheduleDecision::Arm {
-            at: instant(10 * 60),
+            at: mono(10 * 60),
             kind: WarmTimerKind::FireWarm,
             epoch,
         }
@@ -63,7 +67,7 @@ fn refresh_while_warming_cancels_submit_fence_and_coalesces_rapid_mutations() {
     assert_eq!(
         decision,
         WarmScheduleDecision::Arm {
-            at: instant(4 * 60),
+            at: mono(4 * 60),
             kind: WarmTimerKind::FireWarm,
             epoch,
         }
@@ -108,7 +112,7 @@ fn mid_idle_cadence_increase_rearms_instead_of_firing_early() {
     assert_eq!(
         decision,
         WarmScheduleDecision::Arm {
-            at: instant(15 * 60),
+            at: mono(15 * 60),
             kind: WarmTimerKind::FireWarm,
             epoch
         }
@@ -124,7 +128,7 @@ fn acknowledged_mutation_invalidates_cached_enabled_policy_even_if_central_drops
     assert_eq!(
         armed,
         WarmScheduleDecision::Arm {
-            at: instant(4 * 60),
+            at: mono(4 * 60),
             kind: WarmTimerKind::FireWarm,
             epoch: epoch1,
         }
@@ -169,10 +173,10 @@ fn mutation_during_busy_turn_invalidates_cached_enabled_policy_before_turn_ends(
 
 #[test]
 fn admitted_warm_prompt_after_refresh_does_not_extend_keep_warm_window() {
-    let mut cell = CacheWarmPolicyCell::new(Some(cadence(4, 1)));
+    let mut cell = CacheWarmPolicyCell::new(Some(cadence(58, 1)));
     cell.turn_started(Some(InputId::new("real-1").expect("id")));
     let epoch1 = cell.turn_ended(instant(0)).expect("epoch");
-    let (armed, _) = cell.apply_resolved_policy(epoch1, instant(0), Some(Some(cadence(4, 1))));
+    let (armed, _) = cell.apply_resolved_policy(epoch1, instant(0), Some(Some(cadence(58, 1))));
     assert!(matches!(
         armed,
         WarmScheduleDecision::Arm {
@@ -181,7 +185,7 @@ fn admitted_warm_prompt_after_refresh_does_not_extend_keep_warm_window() {
         }
     ));
 
-    // At 58m (inside the 1h window), a warm prompt is submitted and admitted by the session owner.
+    // At 58m (on time and inside the 1h window), a warm prompt is submitted and admitted.
     let warm_input = InputId::new("warm-admitted").expect("id");
     let fire = cell.evaluate_fire_timer(epoch1, instant(58 * 60), warm_input.clone());
     assert!(matches!(fire, WarmFireDecision::SubmitWarm { .. }));
@@ -196,7 +200,7 @@ fn admitted_warm_prompt_after_refresh_does_not_extend_keep_warm_window() {
     cell.turn_started(Some(warm_input));
     let epoch2 = cell.turn_ended(instant(61 * 60)).expect("epoch");
     let (decision, _) =
-        cell.apply_resolved_policy(epoch2, instant(61 * 60), Some(Some(cadence(4, 1))));
+        cell.apply_resolved_policy(epoch2, instant(61 * 60), Some(Some(cadence(58, 1))));
     assert!(
         !matches!(
             decision,
@@ -212,5 +216,188 @@ fn admitted_warm_prompt_after_refresh_does_not_extend_keep_warm_window() {
         &ManagedWarmPhase::Cold {
             last_real_end: Some(instant(0))
         }
+    );
+}
+
+#[test]
+fn missed_fire_grace_caps_at_two_minutes_and_quarter_cadence() {
+    assert_eq!(SCHEDULE_MISSED_WARM_GRACE, Duration::from_secs(30));
+    assert_eq!(
+        missed_fire_grace(Duration::from_secs(55 * 60)),
+        Duration::from_secs(120)
+    );
+    assert_eq!(
+        missed_fire_grace(Duration::from_secs(25 * 60)),
+        Duration::from_secs(120)
+    );
+    assert_eq!(
+        missed_fire_grace(Duration::from_secs(4 * 60)),
+        Duration::from_secs(60)
+    );
+}
+
+#[test]
+fn schedule_after_changed_setting_drops_missed_ping_past_grace_and_arms_within_grace() {
+    // 1. Re-enabled after quiet period well past target_fire + 30s (e.g. quiet 42m on 25m cadence).
+    let mut cell = CacheWarmPolicyCell::new(None);
+    cell.turn_started(Some(InputId::new("real-1").expect("id")));
+    let epoch1 = cell.turn_ended(instant(0)).expect("epoch");
+    let (disabled, _) = cell.apply_resolved_policy(epoch1, instant(0), Some(None));
+    assert_eq!(disabled, WarmScheduleDecision::Disarm);
+
+    let epoch2 = cell.request_policy_refresh().spawn_resolve_epoch.unwrap();
+    let (after_quiet, _) =
+        cell.apply_resolved_policy(epoch2, instant(42 * 60), Some(Some(cadence(25, 3))));
+    assert_eq!(after_quiet, WarmScheduleDecision::Disarm);
+    assert_eq!(
+        cell.phase(),
+        &ManagedWarmPhase::Cold {
+            last_real_end: Some(instant(0))
+        }
+    );
+
+    // 2. Cadence shortened after quiet period past new target_fire + 30s (quiet 10m, 55m -> 4m).
+    let mut shortened = CacheWarmPolicyCell::new(None);
+    shortened.turn_started(Some(InputId::new("real-2").expect("id")));
+    let ep1 = shortened.turn_ended(instant(0)).expect("epoch");
+    let _ = shortened.apply_resolved_policy(ep1, instant(0), Some(Some(cadence(55, 3))));
+    let ep2 = shortened
+        .request_policy_refresh()
+        .spawn_resolve_epoch
+        .unwrap();
+    let (after_shorten, _) =
+        shortened.apply_resolved_policy(ep2, instant(10 * 60), Some(Some(cadence(4, 3))));
+    assert_eq!(after_shorten, WarmScheduleDecision::Disarm);
+    assert_eq!(
+        shortened.phase(),
+        &ManagedWarmPhase::Cold {
+            last_real_end: Some(instant(0))
+        }
+    );
+
+    // 3. Exact boundary: 30s late arms at `now`, 31s late drops to Cold/Disarm.
+    for (late_secs, should_arm) in [(0, true), (30, true), (31, false)] {
+        let mut boundary = CacheWarmPolicyCell::new(None);
+        boundary.turn_started(Some(InputId::new("real-b").expect("id")));
+        let ep = boundary.turn_ended(instant(0)).expect("epoch");
+        let now = instant(25 * 60 + late_secs);
+        let (decision, _) = boundary.apply_resolved_policy(ep, now, Some(Some(cadence(25, 3))));
+        if should_arm {
+            assert_eq!(
+                decision,
+                WarmScheduleDecision::Arm {
+                    at: now.mono,
+                    kind: WarmTimerKind::FireWarm,
+                    epoch: ep,
+                },
+                "late_secs={late_secs} must arm within SCHEDULE_MISSED_WARM_GRACE"
+            );
+        } else {
+            assert_eq!(
+                decision,
+                WarmScheduleDecision::Disarm,
+                "late_secs={late_secs} must drop past SCHEDULE_MISSED_WARM_GRACE"
+            );
+            assert_eq!(
+                boundary.phase(),
+                &ManagedWarmPhase::Cold {
+                    last_real_end: Some(instant(0))
+                }
+            );
+        }
+    }
+}
+
+#[test]
+fn fire_timer_after_host_sleep_drops_past_missed_fire_grace_and_submits_within_grace() {
+    for (every_mins, grace_secs) in [(4, 60), (25, 120), (55, 120)] {
+        let target = every_mins * 60;
+        // At exact grace boundary: submits one warm prompt.
+        let mut within = CacheWarmPolicyCell::new(None);
+        within.turn_started(Some(InputId::new("real-1").expect("id")));
+        let ep = within.turn_ended(instant(0)).expect("epoch");
+        let _ = within.apply_resolved_policy(ep, instant(0), Some(Some(cadence(every_mins, 3))));
+        let warm_id = InputId::new("warm-within").expect("id");
+        let decision =
+            within.evaluate_fire_timer(ep, instant(target + grace_secs), warm_id.clone());
+        assert_eq!(
+            decision,
+            WarmFireDecision::SubmitWarm { input: warm_id },
+            "every={every_mins}m at exact grace={grace_secs}s must submit"
+        );
+
+        // 1s past grace (e.g. Mac sleep): suppresses and drops to Cold.
+        let mut missed = CacheWarmPolicyCell::new(None);
+        missed.turn_started(Some(InputId::new("real-2").expect("id")));
+        let ep = missed.turn_ended(instant(0)).expect("epoch");
+        let _ = missed.apply_resolved_policy(ep, instant(0), Some(Some(cadence(every_mins, 3))));
+        let decision = missed.evaluate_fire_timer(
+            ep,
+            instant(target + grace_secs + 1),
+            InputId::new("warm-missed").expect("id"),
+        );
+        assert_eq!(
+            decision,
+            WarmFireDecision::Suppressed,
+            "every={every_mins}m at grace+1s must suppress"
+        );
+        assert_eq!(
+            missed.phase(),
+            &ManagedWarmPhase::Cold {
+                last_real_end: Some(instant(0))
+            }
+        );
+    }
+}
+
+#[test]
+fn utc_sleep_drops_pings_even_when_monotonic_clock_pauses_and_ntp_rewind_stays_on_time() {
+    // 1. Real macOS sleep: CLOCK_UPTIME_RAW pauses during a 2h sleep so monotonic hits 25m
+    //    with 0s monotonic lateness, while UTC jumped +2h -> must suppress and drop to Cold.
+    let mut cell = CacheWarmPolicyCell::new(None);
+    cell.turn_started(Some(InputId::new("real-sleep").expect("id")));
+    let ep = cell.turn_ended(instant(0)).expect("epoch");
+    let _ = cell.apply_resolved_policy(ep, instant(0), Some(Some(cadence(25, 3))));
+    let after_mac_sleep = WarmInstant::new(mono(25 * 60), (25 * 60 + 2 * 3600) * 1000);
+    let fire =
+        cell.evaluate_fire_timer(ep, after_mac_sleep, InputId::new("warm-sleep").expect("id"));
+    assert_eq!(fire, WarmFireDecision::Suppressed);
+    assert_eq!(
+        cell.phase(),
+        &ManagedWarmPhase::Cold {
+            last_real_end: Some(instant(0))
+        }
+    );
+
+    // 2. Setting change after real macOS sleep (mono = 10m, UTC = +2h10m) -> must Disarm/Cold.
+    let mut refreshed = CacheWarmPolicyCell::new(None);
+    refreshed.turn_started(Some(InputId::new("real-refresh").expect("id")));
+    let ep1 = refreshed.turn_ended(instant(0)).expect("epoch");
+    let _ = refreshed.apply_resolved_policy(ep1, instant(0), Some(None));
+    let ep2 = refreshed
+        .request_policy_refresh()
+        .spawn_resolve_epoch
+        .unwrap();
+    let wake_utc_jump = WarmInstant::new(mono(10 * 60), (10 * 60 + 2 * 3600) * 1000);
+    let (decision, _) =
+        refreshed.apply_resolved_policy(ep2, wake_utc_jump, Some(Some(cadence(25, 3))));
+    assert_eq!(decision, WarmScheduleDecision::Disarm);
+    assert_eq!(
+        refreshed.phase(),
+        &ManagedWarmPhase::Cold {
+            last_real_end: Some(instant(0))
+        }
+    );
+
+    // 3. Backward NTP jump (-1h UTC) while monotonic advances normally -> still fires on time!
+    let mut ntp = CacheWarmPolicyCell::new(None);
+    ntp.turn_started(Some(InputId::new("real-ntp").expect("id")));
+    let ep_ntp = ntp.turn_ended(instant(3600)).expect("epoch");
+    let _ = ntp.apply_resolved_policy(ep_ntp, instant(3600), Some(Some(cadence(25, 3))));
+    let after_ntp_rewind = WarmInstant::new(mono(3600 + 25 * 60), 0);
+    let warm_id = InputId::new("warm-ntp").expect("id");
+    assert_eq!(
+        ntp.evaluate_fire_timer(ep_ntp, after_ntp_rewind, warm_id.clone()),
+        WarmFireDecision::SubmitWarm { input: warm_id }
     );
 }

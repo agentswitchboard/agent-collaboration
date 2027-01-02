@@ -1,5 +1,7 @@
 # A debug Router with its own root
 
+On macOS, run `scripts/cargo_debug_signing_runner.sh --sign-only <path>...` after each build, before recording hashes or launching debug executables directly.
+
 Get the caller's declared source, normal signed artifacts, allowed debug root/profile, provider executables and private evidence directory. This recipe adds no permissions. Use the actual host permission mechanism if authorized process/state access is sandbox-blocked; do not switch identities, roots or transports around denial. Keep production and other controllers untouched.
 
 Build verification binaries in the declared worktree's normal `target/debug`, with no per-run or scratch Cargo target override. After all consumers settle, clean only the owned target with the repository's Cargo cleanup policy; a shared tree's other build owner must remain undisturbed. Keep receipts and other evidence outside every `target/`.

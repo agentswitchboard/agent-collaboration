@@ -22,5 +22,6 @@ mod login_and_refresh;
 mod machine_allowance_replay;
 mod owner_signin_on_central;
 mod person_approvals;
+mod saved_login_continuity;
 mod test_issuer;
 mod workspace_reconnect;

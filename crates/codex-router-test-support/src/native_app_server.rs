@@ -91,6 +91,25 @@ pub async fn run_delayed_native_app_server_observation_fixture(
     remote_control_delay: Duration,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let listener = UnixListener::bind(socket_path)?;
+    use router_clock::RuntimeClock as _;
+    let clock = router_clock::SystemRuntimeClock::new();
+    serve_delayed_native_app_server_observation(
+        listener,
+        running_version,
+        async { clock.sleep_for(native_delay).await },
+        async { clock.sleep_for(remote_control_delay).await },
+    )
+    .await
+}
+
+/// Serves one observation over an already-bound listener with independently delayed native
+/// and Remote Control stages.
+pub async fn serve_delayed_native_app_server_observation(
+    listener: UnixListener,
+    running_version: &str,
+    native_delay: impl Future<Output = ()>,
+    remote_control_delay: impl Future<Output = ()>,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let (stream, _peer) = listener.accept().await?;
     let mut websocket = tokio_tungstenite::accept_async(stream).await?;
     let initialize = read_fixture_json_send(&mut websocket).await?;
@@ -98,7 +117,7 @@ pub async fn run_delayed_native_app_server_observation_fixture(
         .get("id")
         .cloned()
         .ok_or("initialize request id is missing")?;
-    tokio::time::sleep(native_delay).await;
+    native_delay.await;
     websocket
         .send(Message::Text(
             serde_json::json!({
@@ -129,7 +148,7 @@ pub async fn run_delayed_native_app_server_observation_fixture(
             .into(),
         ))
         .await?;
-    tokio::time::sleep(remote_control_delay).await;
+    remote_control_delay.await;
     websocket
         .send(Message::Text(
             serde_json::json!({

@@ -210,7 +210,10 @@ fn is_real_profile_directory(directory: &Path) -> io::Result<bool> {
     }
 }
 
-fn managed_profile_home(router_root: &Path, profile_home: &Path) -> io::Result<Option<PathBuf>> {
+pub(crate) fn managed_profile_home(
+    router_root: &Path,
+    profile_home: &Path,
+) -> io::Result<Option<PathBuf>> {
     let router_root: PathBuf = router_root.components().collect();
     if !is_real_profile_directory(&router_root)? {
         return Ok(None);
@@ -303,6 +306,52 @@ pub fn prune_stale_router_mcp_cache_dirs(
         }
     }
     Ok(pruned)
+}
+
+/// Removes what earlier runs left in a managed AGY profile, before it starts. A failure is logged
+/// and never holds up the start.
+pub fn prune_earlier_runs(router_root: &Path, profile_home: &Path) {
+    match prune_stale_router_mcp_cache_dirs(router_root, profile_home) {
+        Ok(pruned) => tracing::debug!(pruned, "pruned stale Antigravity MCP caches"),
+        Err(error) => {
+            tracing::warn!(error = %error.kind(), "could not prune Antigravity MCP caches");
+        }
+    }
+    match prune_session_process_logs(router_root, profile_home) {
+        Ok(pruned) => tracing::debug!(pruned, "pruned Antigravity session logs"),
+        Err(error) => {
+            tracing::warn!(error = %error.kind(), "could not prune Antigravity session logs");
+        }
+    }
+}
+
+/// `agy acp --process-per-session` writes one log for each session beside the profile's own:
+/// `acp.log.<process>`. Removes those of earlier runs before a managed AGY profile starts.
+pub fn prune_session_process_logs(router_root: &Path, profile_home: &Path) -> io::Result<usize> {
+    let Some(profile_home) = managed_profile_home(router_root, profile_home)? else {
+        return Ok(0);
+    };
+    let mut pruned = 0;
+    for entry in fs::read_dir(profile_home)? {
+        let entry = entry?;
+        if !is_session_process_log_name(&entry.file_name()) || !entry.file_type()?.is_file() {
+            continue;
+        }
+        match fs::remove_file(entry.path()) {
+            Ok(()) => pruned += 1,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(pruned)
+}
+
+fn is_session_process_log_name(name: &std::ffi::OsStr) -> bool {
+    name.to_str()
+        .and_then(|name| name.strip_prefix("acp.log."))
+        .is_some_and(|process| {
+            !process.is_empty() && process.bytes().all(|byte| byte.is_ascii_digit())
+        })
 }
 
 fn ensure_profile_directories(profile_home: &Path, app_data_dir: &Path) -> io::Result<()> {
@@ -419,6 +468,9 @@ impl NativeAntigravityCli {
             env_policy: LaunchEnvPolicy::ClearAndAllowlist,
             arguments: vec![
                 "acp".into(),
+                // `agy` keeps its workspace list and rules per process, not per session. Sharing one
+                // process puts every session's folders into every prompt and discards the prompt cache.
+                "--process-per-session".into(),
                 "--gemini-dir".into(),
                 host_gemini_dir.to_str().ok_or(ProbeUnavailable)?.into(),
                 "--app-data-dir".into(),

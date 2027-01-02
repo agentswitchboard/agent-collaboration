@@ -50,8 +50,8 @@ impl SessionOwnerStorage {
         let attempt = dispatch_wait_id(clock.as_ref());
         let cancelled = self.park(&input);
         let ready_input = input.clone();
+        let began = clock.monotonic_now();
         self.tasks.spawn(async move {
-            let began = clock.monotonic_now();
             let mut told = false;
             tokio::pin!(current);
             let ended = loop {

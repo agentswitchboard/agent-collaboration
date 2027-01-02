@@ -138,6 +138,7 @@ impl CommandSetup {
     fn compose(&self) -> SessionCommandRuntime {
         compose_session_commands(CommandInputs {
             providers: CommandProviders {
+                accounts: None,
                 supervisor: Arc::clone(&self.supervisor),
                 hub: Arc::clone(&self.hub),
                 delivery: Arc::clone(&self.route),

@@ -39,6 +39,7 @@ fn arguments_name_the_host_gemini_directory_and_the_relative_profile_data() {
         spec.arguments,
         [
             "acp",
+            "--process-per-session",
             "--gemini-dir",
             "/home/user/.gemini",
             "--app-data-dir",
@@ -184,10 +185,44 @@ fn ambient_filter_keeps_only_the_allowlist() {
     for name in [
         "GOOGLE_ANYTHING",
         "VERTEX_ANYTHING",
+        "REX_BLOCK",
+        "REX_SERVER",
+        "REX_SESSION",
+        "REX_APP",
+        "REX_CUSTOM",
         GEMINI_API_KEY_ENV,
         HOME_ENV,
     ] {
         assert!(is_stripped_variable(name), "{name}");
     }
     assert!(!is_stripped_variable("PATH"));
+}
+
+#[test]
+fn rex_variables_are_stripped_from_ambient_and_configured_sources() {
+    let spec = spec(Vec::new()).unwrap();
+    let configured = [
+        pair("REX_BLOCK", "block:configured"),
+        pair("REX_SERVER", "unix:///tmp/rex.sock"),
+        pair("XDG_CONFIG_HOME", "/home/user/.config"),
+    ];
+    let ambient = [
+        pair("PATH", "/usr/bin"),
+        pair("REX_SESSION", "session:ambient"),
+        pair("REX_APP", "rex"),
+        pair("REX_CUSTOM", "leak"),
+    ];
+    assert_eq!(
+        filter_launch_allowlist(ambient.clone()),
+        vec![pair("PATH", "/usr/bin")]
+    );
+    let environment = spec.launch_environment(&configured, &ambient).unwrap();
+    assert!(
+        environment
+            .iter()
+            .all(|(name, _)| !name.starts_with("REX_")),
+        "REX_* variables must never enter launch environment: {environment:?}"
+    );
+    assert!(environment.contains(&pair("PATH", "/usr/bin")));
+    assert!(environment.contains(&pair("XDG_CONFIG_HOME", "/home/user/.config")));
 }

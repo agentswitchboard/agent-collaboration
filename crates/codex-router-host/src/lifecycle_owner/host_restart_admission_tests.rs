@@ -197,6 +197,9 @@ async fn assert_restart_admission(scenario: AdmissionCase) {
             reexecuting_ack,
         },
         OperatorRuntimeContext {
+            host_clock: std::sync::Arc::new(router_clock::ManualClock::new(
+                chrono::DateTime::UNIX_EPOCH,
+            )),
             rex_binding: None,
             state: &mut state,
             app_server: &mut app_server,

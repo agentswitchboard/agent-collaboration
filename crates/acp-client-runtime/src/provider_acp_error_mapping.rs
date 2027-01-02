@@ -98,12 +98,13 @@ impl From<ProviderWireFailure> for ExternalProviderRuntimeError {
                 correlation_id,
                 explanation,
             },
-            Kind::QuotaExhausted | Kind::QuotaInspectionUnavailable | Kind::Rejected => {
-                Self::ProviderRejected {
-                    code,
-                    correlation_id,
-                }
-            }
+            Kind::QuotaExhausted
+            | Kind::QuotaInspectionUnavailable
+            | Kind::SessionLostDuringTurn
+            | Kind::Rejected => Self::ProviderRejected {
+                code,
+                correlation_id,
+            },
             Kind::RestoreFailed => Self::RestoreFailed {
                 code,
                 correlation_id,

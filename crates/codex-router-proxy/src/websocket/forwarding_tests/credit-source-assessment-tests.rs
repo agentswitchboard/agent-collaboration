@@ -112,7 +112,7 @@ async fn source_assessment_preserves_openai_credit_with_claude_state_in_snapshot
     assert_eq!(
         fixture
             .assessor
-            .assess_source_account(&fixture.account_id, 1, RouteBand::Responses, true)
+            .assess_source_account(&fixture.account_id, 1, RouteBand::Responses, true, None)
             .await,
         AccountSourceAdmission::PermittedByCreditBackedQuota,
         "Claude maintenance and windows must not block the OpenAI source account"
@@ -176,7 +176,7 @@ async fn source_assessment_rejects_provider_credit_depletion_and_spend_controls(
         assert_eq!(
             fixture
                 .assessor
-                .assess_source_account(&fixture.account_id, 1, RouteBand::Responses, true)
+                .assess_source_account(&fixture.account_id, 1, RouteBand::Responses, true, None)
                 .await,
             AccountSourceAdmission::ReconnectRequired,
             "source account must not continue after {label}"
@@ -192,14 +192,14 @@ async fn source_assessment_rejects_pending_or_replaced_credit_generations() {
     assert_eq!(
         fixture
             .assessor
-            .assess_source_account(&fixture.account_id, 1, RouteBand::Responses, true)
+            .assess_source_account(&fixture.account_id, 1, RouteBand::Responses, true, None)
             .await,
         AccountSourceAdmission::PermittedByCreditBackedQuota
     );
     assert_eq!(
         fixture
             .assessor_at(CREDIT_TURN_FIXTURE_TIME + 301)
-            .assess_source_account(&fixture.account_id, 1, RouteBand::Responses, true)
+            .assess_source_account(&fixture.account_id, 1, RouteBand::Responses, true, None)
             .await,
         AccountSourceAdmission::ReconnectRequired,
         "expired credit observation must not extend an existing session"
@@ -207,7 +207,7 @@ async fn source_assessment_rejects_pending_or_replaced_credit_generations() {
     assert_eq!(
         fixture
             .assessor
-            .assess_source_account(&fixture.account_id, 2, RouteBand::Responses, true)
+            .assess_source_account(&fixture.account_id, 2, RouteBand::Responses, true, None)
             .await,
         AccountSourceAdmission::ReconnectRequired,
         "pinned generation mismatch must fail closed"
@@ -221,7 +221,7 @@ async fn source_assessment_rejects_pending_or_replaced_credit_generations() {
     assert_eq!(
         fixture
             .assessor
-            .assess_source_account(&fixture.account_id, 1, RouteBand::Responses, true)
+            .assess_source_account(&fixture.account_id, 1, RouteBand::Responses, true, None)
             .await,
         AccountSourceAdmission::ReconnectRequired,
         "a pending latest attempt must suppress the previous observation"
@@ -242,7 +242,7 @@ async fn source_assessment_rejects_pending_or_replaced_credit_generations() {
     assert_eq!(
         fixture
             .assessor
-            .assess_source_account(&fixture.account_id, 1, RouteBand::Responses, true)
+            .assess_source_account(&fixture.account_id, 1, RouteBand::Responses, true, None)
             .await,
         AccountSourceAdmission::ReconnectRequired,
         "source socket must not continue on a replaced credential generation"
@@ -258,7 +258,7 @@ async fn source_assessment_rejects_credit_backed_mismatched_pin_before_seen() {
     assert_eq!(
         fixture
             .assessor
-            .assess_source_account(&fixture.account_id, 2, RouteBand::Responses, false)
+            .assess_source_account(&fixture.account_id, 2, RouteBand::Responses, false, None)
             .await,
         AccountSourceAdmission::ReconnectRequired,
         "a current credit-backed assessment must remain generation-fenced before first credit admission"
@@ -275,7 +275,7 @@ async fn source_assessment_preserves_included_quota_and_existing_runtime_guards(
     assert_eq!(
         fixture
             .assessor
-            .assess_source_account(&fixture.account_id, 1, RouteBand::Responses, true)
+            .assess_source_account(&fixture.account_id, 1, RouteBand::Responses, true, None)
             .await,
         AccountSourceAdmission::Permitted,
         "healthy included quota should allow the current source without credit authority"
@@ -298,7 +298,7 @@ async fn source_assessment_preserves_included_quota_and_existing_runtime_guards(
     assert_eq!(
         fixture
             .assessor
-            .assess_source_account(&fixture.account_id, 1, RouteBand::Responses, true)
+            .assess_source_account(&fixture.account_id, 1, RouteBand::Responses, true, None)
             .await,
         AccountSourceAdmission::PermittedByCreditBackedQuota,
         "fresh positive credits should be eligible before the floor is configured"
@@ -317,7 +317,7 @@ async fn source_assessment_preserves_included_quota_and_existing_runtime_guards(
     assert_eq!(
         fixture
             .assessor
-            .assess_source_account(&fixture.account_id, 1, RouteBand::Responses, true)
+            .assess_source_account(&fixture.account_id, 1, RouteBand::Responses, true, None)
             .await,
         AccountSourceAdmission::ReconnectRequired,
         "a configured hard floor must keep its existing priority"
@@ -337,7 +337,7 @@ async fn source_assessment_preserves_included_quota_and_existing_runtime_guards(
     assert_eq!(
         fixture
             .assessor
-            .assess_source_account(&fixture.account_id, 1, RouteBand::Responses, true)
+            .assess_source_account(&fixture.account_id, 1, RouteBand::Responses, true, None)
             .await,
         AccountSourceAdmission::ReconnectRequired,
         "existing runtime rejection must block source continuation"
@@ -355,7 +355,7 @@ async fn source_assessment_preserves_included_quota_and_existing_runtime_guards(
     assert_eq!(
         fixture
             .assessor
-            .assess_source_account(&fixture.account_id, 1, RouteBand::Responses, true)
+            .assess_source_account(&fixture.account_id, 1, RouteBand::Responses, true, None)
             .await,
         AccountSourceAdmission::ReconnectRequired,
         "disabled account must not continue on an existing socket"
@@ -379,7 +379,7 @@ async fn source_assessment_preserves_included_quota_and_existing_runtime_guards(
     assert_eq!(
         fixture
             .assessor
-            .assess_source_account(&fixture.account_id, 1, RouteBand::Responses, true)
+            .assess_source_account(&fixture.account_id, 1, RouteBand::Responses, true, None)
             .await,
         AccountSourceAdmission::ReconnectRequired,
         "missing credentials must not continue on an existing socket"

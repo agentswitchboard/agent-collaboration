@@ -221,6 +221,14 @@ pub(super) const CURRENT_SESSION_ACCOUNT_AFFINITIES: &[ColumnSpec] = &[
         primary_key_position: 0,
         accepted_defaults: NO_OR_ZERO_DEFAULT,
     },
+    ColumnSpec {
+        name: "manual_pin",
+        declared_type: "INTEGER",
+        not_null: true,
+        primary_key_position: 0,
+        accepted_defaults: &[Some("0")],
+    },
+    column!("manual_pin_set_at_unix_seconds", "INTEGER", false, 0),
 ];
 pub(super) const CREDENTIAL_MAINTENANCE: &[ColumnSpec] = &[
     column!("account_id", "TEXT", true, 1),

@@ -23,6 +23,7 @@ const ROUTER_RESTORE_RETRY_INTERVAL: Duration = Duration::from_secs(1);
 const ROUTER_RESTORE_RETRY_WINDOW: Duration = Duration::from_secs(30);
 
 pub(super) struct PreparationContext<'a> {
+    pub(super) host_clock: std::sync::Arc<dyn router_clock::RuntimeClock>,
     pub(super) preparation: crate::codex_update_preparation::UpdatePreparation,
     pub(super) active: request_admission::ActiveUpdate,
     pub(super) state: &'a mut RuntimeState,
@@ -60,6 +61,7 @@ pub(super) fn apply_preparation(context: PreparationContext<'_>) {
                     current_child,
                     stop_intent.clone(),
                     context.active.response.clone(),
+                    context.host_clock,
                 ),
                 stop_intent,
                 response: context.active.response,
@@ -356,6 +358,7 @@ async fn restore_previous_host_after_rejected_replacement(
         startup_convergence::start_app_server(
             context.config,
             context.child_launch_plans.app_server.clone(),
+            context.host_clock.as_ref(),
         ),
     );
 

@@ -147,8 +147,31 @@ fn ambient_filter_keeps_only_the_allowlist() {
         pair("TMPDIR", "/tmp"),
         pair(ANTHROPIC_BASE_URL_ENV, "http://proxy"),
         pair("CARGO_HOME", "/cargo"),
+        pair("REX_BLOCK", "block:1"),
+        pair("REX_SERVER", "unix:///tmp/rex.sock"),
+        pair("REX_SESSION", "session:1"),
+        pair("REX_APP", "rex"),
     ]);
     assert_eq!(kept, vec![pair("PATH", "/bin"), pair("TMPDIR", "/tmp")]);
+    let spec = spec(Vec::new()).unwrap();
+    let environment = spec
+        .launch_environment(
+            &[],
+            &[],
+            &[
+                pair("PATH", "/bin"),
+                pair("REX_BLOCK", "block:1"),
+                pair("REX_SERVER", "unix:///tmp/rex.sock"),
+                pair("REX_SESSION", "session:1"),
+                pair("REX_APP", "rex"),
+            ],
+        )
+        .unwrap();
+    assert!(
+        environment
+            .iter()
+            .all(|(name, _)| !name.starts_with("REX_"))
+    );
 }
 
 /// A credential source cannot redirect the isolated directory or any variable the

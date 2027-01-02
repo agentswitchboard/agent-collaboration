@@ -43,6 +43,60 @@ async fn vm_steps<T, E: std::fmt::Debug>(
     (count, outcome.unwrap())
 }
 
+#[tokio::test]
+async fn manual_pin_cost_is_independent_of_unrelated_sessions() {
+    use crate::account::{AccountRecord, AccountStatus};
+    use codex_router_core::{ids::AccountId, provider::Provider};
+    let mut first = None;
+    for size in [100, 5000] {
+        let root = tempfile::tempdir().unwrap();
+        let store = AsyncSqliteStateStore::open(&root.path().join("provider-proxy.sqlite"))
+            .await
+            .unwrap();
+        let account = AccountId::new("target").unwrap();
+        store
+            .upsert_account(
+                &AccountRecord::new(
+                    Provider::Openai,
+                    account.clone(),
+                    "target",
+                    AccountStatus::Enabled,
+                )
+                .with_active_credential_generation(1),
+            )
+            .await
+            .unwrap();
+        sqlx::query("WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<?)
+            INSERT INTO session_account_affinities(provider,session_id,account_id,last_seen_unix_seconds,pin_version)
+            SELECT 'openai','session-'||i,'target',100,0 FROM n").bind(size).execute(&store.pool).await.unwrap();
+        let session = format!("session-{size}");
+        let (pick, selected) = vm_steps(
+            &store,
+            store.force_rebind_session_account_affinity(Provider::Openai, &session, &account, 150),
+        )
+        .await;
+        let (hit, loaded) = vm_steps(
+            &store,
+            store.load_session_account_affinity(Provider::Openai, &session),
+        )
+        .await;
+        let (miss, missing) = vm_steps(
+            &store,
+            store.load_session_account_affinity(Provider::Openai, "missing"),
+        )
+        .await;
+        assert_eq!(loaded, selected);
+        assert_eq!(loaded.unwrap().pin_version(), 1);
+        assert!(missing.is_none());
+        let counts = [pick, hit, miss];
+        eprintln!("manual_pin_cost rows={size} [rebind,hit,miss]={counts:?}");
+        let baseline = first.get_or_insert(counts);
+        for (work, base) in counts.iter().zip(baseline.iter()) {
+            assert!(*work > 0 && *work < 2 * base);
+        }
+    }
+}
+
 async fn seed_history(finished: u64) -> AsyncSqliteStateStore {
     let store = history_store().await;
     for index in 0..finished {
