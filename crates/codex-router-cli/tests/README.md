@@ -1,5 +1,7 @@
 # Router CLI tests
 
+On macOS, `integration/debug_signing/mod.rs` checks debug executable identities before version output and the GitHub Actions exception.
+
 Run with the feature set used by the main workspace CI job:
 
 ```sh

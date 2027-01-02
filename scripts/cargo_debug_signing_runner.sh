@@ -20,6 +20,7 @@
 # such as the debug Router a debug-host binary launches, or a debug Host
 # (board-debug-runtime and the other codex-router-debug-hosts binaries) another process starts.
 #
+# Use --audit-unsigned <profile-dir> to report invalid signatures without signing.
 # Tests also launch bin targets directly (env!("CARGO_BIN_EXE_<name>"), often
 # from a copy), bypassing the runner. So before running any executable the
 # runner also signs every executable at the top of its profile directory
@@ -37,7 +38,7 @@ set -euo pipefail
 exec 9>&-
 
 if [[ "$(uname -s)" != Darwin ]]; then
-  if [[ "${1:-}" == --sign-only ]]; then
+  if [[ "${1:-}" == --sign-only || "${1:-}" == --audit-unsigned ]]; then
     exit 0
   fi
   exec "$@"
@@ -53,6 +54,12 @@ lock_profile() {
   if [[ -x "$lockf" ]] && { exec 9>>"$1/.debug-signing-lock"; } 2>/dev/null; then
     if "$lockf" 9; then
       profile_locked=true
+      local leftover
+      if [[ -d "$1/deps" && ! -L "$1/deps" ]]; then
+        for leftover in "$1/deps/"*.signing.?????? "$1/deps/"*.signing.??????.cstemp; do
+          if [[ -f "$leftover" && ! -L "$leftover" ]]; then rm -f -- "$leftover"; fi
+        done
+      fi
     else
       exec 9>&-
     fi
@@ -68,6 +75,7 @@ unlock_profile() {
 
 # The EXIT trap also runs after a refusal deep inside a sweep. Keep the
 # paths here so the trap still knows which files belong to this launch.
+twin_link=""
 signed_copy=""
 sweep_listing=""
 sweep_verified=""
@@ -80,6 +88,7 @@ remove_private_copy() {
 
 cleanup_signing_files() {
   remove_private_copy
+  if [[ -n "$twin_link" ]]; then rm -f -- "$twin_link"; fi
   if [[ -n "$sweep_listing" ]]; then rm -f -- "$sweep_listing"; fi
   if [[ -n "$sweep_verified" ]]; then rm -f -- "$sweep_verified"; fi
 }
@@ -220,6 +229,74 @@ file_identity() {
   fi
 }
 
+file_inode() {
+  if stat --version > /dev/null 2>&1; then
+    stat -L -c '%i' "$1"
+  else
+    stat -L -f '%i' "$1"
+  fi
+}
+
+# Called with the profile lock held. A matching stem alone can also name a
+# unit-test harness, so keep only actual hard links to the old executable.
+collect_bin_twins() {
+  local executable="$1" name="${1##*/}" directory candidate
+  directory="$(cd "$(dirname "$executable")" && pwd)"
+  [[ "$profile_locked" == true && -d "$directory/deps" && ! -L "$directory/deps" ]] || return 0
+  case "${directory##*/}" in deps | examples) return 0 ;; esac
+  for candidate in "$directory/deps/${name//-/_}"-*; do
+    [[ -f "$candidate" && -x "$candidate" && ! -L "$candidate" ]] || continue
+    [[ "${candidate%-*}" == "$directory/deps/${name//-/_}" ]] || continue
+    [[ "${candidate##*-}" =~ ^[0-9a-f]{16}$ && "$candidate" -ef "$executable" ]] || continue
+    twins+=("$candidate")
+  done
+}
+
+relink_bin_twins() {
+  local executable="$1" old_inode="$2" twin
+  shift 2
+  for twin in "$@"; do
+    twin_link="$(mktemp "$twin.signing.XXXXXX")"
+    ln -f "$executable" "$twin_link"
+    # Cargo does not take .debug-signing-lock. As for the top-level rename,
+    # a rebuild can still land between this final check and mv.
+    if [[ ! -L "$twin" && "$(file_inode "$twin" 2>/dev/null)" == "$old_inode" ]]; then
+      mv -f "$twin_link" "$twin"
+    else
+      rm -f -- "$twin_link"
+    fi
+    twin_link=""
+  done
+}
+
+audit_profile() {
+  local profile directory file name bin failed=0
+  profile="$(cd "$1" && pwd)"
+  sweep_listing="$(mktemp "${TMPDIR:-/tmp}/debug-signing-audit.XXXXXX")"
+  for directory in "$profile" "$profile/deps" "$profile/examples"; do
+    [[ -d "$directory" ]] || continue
+    find "$directory" -maxdepth 1 -type f -perm -u+x ! -name '*.dylib' \
+      ! -name '*.d' ! -name '*.rlib' ! -name '*.rmeta' ! -name '*.o' \
+      ! -name '*.a' ! -name '*.so' ! -name '*.signing.*' -print0 >> "$sweep_listing"
+  done
+  while IFS= read -r -d '' file; do
+    if has_debug_identity "$file" "$(debug_identifier_for "$file")"; then continue; fi
+    name="${file##*/}"
+    if [[ "${file%/*}" == "$profile/deps" && "$name" =~ ^(.+)-[0-9a-f]{16}$ ]]; then
+      for bin in "$profile"/*; do
+        [[ -f "$bin" && ! -L "$bin" && -x "$bin" && "$file" -ef "$bin" ]] || continue
+        local stem="${bin##*/}"
+        if [[ "${name%-*}" == "${stem//-/_}" ]] && has_debug_identity "$file" "$(debug_identifier_for "$bin")"; then
+          continue 2
+        fi
+      done
+    fi
+    printf '%s\n' "$file" >&2
+    failed=1
+  done < "$sweep_listing"
+  return "$failed"
+}
+
 # Set the caller's variable on success. Return false only for a missing
 # neighbor. Keep refusals in the runner even when checking the cache.
 read_program_identity() {
@@ -236,11 +313,17 @@ read_program_identity() {
 sign_with_debug_identity() {
   local executable="$1" debug_identifier="$2" requested="$3"
   local identity current attempt signing_output signature_valid
+  # collect_bin_twins fills this per-attempt array via Bash dynamic scope.
+  local -a twins
+  local old_inode
   for ((attempt=1; attempt<=3; attempt++)); do
     read_program_identity identity "$executable" "$requested" || return 0
+    twins=()
     signature_valid=true
     if ! has_debug_identity "$executable" "$debug_identifier"; then
       program_exists "$executable" "$requested" || return 0
+      old_inode="${identity%%:*}"
+      collect_bin_twins "$executable"
       prepare_signed_copy "$executable" "$debug_identifier" "$requested"
       # A missing neighbor or a CI warning leaves no verified entry.
       if [[ -z "$signed_copy" ]]; then return 0; fi
@@ -273,6 +356,17 @@ sign_with_debug_identity() {
     if [[ "$signature_valid" == false ]]; then
       warn_unsigned "$executable" "installed program failed signature verification"
       return 0
+    fi
+    if (( ${#twins[@]} )); then
+      relink_bin_twins "$executable" "$old_inode" "${twins[@]}"
+      # Creating links changes ctime. Cache the final identity only.
+      read_program_identity current "$executable" "$requested" || return 0
+      if [[ "${current%%:*}" != "${identity%%:*}" ]]; then continue; fi
+      identity="$current"
+      # A concurrent in-place write could have changed ctime too.
+      if ! has_debug_identity "$executable" "$debug_identifier"; then continue; fi
+      read_program_identity current "$executable" "$requested" || return 0
+      if [[ "$identity" != "$current" ]]; then continue; fi
     fi
     if [[ -n "$sweep_verified" ]]; then
       printf 'runtime-hard-kill:%s %s\n' "$identity" "$executable" >> "$sweep_verified"
@@ -369,6 +463,12 @@ sign_profile_bins() {
   mv -f "${sweep_verified}" "${verified}"
   sweep_verified=""
 }
+
+if [[ "${1:-}" == "--audit-unsigned" ]]; then
+  [[ $# == 2 && -d "$2" ]] || { echo 'usage: --audit-unsigned <profile-dir>' >&2; exit 1; }
+  audit_profile "$2"
+  exit 0
+fi
 
 if [[ "${1:-}" == "--sign-only" ]]; then
   shift

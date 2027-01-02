@@ -78,6 +78,11 @@ case "$1" in
       read -r _ <&7
       exit 21
     fi
+    if [[ -n "${FAKE_REBUILD_TWIN:-}" ]]; then
+      printf 'new build\n' > "$FAKE_REBUILD_TWIN.new"
+      chmod +x "$FAKE_REBUILD_TWIN.new"
+      mv -f "$FAKE_REBUILD_TWIN.new" "$FAKE_REBUILD_TWIN"
+    fi
     echo "# SIGNED $identifier" >> "$file"
     echo "$identifier" >> "$FAKE_SIGN_LOG"
     ;;
@@ -736,4 +741,46 @@ for signal in TERM INT HUP KILL; do
   echo "$signal group: exit $status, no signing files left"
 done
 exec 6>&- 7>&-
+# A bin and its hashed hard link share one signature. A test harness with
+# the same stem belongs to a separate build.
+for mode in sweep sign-only rebuild; do
+  root="$fixture_root/$mode-twins"
+  mkdir -p "$root/deps" "$root/examples"
+  bin="$root/codex-router"
+  twin="$root/deps/codex_router-0123456789abcdef"
+  harness="$root/deps/codex_router-fedcba9876543210"
+  make_executable "$bin"
+  ln "$bin" "$twin"
+  unrelated="$root/deps/codex_router-other-0123456789abcdef"
+  ln "$bin" "$unrelated"
+  make_executable "$harness"
+  touch "$twin.signing.ABC123" "$twin.signing.ABC123.cstemp"
+  : > "$FAKE_SIGN_LOG"
+  case "$mode" in
+    sweep) "$runner" "$bin" > /dev/null ;;
+    sign-only) "$runner" --sign-only "$bin" ;;
+    rebuild)
+      FAKE_REBUILD_TWIN="$twin" "$runner" --sign-only "$bin"
+      grep -qx 'new build' "$twin"
+      continue ;;
+  esac
+  [[ "$bin" -ef "$twin" && ! "$bin" -ef "$harness" ]]
+  if grep -q SIGNED "$harness" "$unrelated"; then exit 1; fi
+  rm -f "$unrelated"
+  grep -Fxq '# SIGNED dev.shravansunder.codex-router.debug' "$twin"
+  [[ $(wc -l < "$FAKE_SIGN_LOG") -eq 1 ]]
+  [[ -z "$(find "$root/deps" -name '*.signing.*')" ]]
+  make_executable "$root/unsigned"
+  make_executable "$root/examples/example"
+  echo '# WRONGTEAM dev.shravansunder.test.example' >> "$root/examples/example"
+  status=0
+  "$runner" --audit-unsigned "$root" 2> "$root/errors" || status=$?
+  [[ $status == 1 ]]
+  for offender in "$root/unsigned" "$harness" "$root/examples/example"; do
+    grep -Fxq "$offender" "$root/errors"
+  done
+  [[ $(wc -l < "$root/errors") -eq 3 ]]
+  "$runner" --sign-only "$harness" "$root/unsigned" "$root/examples/example"
+  "$runner" --audit-unsigned "$root"
+done
 echo "cargo debug signing runner: all checks passed"

@@ -22,10 +22,10 @@ scripts/cargo_debug_signing_runner.sh target/debug/codex-router-tailnet-verifica
 
 Build only after the shared build owner releases the slot. The owner-private JSON follows `D1NativeReadinessPlan` in `crates/tailnet-verification-host/src/d1_host_plan.rs`: canonical repository, fresh direct child of `tmp/d1-verify/allocation/`, exact declared native path/hash/version, explicit auth policy, timezone-aware deadline. The policy variants are `awaitingOwner`, `sharedDebugProxy` with a loopback origin, or `dedicatedDebugAccounts`. Pending policy is allowed only because this entry sends no model input.
 
-The package's launcher test starts `CARGO_BIN_EXE` directly. Sign that rebuilt helper before the tests; the Cargo runner's test-executable signature does not sign a helper launched by the test. Cargo can restore the linked artifact over the public path even without recompiling. Set `D1_LINKED_HELPER` to the current build's actual executable `target/debug/deps/codex_router_tailnet_verification_host-<hash>` (not its `.d` file or a test executable), sign both paths, and verify the public signature again after Cargo:
+The launcher test starts `CARGO_BIN_EXE` directly. On macOS, sign the helper after every `cargo build` and verify its signature again after Cargo runs. The runner also atomically re-links the matching `deps/` executable to the signed inode when it still shares the original inode at the final check.
 
 ```sh
-scripts/cargo_debug_signing_runner.sh --sign-only "$D1_LINKED_HELPER" target/debug/codex-router-tailnet-verification-host
+scripts/cargo_debug_signing_runner.sh --sign-only target/debug/codex-router-tailnet-verification-host
 cargo test --locked -p codex-router-tailnet-verification-host
 cargo clippy --locked -p codex-router-tailnet-verification-host --all-targets -- -D warnings
 cargo fmt -p codex-router-tailnet-verification-host -- --check
