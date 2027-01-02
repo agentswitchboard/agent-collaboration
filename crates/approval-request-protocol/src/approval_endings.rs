@@ -17,6 +17,12 @@ pub enum DecidedBy {
         person_id: PersonId,
     },
     Session { session: CentralSessionId },
+    ApprovalLease {
+        approval_grant_lease_id: workspace_ids::ApprovalGrantLeaseId,
+        #[cfg_attr(all(feature = "wire-export", not(target_arch = "wasm32")), specta(type = String))]
+        issuer_person_id: PersonId,
+        target_kind: crate::ApprovalLeaseTargetKind,
+    },
 }
 }
 

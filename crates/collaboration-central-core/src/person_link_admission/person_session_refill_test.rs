@@ -272,7 +272,7 @@ async fn metadata_upgrade_keeps_existing_sessions_readable_without_fabricated_va
     let before = sqlx::migrate::Migrator::with_migrations(
         migrations
             .iter()
-            .take_while(|m| m.version <= 20261229145800)
+            .take_while(|m| m.version <= 20270102010000)
             .cloned()
             .collect(),
     );

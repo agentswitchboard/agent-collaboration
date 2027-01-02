@@ -176,6 +176,14 @@ impl SimulatedLink {
         });
         let (shutdown, shutdown_rx) = watch::channel(false);
         let (status, link_status) = watch::channel(LinkStatus::NotEnrolled);
+        // The approval bridge needs the exact enrollment, unlike the unscoped call fixtures.
+        let work_enrollment = (machine.as_str() == MACHINE_LINK_FIXTURE_MACHINE
+            && handled_calls.contains(central_link_protocol::MacCallKind::ActivateApprovalLease))
+        .then(|| central_link_protocol::WorkLinkEnrollment {
+            organization_id: central.organization_id.clone(),
+            machine_id: machine.clone(),
+            enrollment_id: central.enrollment_id.clone(),
+        });
         let (lane, owner) = link_lane_channel_with_handled_calls(handled_calls);
         let (breaker, mut socket_breakers) = mpsc::unbounded_channel();
         let (dial_finished, mut dial_results) = mpsc::unbounded_channel();
@@ -188,6 +196,7 @@ impl SimulatedLink {
                 machine_id: machine,
                 clock: driver_clock.clone(),
                 lease_source: Arc::new(SimulatedLeases {
+                    work_enrollment,
                     central: central.clone(),
                     clock: clock.clone(),
                     token,
@@ -377,12 +386,20 @@ impl SimulatedLink {
 }
 
 struct SimulatedLeases {
+    work_enrollment: Option<central_link_protocol::WorkLinkEnrollment>,
     central: Arc<MachineLinkFixture>,
     clock: Arc<ManualClock>,
     token: watch::Receiver<String>,
 }
 
 impl LeaseSource<u8> for SimulatedLeases {
+    fn work_enrollment(
+        &self,
+        _binding: &u8,
+    ) -> Result<Option<central_link_protocol::WorkLinkEnrollment>, LeaseFailure> {
+        Ok(self.work_enrollment.clone())
+    }
+
     fn registration_target(
         &self,
         _binding: &u8,

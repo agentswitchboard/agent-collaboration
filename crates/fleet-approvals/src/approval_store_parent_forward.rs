@@ -110,6 +110,7 @@ where
                     ApprovalRouteDestination::People,
                     ApprovalRouteDestination::Session,
                 );
+                let people = matches!(route, ApprovalRouteDestination::People);
                 let reply = PassOnApprovalReply::PassedOn {
                     to: route_address(&route),
                 };
@@ -120,13 +121,69 @@ where
                         &record.state,
                         ApprovalEvent::PassOn {
                             key: saved.key.clone(),
-                            live_parent: session,
+                            live_parent: session.clone(),
                             to: route,
                         },
                         at,
                     )
                     .await?;
-                result.replace_reply(reply)
+                if people
+                    && let Some(caps) = self.capabilities
+                    && let Some(target_run) = caps.eligible_runs().into_iter().find(|run| {
+                        &run.organization_id == organization
+                            && run.run.enrollment == session.enrollment
+                    })
+                    && let Some(workspace) = self
+                        .sessions
+                        .live_session_workspace(self.transaction, &session)
+                        .await?
+                    && let Some(fresh) = crate::approval_store_reads::read_approval_by_row_id(
+                        self.transaction,
+                        &record.row_id,
+                    )
+                    .await?
+                    && let Some(decision) = self
+                        .match_lease(
+                            &fresh.state,
+                            &workspace,
+                            &session.session_id,
+                            &record.scope,
+                            &target_run,
+                            at,
+                        )
+                        .await?
+                {
+                    let ended = self
+                        .apply_request_event(
+                            Some(&record.row_id),
+                            &record.scope,
+                            &fresh.state,
+                            decision,
+                            at,
+                        )
+                        .await?;
+                    let Some(committed) = crate::approval_store_reads::read_approval_by_row_id(
+                        self.transaction,
+                        &record.row_id,
+                    )
+                    .await?
+                    else {
+                        return Err(ApprovalApplyFailure::GuardChanged);
+                    };
+                    let ApprovalState::Ended { closed, .. } = committed.state else {
+                        return Err(ApprovalApplyFailure::GuardChanged);
+                    };
+                    let Ending::Decided { by, .. } = closed.ending.into_ending() else {
+                        return Err(ApprovalApplyFailure::GuardChanged);
+                    };
+                    ended.replace_reply(PassOnApprovalReply::PassedOnAndDecided {
+                        to: ApprovalDestination::People {},
+                        by,
+                        at: closed.ended_at,
+                    })
+                } else {
+                    result.replace_reply(reply)
+                }
             }
             ApprovalState::Waiting { .. } => {
                 return Ok(self.stage_reply(
@@ -225,6 +282,17 @@ fn retained_pass_on_matches(
                 (ApprovalDestination::Session { .. }, None)
                 | (ApprovalDestination::People {}, Some(_)) => false,
             }
+        }
+        PassOnApprovalReply::PassedOnAndDecided { to, by, at } => {
+            matches!(to, ApprovalDestination::People {})
+                && matches!(
+                    by,
+                    approval_request_protocol::DecidedBy::ApprovalLease { .. }
+                )
+                && matches!(state, ApprovalState::Ended { saved, closed }
+                    if matches!(&saved.destinations, ApprovalDestinations::People { previous } if previous.last() == Some(caller))
+                    && &closed.ended_at == at
+                    && matches!(closed.ending.clone().into_ending(), Ending::Decided { by: observed, .. } if &observed == by))
         }
         PassOnApprovalReply::AlreadyDecided { by, at } => {
             matches!(state, ApprovalState::Ended { closed, .. } if &closed.ended_at == at

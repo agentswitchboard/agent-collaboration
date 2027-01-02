@@ -15,10 +15,11 @@ fn production_history_matches_the_approved_catalog_and_test_support_appends_the_
             .collect::<Vec<_>>(),
         (1..=44)
             .chain([
-                20261229145800,
-                20261229164200,
-                20261229221600,
-                20261230013500
+                20261230064000,
+                20270102010000,
+                20270102010001,
+                20270102010002,
+                20270102010003
             ])
             .collect::<Vec<_>>(),
         "{production:?}"
@@ -78,10 +79,11 @@ fn production_history_matches_the_approved_catalog_and_test_support_appends_the_
     assert_eq!(production[41].1, "late schedule run recovery due");
     assert_eq!(production[42].1, "actor machine sessions by workspace");
     assert_eq!(production[43].1, "direct message still waiting");
-    assert_eq!(production[44].1, "notice cadence m10");
-    assert_eq!(production[46].1, "schedule 0125 parity");
-    assert_eq!(production[47].1, "ephemeral hidden sessions");
-    assert_eq!(production[45].1, "session working folder and summary");
+    assert_eq!(production[45].1, "notice cadence m10");
+    assert_eq!(production[47].1, "schedule 0125 parity");
+    assert_eq!(production[48].1, "ephemeral hidden sessions");
+    assert_eq!(production[46].1, "session working folder and summary");
+    assert_eq!(production[44].1, "approval grant leases");
     assert!(
         production
             .iter()
@@ -99,7 +101,7 @@ fn production_history_matches_the_approved_catalog_and_test_support_appends_the_
         production
             .iter()
             .cloned()
-            .chain([(20261230013501, "engine probe fixture".to_owned())])
+            .chain([(20270102010004, "engine probe fixture".to_owned())])
             .collect::<Vec<_>>()
     );
     #[cfg(not(feature = "test-support"))]

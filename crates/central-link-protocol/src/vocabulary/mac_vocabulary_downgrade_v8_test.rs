@@ -48,15 +48,15 @@ fn older_readers_keep_board_items_without_new_fields() {
         },
     ] {
         let frame = LinkFrame::Data(frame);
-        for number in 0..=7 {
+        for number in 0..=8 {
             let (text, oversize) =
                 encode_central_egress(&frame, EgressReader::Mac(MacVocabulary::new(number)))
                     .unwrap()
                     .into_parts();
             assert!(oversize.is_none());
             assert!(text.contains("Roadmap") && text.contains("Delivery"));
-            assert_eq!(text.contains("projectIds"), number >= 7);
-            assert_eq!(text.contains("onHold"), number >= 7);
+            assert_eq!(text.contains("projectIds"), number >= 8);
+            assert_eq!(text.contains("onHold"), number >= 8);
             let document: serde_json::Value = serde_json::from_str(&text).unwrap();
             assert!(
                 crate::mac_vocabulary::schema_tests::load_validator(number).is_valid(&document),

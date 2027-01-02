@@ -1,3 +1,4 @@
+//! Canonical lowercase RFC UUIDv7 workspace identifiers.
 use serde::{Deserialize, Serialize};
 use uuid::{Uuid, Variant};
 
@@ -9,6 +10,21 @@ pub struct IdValidationError {
 
 const UUID_V7_PATTERN: &str =
     "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$";
+
+fn parse_canonical_uuid_v7(
+    value: String,
+    field: &'static str,
+) -> Result<String, IdValidationError> {
+    let invalid = || IdValidationError { field };
+    let parsed = Uuid::parse_str(&value).map_err(|_| invalid())?;
+    if parsed.get_version_num() != 7
+        || parsed.get_variant() != Variant::RFC4122
+        || parsed.hyphenated().to_string() != value
+    {
+        return Err(invalid());
+    }
+    Ok(value)
+}
 
 // Ported from message-board::board_identity, without the system-clock mint API.
 macro_rules! workspace_identifiers {
@@ -35,7 +51,7 @@ macro_rules! workspace_identifiers {
     )+
 
         #[cfg(test)]
-        pub(super) fn assert_uuid_v7_identifier_schemas() {
+        pub(crate) fn assert_uuid_v7_identifier_schemas() {
             $(
                 let schema = schemars::schema_for!($name);
                 assert_eq!(
@@ -57,13 +73,7 @@ macro_rules! workspace_identifiers {
         impl TryFrom<String> for $name {
             type Error = IdValidationError;
             fn try_from(value: String) -> Result<Self, Self::Error> {
-                let invalid = || IdValidationError { field: stringify!($name) };
-                let parsed = Uuid::parse_str(&value).map_err(|_| invalid())?;
-                if parsed.get_version_num() != 7 || parsed.get_variant() != Variant::RFC4122
-                    || parsed.hyphenated().to_string() != value {
-                    return Err(invalid());
-                }
-                Ok(Self(value))
+                parse_canonical_uuid_v7(value, stringify!($name)).map(Self)
             }
         }
         impl std::str::FromStr for $name {
@@ -122,6 +132,12 @@ workspace_identifiers!(
     /// One approval request raised by a Router.
     #[cfg_attr(all(feature = "wire-export", not(target_arch = "wasm32")), derive(specta::Type))]
     ApprovalRequestId,
+    /// One non-renewable provider approval grant.
+    #[cfg_attr(all(feature = "wire-export", not(target_arch = "wasm32")), derive(specta::Type))]
+    ApprovalGrantLeaseId,
+    /// One grant countdown on a particular Router run.
+    #[cfg_attr(all(feature = "wire-export", not(target_arch = "wasm32")), derive(specta::Type))]
+    ApprovalGrantLeaseActivationId,
     /// The never-reused Central identity of one provider session incarnation.
     #[cfg_attr(all(feature = "wire-export", not(target_arch = "wasm32")), derive(specta::Type))]
     CentralSessionId,

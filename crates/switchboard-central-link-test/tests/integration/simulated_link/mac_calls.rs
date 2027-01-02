@@ -160,6 +160,95 @@ fn real_central_delivers_ending_and_mac_answers_on_registered_link() {
 }
 
 #[test]
+fn approval_lease_countdown_acknowledges_and_expires_on_its_registered_run() {
+    use central_link_protocol::{
+        CentralCall,
+        approval_rpc::{
+            ActivateApprovalLeaseReply, ActivateApprovalLeaseRpc, ClearApprovalLeaseReply,
+            ClearApprovalLeaseRpc,
+        },
+    };
+    let kinds = HandledMacCalls::try_from(vec![
+        MacCallKind::DeliverEnding,
+        MacCallKind::ActivateApprovalLease,
+        MacCallKind::ClearApprovalLease,
+    ])
+    .unwrap();
+    run_link_case_with_handled_calls(kinds, |link| async move {
+        let run = wait_announced_run(&link, "01890f2e-7b4c-7cc0-98c4-0000000000b4").await;
+        let target = holder_target(&link, &run);
+        let registered = link.lane.central_calls().registered_work_link().unwrap();
+        assert_eq!(registered.enrollment().machine_id, target.machine_id);
+        assert_eq!(
+            registered.enrollment().organization_id,
+            target.organization_id
+        );
+        assert_eq!(registered.enrollment().enrollment_id, target.enrollment_id);
+        let bridge = switchboard_message_system::ApprovalLinkBridge::new(link.clock.clone());
+        let (stop, stopped) = tokio::sync::watch::channel(false);
+        let driver = bridge.run_generation_for_test(
+            link.lane.watch_registered(),
+            link.lane.central_calls(),
+            link.lane.mac_calls(),
+            stopped,
+        );
+        let journey = async {
+            let kept = "019f0000-0000-7000-8000-00000000a010";
+            let cleared = "019f0000-0000-7000-8000-00000000a011";
+            for id in [kept, cleared] {
+                let start = link.network.frames().len();
+                let request=serde_json::from_value(json!({"target":target,"body":{
+                    "approvalGrantLeaseId":id,"routerRun":run,"remainingMs":1000,"hardExpiresAt":"2030-03-17T17:46:41Z"
+                }})).unwrap();
+                let reply = link
+                    .central
+                    .host
+                    .fixture_call_machine::<ActivateApprovalLeaseRpc>(
+                        &target.organization_id,
+                        &target.machine_id,
+                        request,
+                    )
+                    .await
+                    .unwrap();
+                assert!(
+                    matches!(reply,TypedCallResult::Answered{reply} if reply.body==ActivateApprovalLeaseReply::Accepted{})
+                );
+                link.network.seen_matching(start,|entry|matches!(&entry.frame,
+                    LinkFrame::Data(DataFrame::CallCentral{request,..}) if matches!(request.as_ref(),
+                        CentralCall::ActivateApprovalLeaseAck(envelope) if envelope.body.approval_grant_lease_id.as_str()==id && envelope.body.router_run==run)),0).await;
+            }
+            let clear = serde_json::from_value(
+                json!({"target":target,"body":{"approvalGrantLeaseId":cleared,"routerRun":run}}),
+            )
+            .unwrap();
+            let reply = link
+                .central
+                .host
+                .fixture_call_machine::<ClearApprovalLeaseRpc>(
+                    &target.organization_id,
+                    &target.machine_id,
+                    clear,
+                )
+                .await
+                .unwrap();
+            assert!(
+                matches!(reply,TypedCallResult::Answered{reply} if reply.body==ClearApprovalLeaseReply::Cleared{})
+            );
+            link.clock.advance(Duration::from_secs(1)).unwrap();
+            link.network.seen_matching(0,|entry|matches!(&entry.frame,
+                LinkFrame::Data(DataFrame::CallCentral{request,..}) if matches!(request.as_ref(),
+                    CentralCall::ExpireApprovalLease(envelope) if envelope.body.approval_grant_lease_id.as_str()==kept && envelope.body.router_run==run)),0).await;
+            ordinary_status_exchange(&link, "01890f2e-7b4c-7cc0-98c4-0000000000b5").await;
+            assert_eq!(link.network.frames().iter().filter(|entry|matches!(&entry.frame,
+                LinkFrame::Data(DataFrame::CallCentral{request,..}) if matches!(request.as_ref(),CentralCall::ExpireApprovalLease(_)))).count(),1);
+            stop.send_replace(true);
+        };
+        tokio::join!(driver, journey);
+        link.close().await;
+    });
+}
+
+#[test]
 fn cut_after_handler_acted_reports_answer_lost_and_writes_no_late_reply_on_replacement() {
     run_link_case_with_handled_calls(handled_endings(), |mut link| async move {
         let first_run = wait_announced_run(&link, "01890f2e-7b4c-7cc0-98c4-0000000000b2").await;

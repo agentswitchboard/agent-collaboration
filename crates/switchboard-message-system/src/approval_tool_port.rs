@@ -295,6 +295,7 @@ impl ApprovalCoordinationPort for ApprovalCoordinator {
             if matches!(
                 reply,
                 PassOnApprovalReply::PassedOn { .. }
+                    | PassOnApprovalReply::PassedOnAndDecided { .. }
                     | PassOnApprovalReply::AlreadyDecided { .. }
                     | PassOnApprovalReply::TooLate {}
             ) {

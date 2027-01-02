@@ -80,7 +80,7 @@ async fn filled_pre_parity_store_upgrades_both_schedule_kinds_and_frozen_runs() 
     let all = sqlx::migrate!("../fleet-storage-schema/migrations/central");
     let previous = sqlx::migrate::Migrator::with_migrations(
         all.iter()
-            .filter(|m| m.version <= 20261229164200)
+            .filter(|m| m.version <= 20270102010001)
             .cloned()
             .collect(),
     );

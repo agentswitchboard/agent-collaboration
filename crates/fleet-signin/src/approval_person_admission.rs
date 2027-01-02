@@ -10,7 +10,8 @@ use workspace_ids::{MachineId, PersonId};
 
 use crate::{
     approval_person_commands::{
-        ApprovalDecideRequest, ApprovalListRequest, ApprovalPersonOperation, ApprovalReadRequest,
+        ApprovalDecideRequest, ApprovalLeaseCommand, ApprovalListRequest, ApprovalPersonOperation,
+        ApprovalReadRequest,
     },
     authorization_floor_store::{
         decode_organization_floor, decode_person_floor, organization_floor_statement,
@@ -81,7 +82,9 @@ pub async fn admit_person_link_approval<'loan, Transaction: ApprovalPersonTransa
     StoreFailure,
 > {
     // The client-type policy for approvals, checked again inside the transaction.
-    if !attachment.client_type().allows_approval()
+    if (matches!(&operation, ApprovalPersonOperation::Lease(_))
+        && attachment.client_type() != PersonClientType::Web)
+        || !attachment.client_type().allows_approval()
         || (attachment.client_type() == PersonClientType::TuiGateway
             && attachment.target_machine_id().is_none())
     {
@@ -151,6 +154,14 @@ fn bind_approval_command<'loan, Transaction>(
     sampled: SyncTime,
 ) -> Result<AdmittedApprovalPersonOperation<'loan, Transaction>, AdmissionRefusal> {
     let command = match (access, operation) {
+        (ApprovalPersonAccess::Granted, ApprovalPersonOperation::Lease(request)) => {
+            AdmittedApprovalPersonOperation::Lease(AdmittedApprovalCommand::new(
+                transaction,
+                identity,
+                sampled,
+                request,
+            ))
+        }
         (ApprovalPersonAccess::Granted, ApprovalPersonOperation::List(request)) => {
             AdmittedApprovalPersonOperation::List(AdmittedApprovalCommand::new(
                 transaction,
@@ -189,7 +200,9 @@ fn bind_approval_command<'loan, Transaction>(
         )),
         (
             ApprovalPersonAccess::RetainedOnly { .. },
-            ApprovalPersonOperation::List(_) | ApprovalPersonOperation::Read(_),
+            ApprovalPersonOperation::Lease(_)
+            | ApprovalPersonOperation::List(_)
+            | ApprovalPersonOperation::Read(_),
         ) => {
             return Err(AdmissionRefusal::NotPermitted);
         }
@@ -198,6 +211,7 @@ fn bind_approval_command<'loan, Transaction>(
 }
 
 pub enum AdmittedApprovalPersonOperation<'loan, Transaction> {
+    Lease(AdmittedApprovalCommand<'loan, Transaction, ApprovalLeaseCommand>),
     List(AdmittedApprovalCommand<'loan, Transaction, ApprovalListRequest>),
     Read(AdmittedApprovalCommand<'loan, Transaction, ApprovalReadRequest>),
     Decide(AdmittedApprovalCommand<'loan, Transaction, ApprovalDecideRequest>),

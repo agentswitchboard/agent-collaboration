@@ -4,10 +4,10 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::wildcard_enum_match_arm)]
 
+#[path = "vocabulary/mac_vocabulary_downgrade_v8.rs"]
+mod below_eight;
 #[path = "mac_vocabulary_downgrade_v5.rs"]
 mod below_five;
-#[path = "vocabulary/mac_vocabulary_downgrade_v7.rs"]
-mod below_seven;
 #[path = "mac_vocabulary_downgrade_v4.rs"]
 mod below_still_waiting;
 #[path = "mac_vocabulary_downgrade_v2.rs"]
@@ -50,8 +50,8 @@ fn adapt_data_frame_for_number(frame: &DataFrame, vocabulary: u16) -> Option<Dat
     // number rather than `MacVocabulary::CURRENT` so a bump never downgrades
     // newer Macs. The step below 3 runs before these, in `adapt_for_reader`,
     // because it can refuse a call; it touches none of the frames changed here.
-    if vocabulary < 7 {
-        adapted = below_seven::adapt(frame).or_else(|| below_five::adapt(frame, vocabulary));
+    if vocabulary < 8 {
+        adapted = below_eight::adapt(frame).or_else(|| below_five::adapt(frame, vocabulary));
     }
     if vocabulary < 6
         && let DataFrame::Welcome {
@@ -374,6 +374,11 @@ fn downgrade_central_call_result_v0(
             | CentralCallReply::EngineRepair(_)
             | CentralCallReply::ListOrganizationMachines(_)
             | CentralCallReply::SetMachineWorkspaceAllowance(_)
+            | CentralCallReply::ActivateApprovalLeaseAck(_)
+            | CentralCallReply::ExpireApprovalLease(_)
+            | CentralCallReply::GrantApprovalLease(_)
+            | CentralCallReply::RevokeApprovalLease(_)
+            | CentralCallReply::ListApprovalLeases(_)
             | CentralCallReply::ListPersonApprovals(_)
             | CentralCallReply::ReadPersonApproval(_)
             | CentralCallReply::DecidePersonApproval(_)

@@ -396,6 +396,7 @@ where
                 | CentralCall::EngineRepair(_)
                 | CentralCall::ListOrganizationMachines(_)
                 | CentralCall::SetMachineWorkspaceAllowance(_)
+                | CentralCall::GrantApprovalLease(_) | CentralCall::RevokeApprovalLease(_) | CentralCall::ListApprovalLeases(_)
                 | CentralCall::ListPersonApprovals(_)
                 | CentralCall::ReadPersonApproval(_)
                 | CentralCall::DecidePersonApproval(_)
@@ -498,6 +499,26 @@ where
                 CentralCall::PassOnApproval(request) => {
                     let call = ParentApprovalCall::pass_on(request, carrier.vocabulary());
                     dispatch_parent_approval(&self.approval_delivery(), machine, call).await
+                }
+                CentralCall::ActivateApprovalLeaseAck(request) => {
+                    use central_link_protocol::approval_rpc::ActivateApprovalLeaseAckRpc;
+                    let run=request.body.router_run.clone();
+                    self.approval_delivery().dispatch_holder::<ActivateApprovalLeaseAckRpc>(
+                        machine, request,(run,&carrier),|body|HolderCommand::Ack(body.approval_grant_lease_id),
+                        |target,reply| if let HolderReply::Ack(body)=reply {
+                            Some(ActivateApprovalLeaseAckRpc::reply(Envelope{target,body}))
+                        } else {None}
+                    ).await
+                }
+                CentralCall::ExpireApprovalLease(request) => {
+                    use central_link_protocol::approval_rpc::ExpireApprovalLeaseRpc;
+                    let run=request.body.router_run.clone();
+                    self.approval_delivery().dispatch_holder::<ExpireApprovalLeaseRpc>(
+                        machine, request,(run,&carrier),|body|HolderCommand::Expire(body.approval_grant_lease_id),
+                        |target,reply| if let HolderReply::Expire(body)=reply {
+                            Some(ExpireApprovalLeaseRpc::reply(Envelope{target,body}))
+                        } else {None}
+                    ).await
                 }
                 CentralCall::RegisterRun(request) => {
                     let run = request.body.router_run.clone();

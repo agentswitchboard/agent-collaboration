@@ -1,27 +1,12 @@
 //! Workspace identifiers validate identity only; central owns minting and order.
 use serde::{Deserialize, Serialize};
 
+mod identifiers;
 mod session_read_address;
-mod uuid_identifiers;
 
+pub use identifiers::*;
 pub use session_read_address::{
     AttachmentGeneration, AttachmentGenerationError, SessionReadAddress,
-};
-
-#[cfg(test)]
-use uuid_identifiers::assert_uuid_v7_identifier_schemas;
-pub use uuid_identifiers::{
-    ActorIdentityId, ApprovalRequestId, AreaId, AutomationId, BacklogItemId, BotSessionId,
-    CentralSessionId, ChangeId, DeliverableId, DeliverableRoleId, DependencyId, HistoryId,
-    IdValidationError, InitiativeId, InitiativeProjectId, IssueId, JoinRequestId, LinkId,
-    MachineId, McpAccountId, McpAttachmentId, McpAuditEventId, McpCeremonyId, McpConnectorId,
-    McpDispatchLeaseId, McpOperationId, McpPermissionEventId, McpPolicyProposalId,
-    McpSubjectGrantId, McpToolApprovalId, McpToolRuleId, MembershipId, MessageId,
-    NotificationWindowId, NotificationWindowItemId, PersonId, PinId, PostAddresseeId, PostId,
-    ProjectId, ProjectRoleId, ReadMarkId, ReferenceId, RequestId, RouterRunId, SearchResultId,
-    SessionApprovalId, SessionOperationId, SessionOperationIdError, SideLeaseId, SideSessionId,
-    ThreadId, ThreadMemberId, TicketAuthoritySyncId, TicketSigningKeyId, WakeId, WorkLogEntryId,
-    WorkLogTagId, WorkspaceBotId, WorkspaceCollaborationId, WorkspaceId,
 };
 
 /// One agent conversation, as its provider (Claude Code, Codex) minted it:

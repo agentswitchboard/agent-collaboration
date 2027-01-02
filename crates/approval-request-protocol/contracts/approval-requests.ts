@@ -9,6 +9,11 @@ export type ApprovalDecision = {
 
 export type ApprovalDestination = { kind: "session"; sessionId: CentralSessionId } | { kind: "people" };
 
+/**  One non-renewable provider approval grant. */
+export type ApprovalGrantLeaseId = string;
+
+export type ApprovalLeaseTargetKind = "topSession" | "workspaceRoot";
+
 export type ApprovalListReply = ApprovalListReply_Serialize | ApprovalListReply_Deserialize;
 
 export type ApprovalListReply_Deserialize = { kind: "page"; items: RequestView_Deserialize[]; next: ApprovalRequestId | null };
@@ -119,7 +124,7 @@ export type DecideRequest = {
 	value: ProviderAnswer,
 };
 
-export type DecidedBy = { kind: "person"; personId: string } | { kind: "session"; session: CentralSessionId };
+export type DecidedBy = { kind: "person"; personId: string } | { kind: "session"; session: CentralSessionId } | { kind: "approvalLease"; approvalGrantLeaseId: ApprovalGrantLeaseId; issuerPersonId: string; targetKind: ApprovalLeaseTargetKind };
 
 export type DeliverEndingReply = { kind: "received" } | { kind: "stopOwed" } | { kind: "notHeld" } | { kind: "holderNotReady" } | { kind: "endingDiffers" };
 
@@ -238,7 +243,7 @@ export type OptionLifetime =
 /**  The adapter cannot verify the duration or the destination. */
 { kind: "notVerified" };
 
-export type PassOnApprovalReply = { kind: "passedOn"; to: ApprovalDestination } | { kind: "alreadyDecided"; by: DecidedBy; at: string } | { kind: "tooLate" } | { kind: "notVisible" } | { kind: "operationConflict" };
+export type PassOnApprovalReply = { kind: "passedOn"; to: ApprovalDestination } | { kind: "passedOnAndDecided"; to: ApprovalDestination; by: DecidedBy; at: string } | { kind: "alreadyDecided"; by: DecidedBy; at: string } | { kind: "tooLate" } | { kind: "notVisible" } | { kind: "operationConflict" };
 
 export type PassOnApprovalRequest = {
 	requestId: ApprovalRequestId,

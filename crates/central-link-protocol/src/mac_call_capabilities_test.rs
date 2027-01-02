@@ -87,3 +87,41 @@ fn both_approval_capabilities_can_be_announced_together() {
         encoded
     );
 }
+
+#[test]
+fn for_central_gates_change_notice_at_v6_and_leases_at_v7() {
+    use crate::MacVocabulary;
+
+    let all = HandledMacCalls::try_from(vec![
+        MacCallKind::DeliverEnding,
+        MacCallKind::MachineChangeNotice,
+        MacCallKind::ActivateApprovalLease,
+        MacCallKind::ClearApprovalLease,
+    ])
+    .unwrap();
+
+    for (vocabulary, expects_change_notice, expects_leases) in [
+        (None, false, false),
+        (Some(MacVocabulary::V5), false, false),
+        (Some(MacVocabulary::V6), true, false),
+        (Some(MacVocabulary::V7), true, true),
+    ] {
+        let filtered = all.for_central(vocabulary);
+        assert!(filtered.contains(MacCallKind::DeliverEnding));
+        assert_eq!(
+            filtered.contains(MacCallKind::MachineChangeNotice),
+            expects_change_notice,
+            "{vocabulary:?}"
+        );
+        assert_eq!(
+            filtered.contains(MacCallKind::ActivateApprovalLease),
+            expects_leases,
+            "{vocabulary:?}"
+        );
+        assert_eq!(
+            filtered.contains(MacCallKind::ClearApprovalLease),
+            expects_leases,
+            "{vocabulary:?}"
+        );
+    }
+}

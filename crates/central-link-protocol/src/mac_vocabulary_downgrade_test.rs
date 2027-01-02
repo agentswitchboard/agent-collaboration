@@ -48,7 +48,10 @@ use v3_samples::NEVER_SENT_BELOW_VOCABULARY;
 const FIRST_V3_VARIANT: usize = 59;
 const FIRST_V5_DOWNGRADE_VARIANT: usize = 77;
 const FIRST_V6_DOWNGRADE_VARIANT: usize = 87;
-const TOTAL_VARIANTS: usize = 110;
+#[path = "mac_vocabulary_v7_samples_test.rs"]
+mod v7_samples;
+const FIRST_V7_VARIANT: usize = 110;
+const TOTAL_VARIANTS: usize = 124;
 const FIRST_DOWNGRADE_VARIANT: usize = 40;
 const FIRST_V2_DOWNGRADE_VARIANT: usize = 56;
 const FIRST_V4_DOWNGRADE_VARIANT: usize = 74;
@@ -136,7 +139,9 @@ fn call_reply_exception(label: &str, number: u16) -> Option<&'static CallReplySc
 }
 
 fn sample_frame_with_ids(ids: &SampleIds, variant: usize) -> (&'static str, LinkFrame) {
-    if (FIRST_V3_VARIANT..FIRST_V4_DOWNGRADE_VARIANT).contains(&variant) {
+    if variant >= FIRST_V7_VARIANT {
+        v7_samples::sample(ids, variant)
+    } else if (FIRST_V3_VARIANT..FIRST_V4_DOWNGRADE_VARIANT).contains(&variant) {
         v3_samples::sample(ids, variant)
     } else if variant < FIRST_DOWNGRADE_VARIANT {
         baseline_sample(ids, variant)
@@ -308,8 +313,8 @@ fn hegel_downgraded_frames_validate_against_every_older_vocabulary_and_decode_te
         for (number, validator) in &validators {
             let reader = EgressReader::Mac(MacVocabulary::new(*number));
             let encoded = encode_central_egress(&frame, reader);
-            if *number < 7 && matches!(variant, 90 | 91 | 94..=102 | 104) {
-                assert!(matches!(encoded, Err(crate::ProtocolError::VocabularyTooOld { required: 7, reader }) if reader == *number), "{label} reached an old Mac");
+            if *number < 8 && matches!(variant, 90 | 91 | 94..=102 | 104) {
+                assert!(matches!(encoded, Err(crate::ProtocolError::VocabularyTooOld { required: 8, reader }) if reader == *number), "{label} reached an old Mac");
                 continue;
             }
             if *number < 6 && label == "callMac:machineChangeNotice" {
@@ -320,7 +325,19 @@ fn hegel_downgraded_frames_validate_against_every_older_vocabulary_and_decode_te
                 assert!(matches!(encoded, Err(crate::ProtocolError::VocabularyTooOld { required: 3, reader }) if reader == *number), "{label} reached an old Mac");
                 continue;
             }
+            if *number < 7 && (FIRST_V7_VARIANT..=119).contains(&variant) {
+                assert!(matches!(encoded, Err(crate::ProtocolError::VocabularyTooOld { required: 7, reader }) if reader == *number), "{label} reached an old Mac");
+                continue;
+            }
             let (text, oversized) = encoded.unwrap().into_parts();
+            if *number == 7 && variant >= FIRST_V7_VARIANT {
+                assert_eq!(text, raw_original, "V7 must preserve approval lease frame {label}");
+            }
+            if *number < 7 && variant >= 120 {
+                let value: Value = serde_json::from_str(&text).unwrap();
+                assert_eq!(value["correlationId"], ids.id);
+                assert_eq!(value["result"], json!({"kind":"refused","reason":{"kind":"centralFault"}}));
+            }
             if *number < 3 && label == "downgrade:update" {
                 let value: Value = serde_json::from_str(&text).unwrap();
                 assert_eq!(value["result"]["reply"]["envelope"]["body"]["reason"],json!({"kind":"executionFailed","message":"update the Router on target"}));

@@ -5,9 +5,8 @@ use central_person_link::PersonSocketAttachment;
 use central_storage::{AlarmPublicationFailure, StoreFailure};
 use fleet_approvals::{
     ApprovalApplyFailure, ApprovalCommitOwner, ApprovalCommitProof, ApprovalCommitScope,
-    ApprovalPersonStoreTransaction, ApprovalReplyAddress, CommittedApprovalEffects,
-    PendingApprovalEffects, PersonApprovalStoreReply, apply_person_command,
-    complete_approval_commit,
+    ApprovalPersonStoreTransaction, CommittedApprovalEffects, PersonApprovalStoreOutput,
+    PersonApprovalStoreReply, apply_person_with_capabilities, complete_approval_commit,
 };
 use fleet_identity_protocol::OrganizationId;
 use fleet_runtime_ports::IdSource;
@@ -23,6 +22,7 @@ use futures_util::future::BoxFuture;
 use workspace_ids::RequestId;
 
 pub enum PersonApprovalAnswer {
+    Lease(fleet_approvals::LeaseAnswer),
     Refused(AdmissionRefusal),
     List(ApprovalListReply),
     Read(Box<ApprovalReadReply>),
@@ -81,6 +81,17 @@ impl PersonApprovalApplication {
         commit: &ApprovalCommitScope,
         ids: &dyn IdSource,
     ) -> Result<AppliedPersonApproval, StoreFailure> {
+        self.apply_with_capabilities(transaction, commit, ids, None)
+            .await
+    }
+
+    pub async fn apply_with_capabilities(
+        self,
+        transaction: &mut impl ApprovalPersonStoreTransaction,
+        commit: &ApprovalCommitScope,
+        ids: &dyn IdSource,
+        capabilities: Option<&dyn fleet_approvals::ApprovalRunCapabilities>,
+    ) -> Result<AppliedPersonApproval, StoreFailure> {
         let admission =
             admit_person_link_approval(&self.connection, self.operation, transaction).await?;
         let command = match admission {
@@ -88,13 +99,11 @@ impl PersonApprovalApplication {
             Err(refusal) => return Ok(AppliedPersonApproval::refused(refusal)),
         };
         let mut ids = ApprovalIds(ids);
-        let result = apply_person_command(command, commit, &mut ids)
+        let result = apply_person_with_capabilities(command, commit, &mut ids, capabilities)
             .await
             .map_err(apply_failure)?;
         Ok(match result {
-            Some(result) => {
-                AppliedPersonApproval::admitted(result.reply, result.address, result.effects)
-            }
+            Some(result) => AppliedPersonApproval::admitted(result),
             None => AppliedPersonApproval::refused(AdmissionRefusal::NotPermitted),
         })
     }
@@ -102,6 +111,7 @@ impl PersonApprovalApplication {
     #[cfg(feature = "test-support")]
     pub(super) fn decide_operation_id(&self) -> Option<&RequestId> {
         match &self.operation {
+            ApprovalPersonOperation::Lease(command) => command.operation_id(),
             ApprovalPersonOperation::Decide(request) => Some(&request.operation_id),
             ApprovalPersonOperation::List(_) | ApprovalPersonOperation::Read(_) => None,
         }
@@ -127,11 +137,7 @@ impl EngineIdSource for ApprovalIds<'_> {
 
 enum ApplyingOutcome {
     Refused(AdmissionRefusal),
-    Admitted {
-        reply: Box<PersonApprovalStoreReply>,
-        address: ApprovalReplyAddress,
-        effects: PendingApprovalEffects,
-    },
+    Admitted(Box<PersonApprovalStoreOutput>),
 }
 
 /// Can be published only by the completion of the matching host transaction.
@@ -143,7 +149,7 @@ pub struct AppliedPersonApproval {
 impl AppliedPersonApproval {
     #[cfg(feature = "test-support")]
     pub(super) fn is_admitted(&self) -> bool {
-        matches!(&self.outcome, ApplyingOutcome::Admitted { .. })
+        matches!(&self.outcome, ApplyingOutcome::Admitted(_))
     }
 
     fn refused(reason: AdmissionRefusal) -> Self {
@@ -153,17 +159,9 @@ impl AppliedPersonApproval {
         }
     }
 
-    fn admitted(
-        reply: PersonApprovalStoreReply,
-        address: ApprovalReplyAddress,
-        effects: PendingApprovalEffects,
-    ) -> Self {
+    fn admitted(output: PersonApprovalStoreOutput) -> Self {
         Self {
-            outcome: ApplyingOutcome::Admitted {
-                reply: Box::new(reply),
-                address,
-                effects,
-            },
+            outcome: ApplyingOutcome::Admitted(Box::new(output)),
             publication_failure: None,
         }
     }
@@ -182,23 +180,26 @@ impl AppliedPersonApproval {
         self,
         commit: &ApprovalCommitProof,
     ) -> Result<(PersonApprovalAnswer, CommittedApprovalEffects), StoreFailure> {
-        let (reply, address, effects) = match self.outcome {
+        let PersonApprovalStoreOutput {
+            reply,
+            address,
+            effects,
+        } = match self.outcome {
             ApplyingOutcome::Refused(reason) => {
                 return Ok((
                     PersonApprovalAnswer::Refused(reason),
                     CommittedApprovalEffects::default(),
                 ));
             }
-            ApplyingOutcome::Admitted {
-                reply,
-                address,
-                effects,
-            } => (reply, address, effects),
+            ApplyingOutcome::Admitted(output) => *output,
         };
         let offers = effects
             .release(commit)
             .map_err(|_| StoreFailure::Unavailable)?;
-        let answer = match *reply {
+        let answer = match reply {
+            PersonApprovalStoreReply::Lease(pending) => pending
+                .take_for_recipient(commit, &address)
+                .map(PersonApprovalAnswer::Lease),
             PersonApprovalStoreReply::List(pending) => pending
                 .take_for_recipient(commit, &address)
                 .map(PersonApprovalAnswer::List),

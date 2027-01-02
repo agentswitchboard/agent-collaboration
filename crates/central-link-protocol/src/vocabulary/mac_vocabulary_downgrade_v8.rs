@@ -106,5 +106,5 @@ fn strip_new_fields(item: &mut ItemView) {
 }
 
 #[cfg(test)]
-#[path = "mac_vocabulary_downgrade_v7_test.rs"]
+#[path = "mac_vocabulary_downgrade_v8_test.rs"]
 mod tests;

@@ -384,10 +384,19 @@ impl V10Stack {
         sessions: StackSessions,
         clock: Arc<ManualClock>,
     ) -> Self {
+        Self::prepare_sessions_in(exposure, sessions, clock, Path::new("/tmp")).await
+    }
+
+    async fn prepare_sessions_in(
+        exposure: Exposure,
+        sessions: StackSessions,
+        clock: Arc<ManualClock>,
+        parent: &Path,
+    ) -> Self {
         let central = central_with_ticket_key(clock.clone()).await;
         let root = tempfile::Builder::new()
             .prefix("v10-")
-            .tempdir_in("/tmp")
+            .tempdir_in(parent)
             .expect("short root for sockets");
         std::fs::set_permissions(
             root.path(),

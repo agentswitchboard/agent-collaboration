@@ -1,6 +1,8 @@
 //! Approval RPC markers and addresses carried by the authenticated machine link.
 pub use approval_request_protocol::{
-    ApprovalNotice, ApprovalNoticeReply, DeliverEndingReply, DeliverEndingRequest, RegisterRunReply,
+    ActivateApprovalLeaseAckReply, ActivateApprovalLeaseAckRequest, ActivateApprovalLeaseReply,
+    ApprovalNotice, ApprovalNoticeReply, ClearApprovalLeaseReply, DeliverEndingReply,
+    DeliverEndingRequest, ExpireApprovalLeaseReply, ExpireApprovalLeaseRequest, RegisterRunReply,
 };
 use approval_request_protocol::{
     ApprovalSessionCall, DecideApprovalAsSessionReply, DecideApprovalAsSessionRequest, DecideReply,
@@ -22,6 +24,14 @@ impl crate::CentralCall {
 }
 
 impl crate::MacCallReply {
+    pub fn activate_lease(target: ApprovalHolderTarget, body: ActivateApprovalLeaseReply) -> Self {
+        Self::ActivateApprovalLease(fleet_rpc::Envelope { target, body })
+    }
+
+    pub fn clear_lease(target: ApprovalHolderTarget, body: ClearApprovalLeaseReply) -> Self {
+        Self::ClearApprovalLease(fleet_rpc::Envelope { target, body })
+    }
+
     /// Wrap an ending handler's reply with the incoming call's target.
     pub fn deliver_ending(target: ApprovalHolderTarget, body: DeliverEndingReply) -> Self {
         Self::DeliverEnding(fleet_rpc::Envelope { target, body })
@@ -130,6 +140,30 @@ macro_rules! bind_approval_rpc {
     };
 }
 
+bind_approval_rpc!(
+    ActivateApprovalLeaseRpc,
+    ApprovalHolderTarget,
+    approval_request_protocol::ActivateApprovalLeaseRequest,
+    approval_request_protocol::ActivateApprovalLeaseReply
+);
+bind_approval_rpc!(
+    ClearApprovalLeaseRpc,
+    ApprovalHolderTarget,
+    approval_request_protocol::ClearApprovalLeaseRequest,
+    approval_request_protocol::ClearApprovalLeaseReply
+);
+bind_approval_rpc!(
+    ActivateApprovalLeaseAckRpc,
+    ApprovalServiceTarget,
+    approval_request_protocol::ActivateApprovalLeaseAckRequest,
+    approval_request_protocol::ActivateApprovalLeaseAckReply
+);
+bind_approval_rpc!(
+    ExpireApprovalLeaseRpc,
+    ApprovalServiceTarget,
+    approval_request_protocol::ExpireApprovalLeaseRequest,
+    approval_request_protocol::ExpireApprovalLeaseReply
+);
 bind_approval_rpc!(
     RegisterRunRpc,
     ApprovalServiceTarget,

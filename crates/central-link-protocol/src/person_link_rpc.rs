@@ -474,6 +474,74 @@ impl Default for PersonApprovalPageLimit {
     }
 }
 
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(
+    all(feature = "wire-export", not(target_arch = "wasm32")),
+    derive(specta::Type)
+)]
+pub struct ListApprovalLeases {
+    pub workspace_id: Option<WorkspaceId>,
+    pub include_ended: bool,
+    pub cursor: Option<workspace_ids::ApprovalGrantLeaseId>,
+    pub limit: PersonApprovalPageLimit,
+}
+
+impl<'de> Deserialize<'de> for ListApprovalLeases {
+    fn deserialize<D: serde::Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct Fields {
+            workspace_id: Option<WorkspaceId>,
+            include_ended: bool,
+            cursor: Option<workspace_ids::ApprovalGrantLeaseId>,
+            limit: PersonApprovalPageLimit,
+        }
+        let Fields {
+            workspace_id,
+            include_ended,
+            cursor,
+            limit,
+        } = approval_request_protocol::decode_named_map(input)?;
+        Ok(Self {
+            workspace_id,
+            include_ended,
+            cursor,
+            limit,
+        })
+    }
+}
+
+pub struct GrantApprovalLeaseRpc;
+
+impl IndependentReplyRpc for GrantApprovalLeaseRpc {}
+
+impl Rpc for GrantApprovalLeaseRpc {
+    type Target = OrganizationId;
+    type Request = approval_request_protocol::GrantApprovalLeaseRequest;
+    type Reply = approval_request_protocol::GrantApprovalLeaseReply;
+}
+
+pub struct RevokeApprovalLeaseRpc;
+
+impl IndependentReplyRpc for RevokeApprovalLeaseRpc {}
+
+impl Rpc for RevokeApprovalLeaseRpc {
+    type Target = OrganizationId;
+    type Request = approval_request_protocol::RevokeApprovalLeaseRequest;
+    type Reply = approval_request_protocol::RevokeApprovalLeaseReply;
+}
+
+pub struct ListApprovalLeasesRpc;
+
+impl IndependentReplyRpc for ListApprovalLeasesRpc {}
+
+impl Rpc for ListApprovalLeasesRpc {
+    type Target = OrganizationId;
+    type Request = ListApprovalLeases;
+    type Reply = approval_request_protocol::ListApprovalLeasesReply;
+}
+
 pub struct ListPersonApprovalsRpc;
 
 impl IndependentReplyRpc for ListPersonApprovalsRpc {}

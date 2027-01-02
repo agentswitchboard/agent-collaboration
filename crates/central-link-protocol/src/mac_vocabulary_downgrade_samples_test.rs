@@ -62,11 +62,11 @@ pub(super) fn downgrade_sample(ids: &SampleIds, variant: usize) -> (&'static str
         94..=103 => super::schedule_samples::sample(ids, variant),
         90..=93 => {
             let (label, kind, answer) = match variant {
-                90 => ("v7:retry", "retryDelivery", "deliveryRetryScheduled"),
-                91 => ("v7:discard", "discardDelivery", "retiredDeliveryDiscarded"),
-                92 => ("v7:readRetry", "operationShow", "deliveryRetryScheduled"),
+                90 => ("v8:retry", "retryDelivery", "deliveryRetryScheduled"),
+                91 => ("v8:discard", "discardDelivery", "retiredDeliveryDiscarded"),
+                92 => ("v8:readRetry", "operationShow", "deliveryRetryScheduled"),
                 _ => (
-                    "v7:readDiscard",
+                    "v8:readDiscard",
                     "operationShow",
                     "retiredDeliveryDiscarded",
                 ),
@@ -301,7 +301,7 @@ pub(super) fn downgrade_sample(ids: &SampleIds, variant: usize) -> (&'static str
         ),
         51 | 77 | 107 => (
             if variant == 107 {
-                "v7:central_busy_listed"
+                "v8:central_busy_listed"
             } else if variant == 77 {
                 "v5:internal_fault_listed"
             } else {
@@ -329,7 +329,7 @@ pub(super) fn downgrade_sample(ids: &SampleIds, variant: usize) -> (&'static str
         ),
         52 | 78 | 105 => (
             if variant == 105 {
-                "v7:central_busy"
+                "v8:central_busy"
             } else if variant == 78 {
                 "v5:internal_fault_shown"
             } else {
@@ -567,14 +567,14 @@ pub(super) fn downgrade_sample(ids: &SampleIds, variant: usize) -> (&'static str
             })),
         ),
         106 => (
-            "v7:cadence",
+            "v8:cadence",
             decode_frame(
                 json!({"kind":"reply","correlationId":id,"result":{"kind":"mail","reply":{"kind":"done","value":{"kind":"noticeCadenceSet","cadence":"m10"}}}}),
             ),
         ),
 
         108 => (
-            "v7:retained_cadence",
+            "v8:retained_cadence",
             decode_frame(json!({
                 "kind":"requestStatusReply", "correlationId":id,
                 "result":{"kind":"answered","value":{"kind":"mail","reply":{

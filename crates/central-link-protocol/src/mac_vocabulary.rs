@@ -7,6 +7,8 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::wildcard_enum_match_arm)]
 
+#[path = "mac_vocabulary/downgrade_v7.rs"]
+mod below_seven;
 #[path = "mac_vocabulary_downgrade_v3.rs"]
 mod below_three;
 #[path = "mac_vocabulary_downgrade.rs"]
@@ -57,8 +59,9 @@ impl MacVocabulary {
     pub const V5: Self = Self(5);
     pub const V6: Self = Self(6);
     pub const V7: Self = Self(7);
+    pub const V8: Self = Self(8);
     /// The newest Mac vocabulary this Central knows.
-    pub const CURRENT: Self = Self(7);
+    pub const CURRENT: Self = Self::V8;
 
     /// Build a vocabulary from a known number (clamped to [`Self::CURRENT`]).
     #[must_use]
@@ -126,16 +129,8 @@ pub(crate) fn adapt_for_reader<'a>(
     let EgressReader::Mac(vocabulary) = reader else {
         return Ok(Cow::Borrowed(frame));
     };
-    if vocabulary < MacVocabulary::V6
-        && let LinkFrame::Data(crate::DataFrame::CallMac { request, .. }) = frame
-        && matches!(request.as_ref(), crate::MacCall::MachineChangeNotice(_))
-    {
-        return Err(crate::ProtocolError::VocabularyTooOld {
-            required: 6,
-            reader: vocabulary.number(),
-        });
-    }
-    if vocabulary < MacVocabulary::V7
+    let mut current = Cow::Borrowed(frame);
+    if vocabulary < MacVocabulary::V8
         && let LinkFrame::Data(crate::DataFrame::CentralCallReply { result, .. }) = frame
         && matches!(
             result.as_ref(),
@@ -145,21 +140,35 @@ pub(crate) fn adapt_for_reader<'a>(
         )
     {
         return Err(crate::ProtocolError::VocabularyTooOld {
-            required: 7,
+            required: 8,
             reader: vocabulary.number(),
         });
     }
-    if vocabulary < MacVocabulary::V7
+    if vocabulary < MacVocabulary::V8
         && let LinkFrame::Data(data) = frame
     {
         schedule_compatibility::check(data, vocabulary.number())?;
         if let Some(adapted) = wake_compatibility::older_wake_reply(data, vocabulary.number())? {
-            return Ok(Cow::Owned(LinkFrame::Data(adapted)));
+            current = Cow::Owned(LinkFrame::Data(adapted));
         }
     }
-    let mut current = Cow::Borrowed(frame);
+    if vocabulary < MacVocabulary::V7
+        && let LinkFrame::Data(data) = current.as_ref()
+        && let Some(adapted) = below_seven::adapt_data_frame_below_7(data, vocabulary.number())?
+    {
+        current = Cow::Owned(LinkFrame::Data(adapted));
+    }
+    if vocabulary < MacVocabulary::V6
+        && let LinkFrame::Data(crate::DataFrame::CallMac { request, .. }) = current.as_ref()
+        && matches!(request.as_ref(), crate::MacCall::MachineChangeNotice(_))
+    {
+        return Err(crate::ProtocolError::VocabularyTooOld {
+            required: 6,
+            reader: vocabulary.number(),
+        });
+    }
     if vocabulary < MacVocabulary::V3
-        && let LinkFrame::Data(data) = frame
+        && let LinkFrame::Data(data) = current.as_ref()
         && let Some(adapted) = below_three::adapt_data_frame_below_3(data, vocabulary.number())?
     {
         current = Cow::Owned(LinkFrame::Data(adapted));

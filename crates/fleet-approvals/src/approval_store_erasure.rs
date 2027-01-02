@@ -31,6 +31,7 @@ const MAX_RETIRED_MARKERS_PER_BATCH: i64 = 64;
 const MAX_ENDED_RUNS_PER_BATCH: i64 = 64;
 
 enum ApprovalDueSubject {
+    Lease(workspace_ids::ApprovalGrantLeaseId),
     Request(ApprovalRequestRowId),
     RetiredRun(RouterRunId),
     EndedEnrollment(RouterRunId),
@@ -38,6 +39,12 @@ enum ApprovalDueSubject {
 
 impl ApprovalDueSubject {
     fn from_key(key: &InstanceKey) -> Result<Self, StoreFailure> {
+        if let Some(id) = key.0.strip_prefix("approval-lease:") {
+            return id
+                .parse()
+                .map(Self::Lease)
+                .map_err(|_| corrupt("approval_grant_lease_id"));
+        }
         if let Some(run) = key.0.strip_prefix(RETIRED_RUN_PREFIX) {
             return run
                 .parse()
@@ -136,6 +143,7 @@ where
     ) -> Result<PendingApprovalReply<()>, ApprovalApplyFailure> {
         let at = self.sample_applying_time()?;
         match ApprovalDueSubject::from_key(key)? {
+            ApprovalDueSubject::Lease(id) => self.apply_lease_due(&id, occurrence, at).await?,
             ApprovalDueSubject::Request(row_id) => {
                 if let Some(record) =
                     read_indexed_approval_due_subject(self.transaction, &row_id).await?

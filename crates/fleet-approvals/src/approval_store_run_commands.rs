@@ -168,6 +168,7 @@ where
             return Ok(ApprovalTransitionOutput::with_reply(()));
         }
         let at = self.sample_applying_time()?;
+        self.end_session_leases(&session.session_id, at).await?;
         let mut offers = Vec::new();
         loop {
             let records =
@@ -275,6 +276,7 @@ where
         event: ApprovalEvent,
         at: CentralTime,
     ) -> Result<(), ApprovalApplyFailure> {
+        self.retire_lease_run(scope, at).await?;
         observe_owed_cutoff(self.transaction, scope, at).await?;
         self.execute_guarded_write(plan_retire_approval_run(scope, at))
             .await?;

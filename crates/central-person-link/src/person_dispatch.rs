@@ -1,3 +1,4 @@
+use crate::approval_leases::{self, approval};
 use crate::board_dispatch::board;
 use crate::gateway_policy::{gateway_permits, mcp_person, refusal, refuse_request, reply};
 use crate::{
@@ -5,9 +6,8 @@ use crate::{
     UNSUPPORTED_PERSON_FRAME,
 };
 use central_link_protocol::{
-    CentralCall, CorrelationId, DataFrame, FrameDirection, LinkCallRefusal, LinkFrame,
-    ProtocolError, RequestRefusal, RequestStatusAnswer, TokenRenewalRefusal, TokenRenewalResult,
-    decode_text,
+    CentralCall, DataFrame, FrameDirection, LinkCallRefusal, LinkFrame, ProtocolError,
+    RequestRefusal, RequestStatusAnswer, TokenRenewalRefusal, TokenRenewalResult, decode_text,
     mcp_control_plane_rpc::McpPersonOp,
     ticket_authority_feed::{TicketAuthorityRefusal, TicketAuthorityRefused},
 };
@@ -16,24 +16,6 @@ use fleet_signin::FleetPermission;
 use fleet_signin::approval_person_commands::{
     ApprovalDecideRequest, ApprovalListRequest, ApprovalPersonOperation, ApprovalReadRequest,
 };
-
-fn approval(
-    connection: &PersonSocketAttachment,
-    correlation: CorrelationId,
-    operation: ApprovalPersonOperation,
-) -> PersonFrame {
-    // The client-type policy for approvals, consulted on every approval frame.
-    if !connection.client_type().allows_approval() {
-        return refusal(correlation, LinkCallRefusal::NotPermitted);
-    }
-    if operation.organization() != connection.organization() {
-        return refusal(correlation, LinkCallRefusal::WrongTarget);
-    }
-    PersonFrame::Approval {
-        correlation,
-        operation,
-    }
-}
 
 pub fn dispatch(connection: &PersonSocketAttachment, text: &str) -> PersonFrame {
     let frame = match decode_text(text, FrameDirection::ToCentral) {
@@ -349,6 +331,15 @@ pub fn dispatch(connection: &PersonSocketAttachment, text: &str) -> PersonFrame 
                 correlation_id,
                 PersonBoardCall::SendPersonDirectNudge(request),
             ),
+            CentralCall::GrantApprovalLease(r) => {
+                approval_leases::grant(connection, correlation_id, r)
+            }
+            CentralCall::RevokeApprovalLease(r) => {
+                approval_leases::revoke(connection, correlation_id, r)
+            }
+            CentralCall::ListApprovalLeases(r) => {
+                approval_leases::list(connection, correlation_id, r)
+            }
             CentralCall::ListPersonApprovals(request) => approval(
                 connection,
                 correlation_id,
@@ -460,6 +451,8 @@ pub fn dispatch(connection: &PersonSocketAttachment, text: &str) -> PersonFrame 
             | CentralCall::PersonReopenSession(_)
             | CentralCall::ListPersonSessions(_)
             | CentralCall::SessionActionApproval(_)
+            | CentralCall::ActivateApprovalLeaseAck(_)
+            | CentralCall::ExpireApprovalLease(_)
             | CentralCall::AuthorizeSessionReattachment(_)
             | CentralCall::RegisterRun(_)
             | CentralCall::Raise(_)

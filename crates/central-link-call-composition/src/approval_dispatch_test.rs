@@ -24,11 +24,11 @@ async fn a_holder_call_whose_attachment_lapsed_applies_nothing() {
             apply_checked_holder(
                 &mut loan,
                 scope,
-                machine,
-                run,
+                (machine, run),
                 Arc::new(FixedClock(ATTACHMENT_EXPIRES_MS)),
                 Arc::new(CountingIds::default()),
                 HolderCommand::Register,
+                None,
             )
             .await
             .map(|applied| {

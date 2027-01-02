@@ -52,8 +52,8 @@ struct SpecModel {
     replacements: usize,
     undelivered: usize,
     holds: BTreeMap<Kind, (Cause, &'static str)>,
-    // Last value known to the setting itself. A restore reports a catalogue
-    // separately and must not overwrite a carried observation (F1).
+    // A load catalogue alone cannot overwrite a carried observation.
+    // A successful reapply reports a fresh value for its target.
     observed: BTreeMap<Kind, &'static str>,
     reported: BTreeMap<Kind, &'static str>,
     // Only successful explicit choices survive a replacement. The first
@@ -93,6 +93,17 @@ impl SpecModel {
                     (Kind::Effort, self.saved_effort.unwrap_or("low")),
                     (Kind::Fast, if self.keep_fast_off { "off" } else { "on" }),
                 ]);
+                for (kind, saved) in [
+                    (Kind::Model, self.saved_model),
+                    (Kind::Effort, self.saved_effort),
+                ] {
+                    if let Some(value) = saved {
+                        self.observed.insert(kind, value);
+                        if let Some((_, observed)) = self.holds.get_mut(&kind) {
+                            *observed = value;
+                        }
+                    }
+                }
             }
             Step::Prompt(None) => {}
             Step::StaleLateEvent => self.undelivered -= 1,

@@ -186,6 +186,7 @@ impl Rig {
                     address: self.address.clone(),
                     read_version: ReadContractVersion::V3,
                     request_id: request(n),
+                    side_lease_id: None,
                     display_alias: None,
                     sender_sequence: None,
                     expires_at_ms: u64::MAX,

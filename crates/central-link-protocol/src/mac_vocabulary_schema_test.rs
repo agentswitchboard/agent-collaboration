@@ -290,7 +290,7 @@ fn stored_vocabulary_schemas_reject_unknown_word_field_and_frame_field() {
 #[test]
 fn mac_vocabulary_header_reader_matches_shared_table() {
     assert_eq!(MAC_VOCABULARY_HEADER, "x-switchboard-mac-vocabulary");
-    assert_eq!(MacVocabulary::CURRENT.header_value(), "7");
+    assert_eq!(MacVocabulary::CURRENT.header_value(), "8");
     let cases: &[(&[&str], MacVocabulary)] = &[
         (&[], MacVocabulary::V0),
         (&["0"], MacVocabulary::V0),
@@ -301,7 +301,7 @@ fn mac_vocabulary_header_reader_matches_shared_table() {
         (&["5"], MacVocabulary::V5),
         (&["6"], MacVocabulary::V6),
         (&["7"], MacVocabulary::V7),
-        (&["8"], MacVocabulary::CURRENT),
+        (&["8"], MacVocabulary::V8),
         (&["9"], MacVocabulary::CURRENT),
         (&["10"], MacVocabulary::CURRENT),
         (&["65535"], MacVocabulary::CURRENT),

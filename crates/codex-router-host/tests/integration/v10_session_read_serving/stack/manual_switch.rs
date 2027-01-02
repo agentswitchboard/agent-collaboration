@@ -22,10 +22,12 @@ fn id(n: u32) -> String {
 
 async fn start() -> (V10Stack, String, [(String, PathBuf); 2]) {
     let clock = Arc::new(ManualClock::new(EPOCH.parse().expect("epoch")));
-    let mut stack = V10Stack::prepare_sessions(
+    // The managed profiles must live under the Router root and outside Darwin's /tmp.
+    let mut stack = V10Stack::prepare_sessions_in(
         Exposure::LoopbackOnly,
         StackSessions::DailyCommands,
         clock.clone(),
+        &std::env::temp_dir(),
     )
     .await;
     let root = stack.work_directory();
@@ -220,6 +222,7 @@ async fn exercise(case: MoveCase) {
                 address: address.clone(),
                 request_id: id(n).parse().expect("id"),
                 read_version: version,
+                side_lease_id: None,
                 display_alias: None,
                 sender_sequence: None,
                 expires_at_ms: u64::MAX,

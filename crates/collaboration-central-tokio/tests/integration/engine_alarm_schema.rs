@@ -290,17 +290,18 @@ async fn open_notice_upgrade_preserves_the_window_and_its_retry() {
 
     let upgraded = central(&path, catalog(true, true, true));
     let after = snapshot(&upgraded).await.unwrap();
-    assert_eq!(after.len(), 48);
+    assert_eq!(after.len(), 49);
     assert_eq!(
         after[44..]
             .iter()
             .map(|row| row[0].clone())
             .collect::<Vec<_>>(),
         [
-            20261229145800_i64,
-            20261229164200,
-            20261229221600,
-            20261230013500
+            20261230064000_i64,
+            20270102010000,
+            20270102010001,
+            20270102010002,
+            20270102010003
         ]
         .map(|version| SqlValue::Integer(version.try_into().unwrap()))
     );

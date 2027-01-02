@@ -14,6 +14,17 @@ use crate::composition_test_store::{
     ATTACHMENT_EXPIRES_MS, CompositionStore, CountingIds, FixedClock, organization, within_commit,
 };
 
+struct UnreachedRuns;
+
+impl fleet_approvals::ApprovalRunCapabilities for UnreachedRuns {
+    fn eligible_runs(&self) -> Vec<fleet_approvals::ApprovalHolderScope> {
+        panic!("refused session must not enumerate runs")
+    }
+    fn supports_lease(&self, _: &fleet_approvals::ApprovalHolderScope) -> bool {
+        panic!("refused session must not check a lease")
+    }
+}
+
 #[tokio::test]
 async fn a_parent_call_whose_attachment_lapsed_is_refused_as_lapsed() {
     // Arrange
@@ -40,6 +51,7 @@ async fn a_parent_call_whose_attachment_lapsed_is_refused_as_lapsed() {
                 call,
                 Arc::new(FixedClock(ATTACHMENT_EXPIRES_MS)),
                 Arc::new(CountingIds::default()),
+                UnreachedRuns,
             )
             .await
             .map(|applied| {
@@ -85,6 +97,7 @@ async fn a_parent_call_whose_session_proof_is_not_accepted_is_refused() {
                 call,
                 Arc::new(FixedClock(ATTACHMENT_EXPIRES_MS - 1)),
                 Arc::new(CountingIds::default()),
+                UnreachedRuns,
             )
             .await
             .map(|applied| {

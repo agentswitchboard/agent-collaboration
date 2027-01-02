@@ -7,7 +7,7 @@ use std::{
 };
 use tokio::sync::watch;
 
-pub(crate) type Versions = [u64; 2];
+pub(crate) type Versions = [u64; LiveTopic::ALL.len()];
 
 #[derive(Default)]
 pub(crate) struct LiveChangeWakes(Mutex<BTreeMap<OrganizationId, watch::Sender<Versions>>>);
@@ -18,7 +18,7 @@ impl LiveChangeWakes {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .entry(organization.clone())
-            .or_insert_with(|| watch::channel([0; 2]).0)
+            .or_insert_with(|| watch::channel([0; LiveTopic::ALL.len()]).0)
             .clone()
     }
 }

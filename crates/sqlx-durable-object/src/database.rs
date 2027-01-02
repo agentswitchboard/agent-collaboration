@@ -69,7 +69,7 @@ pub struct DoConnection {
 }
 
 #[cfg(feature = "test-support")]
-pub(crate) type FetchObserver = dyn Fn(&str, u64) + Send + Sync;
+pub(crate) type FetchObserver = dyn Fn(&str, u64, u64) + Send + Sync;
 
 /// The options type sqlx requires of every connection.
 ///

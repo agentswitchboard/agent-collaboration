@@ -260,6 +260,8 @@ pub const ORGANIZATION_TABLES: &[&str] = &[
     "admin_used_requests",
     "approval_applying_time",
     "approval_erased_requests",
+    "approval_grant_lease_activations",
+    "approval_grant_leases",
     "approval_lifecycle_requests",
     "approval_owner_decision_proposals",
     "approval_request_destinations",

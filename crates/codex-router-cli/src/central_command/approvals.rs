@@ -345,6 +345,13 @@ fn decision_text(reply: &ApprovalDecideReply) -> String {
         ApprovalDecideReply::AlreadyDecided { by, at } => {
             let actor = match by {
                 DecidedBy::Person { person_id } => format!("person {person_id}"),
+                DecidedBy::ApprovalLease {
+                    approval_grant_lease_id,
+                    issuer_person_id,
+                    ..
+                } => format!(
+                    "approval lease {approval_grant_lease_id} granted by {issuer_person_id}"
+                ),
                 DecidedBy::Session { session } => format!("session {session}"),
             };
             format!("Already decided by {actor} at {}.", at.to_rfc3339())

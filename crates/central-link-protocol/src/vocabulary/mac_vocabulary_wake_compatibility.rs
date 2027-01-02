@@ -32,7 +32,7 @@ pub(super) fn older_wake_reply(
         // Only a new caller could have asked for this write. Do not translate
         // a committed outcome into a refusal that claims it never happened.
         return Err(ProtocolError::VocabularyTooOld {
-            required: 7,
+            required: 8,
             reader,
         });
     }

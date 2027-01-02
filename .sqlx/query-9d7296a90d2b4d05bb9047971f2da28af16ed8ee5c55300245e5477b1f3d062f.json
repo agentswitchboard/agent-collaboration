@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE approval_grant_lease_activations\nSET activation_state='retired', ended_at_ms=?,updated_at=?\nWHERE organization_id=? AND router_run_id=? AND activation_state IN ('pending_arm','armed')\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "9d7296a90d2b4d05bb9047971f2da28af16ed8ee5c55300245e5477b1f3d062f"
+}

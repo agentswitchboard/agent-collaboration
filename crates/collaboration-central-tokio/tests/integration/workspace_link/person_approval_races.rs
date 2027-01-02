@@ -8,7 +8,7 @@ use collaboration_central_conformance::{
         approval_socket::{PersonApprovalEndpoint, PersonApprovalSocket},
         person_approval_races::{
             DecisionCompetitor, DecisionRaceOrder, OwnerDecisionRaceStep, PersonApprovalPause,
-            PersonApprovalRaceFixture, RacePauseStep, check_decision_race,
+            PersonApprovalRaceFixture, RacePauseStep, check_approval_lease, check_decision_race,
             check_person_session_race, check_record_owner_decision, check_work_log_deletion,
         },
     },
@@ -93,6 +93,34 @@ impl PersonApprovalRaceFixture for RaceFixture<'_> {
         runtime.after_event().await.map_err(|error| error.failure)?;
         Ok(())
     }
+}
+
+#[tokio::test]
+async fn approval_lease_on_tokio() -> Result<()> {
+    let link = NativeApprovalFixture {
+        link: start_session_link_fixture(signed_clock()?).await?,
+        before_alarm: Cell::new(0),
+        delivery_answer: RefCell::default(),
+        before_write: RefCell::default(),
+        notice_recovery: RefCell::default(),
+    };
+    let observed = async {
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .unix_socket(link.link.signin_socket.clone())
+            .build()?;
+        let fixture = RaceFixture {
+            link: &link,
+            client,
+            pause: RefCell::default(),
+        };
+        let public = link.link.client()?;
+        let url = link.link.url(link.link.organization_id.as_str());
+        check_approval_lease(&fixture, &public, &url).await
+    }
+    .await;
+    link.link.close().await?;
+    observed
 }
 
 async fn check(competitor: DecisionCompetitor, order: DecisionRaceOrder) -> Result<()> {

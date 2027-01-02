@@ -1638,8 +1638,8 @@
         {
           "site": "already decided giver",
           "file": "crates/fleet-approvals/src/approval_store_parent_forward.rs",
-          "find": "Ending::Decided { by: observed, .. } if &observed == by))",
-          "replace": "Ending::Decided { by: _observed, .. } if true))",
+          "find": "if &closed.ended_at == at\n                && matches!(closed.ending.clone().into_ending(), Ending::Decided { by: observed, .. } if &observed == by))",
+          "replace": "if &closed.ended_at == at\n                && matches!(closed.ending.clone().into_ending(), Ending::Decided { by: _observed, .. } if true))",
           "package": "fleet-approvals",
           "testTarget": "integration",
           "testSelector": "guard_witness_pass_on::a_retained_already_decided_pass_on_by_another_giver_is_corrupt",
@@ -3038,12 +3038,12 @@
     },
     {
       "id": "G75",
-      "title": "person logical time only if settled",
+      "title": "person logical time only on settlement or a lease write",
       "removals": [
         {
-          "site": "persist only when settled",
+          "site": "persist only when settled or a lease was written",
           "file": "crates/fleet-approvals/src/approval_store_person_application.rs",
-          "find": "    if settled_approval {\n        time.persist(transaction).await?;\n    }",
+          "find": "    if settled_approval || lease_written {\n        time.persist(transaction).await?;\n    }",
           "replace": "    if true {\n        time.persist(transaction).await?;\n    }",
           "package": "fleet-approvals",
           "testTarget": "integration",
@@ -3201,7 +3201,7 @@
             {
               "directory": "crates/fleet-approvals/src",
               "pattern": "ApprovalEffect::ClearDue {",
-              "expectedCount": 2
+              "expectedCount": 3
             },
             {
               "file": "crates/fleet-approvals/src/approval_lifecycle_effects.rs",
@@ -3215,7 +3215,7 @@
             {
               "directory": "crates/fleet-approvals/src",
               "pattern": " finish(",
-              "expectedCount": 10
+              "expectedCount": 11
             },
             {
               "directory": "crates/fleet-approvals/src",

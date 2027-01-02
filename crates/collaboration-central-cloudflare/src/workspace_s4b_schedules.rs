@@ -277,7 +277,7 @@ impl S4bScheduleTransactions for WorkerScheduleTransactions {
                 && SocketAttachment::read(&socket)
                     .ok()
                     .flatten()
-                    .is_none_or(|s| s.mac_vocabulary < MacVocabulary::V7)
+                    .is_none_or(|s| s.mac_vocabulary < MacVocabulary::V8)
             {
                 return Err(fleet_rpc::ScheduleCallFailure::UnsupportedVocabulary);
             }

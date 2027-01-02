@@ -8,8 +8,8 @@ use compiler::compile_specimens;
 use super::closed_wire_test_support::{OPERATION, PERSON, WORKSPACE};
 use super::{
     CreateOrganizationWorkspace, CreateOrganizationWorkspaceResult, DecidePersonApproval,
-    FetchPersonInbox, ListOrganizationMachines, ListOrganizationWorkspaces, ListPersonApprovals,
-    ListThreadPosts, ListWorkspaceThreads, LookupOrganizationWorkspace,
+    FetchPersonInbox, ListApprovalLeases, ListOrganizationMachines, ListOrganizationWorkspaces,
+    ListPersonApprovals, ListThreadPosts, ListWorkspaceThreads, LookupOrganizationWorkspace,
     LookupOrganizationWorkspaceResult, OrganizationMachinePage, OrganizationTicketSigningKeysReply,
     OrganizationTicketSigningKeysRequest, OrganizationWorkspacePage, PersonBoardPostPage,
     PersonBoardThreadPage, PersonDirectNudgeReply, PersonInboxPage, PersonPostToThreadReply,
@@ -22,7 +22,11 @@ use super::{
 };
 use crate::mcp_control_plane_rpc::{McpPersonOp, McpPersonReply};
 use crate::{FrameDirection, LinkCallRefusal, PersonLinkCloseCode, TypedCallResult};
-use approval_request_protocol::{ApprovalDecideReply, ApprovalListReply, ApprovalReadReply};
+use approval_request_protocol::{
+    ApprovalDecideReply, ApprovalListReply, ApprovalReadReply, GrantApprovalLeaseReply,
+    GrantApprovalLeaseRequest, ListApprovalLeasesReply, RevokeApprovalLeaseReply,
+    RevokeApprovalLeaseRequest,
+};
 use fleet_identity_protocol::OrganizationId;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -68,7 +72,7 @@ macro_rules! person_link_calls {
             $($call(PersonLinkBody<Box<$reply>>)),+
         }
 
-        const RPC_ROOTS: [(&str, &str); 20] = [
+        const RPC_ROOTS: [(&str, &str); 23] = [
             $((stringify!($request), stringify!($reply))),+
         ];
     };
@@ -84,6 +88,9 @@ person_link_calls! {
     SetMachineWorkspaceAllowance => (SetMachineWorkspaceAllowance, SetMachineWorkspaceAllowanceResult),
     RevokeOrganizationMachineEnrollment => (RevokeOrganizationMachineEnrollment, RevokeOrganizationMachineEnrollmentResult),
     PersonSessionApproval => (PersonSessionApprovalOp, PersonSessionApprovalReply),
+    GrantApprovalLease => (GrantApprovalLeaseRequest, GrantApprovalLeaseReply),
+    RevokeApprovalLease => (RevokeApprovalLeaseRequest, RevokeApprovalLeaseReply),
+    ListApprovalLeases => (ListApprovalLeases, ListApprovalLeasesReply),
     ListPersonApprovals => (ListPersonApprovals, ApprovalListReply),
     ReadPersonApproval => (ReadPersonApproval, ApprovalReadReply),
     DecidePersonApproval => (DecidePersonApproval, ApprovalDecideReply),
@@ -332,6 +339,27 @@ fn rpc_fixtures() -> [(&'static str, Value, Value); RPC_ROOTS.len()] {
             "organizationTicketSigningKeys",
             json!({"operation":"activate","operationId":OPERATION,"kid":MACHINE}),
             json!({"result":"refused","reason":{"kind":"stageIntervalNotElapsed","kid":MACHINE,"earliestActivateAtMs":600000}}),
+        ),
+        (
+            "grantApprovalLease",
+            json!({"operationId":OPERATION,"target":{"kind":"workspaceRoot","workspaceId":WORKSPACE},"durationPreset":"8h"}),
+            json!({"kind":"activeLeaseExists","existingLeaseId":APPROVAL}),
+        ),
+        (
+            "revokeApprovalLease",
+            json!({"operationId":OPERATION,"approvalGrantLeaseId":APPROVAL}),
+            json!({"kind":"notVisible"}),
+        ),
+        (
+            "listApprovalLeases",
+            json!({"workspaceId":WORKSPACE,"limit":10,"includeEnded":false,"cursor":null}),
+            json!({"kind":"page","next":null,"items":[{
+                "approvalGrantLeaseId":APPROVAL,"workspaceId":WORKSPACE,
+                "target":{"kind":"workspaceRoot","workspaceId":WORKSPACE},
+                "issuerPersonId":PERSON,"durationPreset":"8h","state":"active",
+                "grantedAt":"2026-12-20T00:00:00Z","hardExpiresAt":"2026-12-20T08:00:00Z",
+                "endedAt":null,"endedReason":null,"armedRunCount":1
+            }]}),
         ),
         machine_wire_fixtures::list_machines(),
         machine_wire_fixtures::withdraw_allowance(),

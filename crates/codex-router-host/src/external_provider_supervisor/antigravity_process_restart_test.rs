@@ -33,12 +33,9 @@ use damaged_pin::{DAMAGED_SESSION, seed_damaged_pin};
 mod reservation_tests;
 
 fn prepare_root() -> tempfile::TempDir {
-    // Leave room for fixture-profile/before.sock under Darwin’s Unix socket limit.
-    let workspace = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .ancestors()
-        .nth(2)
-        .unwrap();
-    let root = tempfile::tempdir_in(workspace).unwrap();
+    // Keep the socket path independent of checkout depth. Managed profiles
+    // reject /tmp on macOS, so use the configured private test directory.
+    let root = tempfile::tempdir().unwrap();
     fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700)).unwrap();
     node_test_fixture::write_node_fixture(
         &root.path().join("agy"),

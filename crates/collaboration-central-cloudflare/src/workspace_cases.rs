@@ -29,6 +29,7 @@ pub(crate) struct Controls {
     pub(super) zero_next_write_alarm: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub(super) lose_read: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub(super) legacy_workspace_calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    pub(super) lease_cost: std::sync::Arc<std::sync::Mutex<Option<[u64; 2]>>>,
     pub(super) workspace_page_reads: std::sync::Arc<std::sync::Mutex<Option<Vec<u64>>>>,
     pub(super) retired_page_reads: std::sync::Arc<std::sync::Mutex<Option<Vec<u64>>>>,
     pub(super) direct_mark_guard_reads: std::sync::Arc<std::sync::Mutex<Option<Vec<u64>>>>,

@@ -93,7 +93,7 @@ impl<Reply> PendingApprovalReply<Reply> {
 /// ```
 pub struct PendingApprovalEffects {
     transaction: Arc<()>,
-    effects: CommittedApprovalEffects,
+    effects: Box<CommittedApprovalEffects>,
 }
 
 impl PendingApprovalEffects {
@@ -104,12 +104,24 @@ impl PendingApprovalEffects {
         if !Arc::ptr_eq(&self.transaction, &proof.0) {
             return Err(ApprovalReleaseFailure::OtherCommit);
         }
-        Ok(self.effects)
+        Ok(*self.effects)
     }
+}
+
+pub enum ApprovalLeaseDelivery {
+    Activate(
+        ApprovalHolderScope,
+        approval_request_protocol::ActivateApprovalLeaseRequest,
+    ),
+    Clear(
+        ApprovalHolderScope,
+        approval_request_protocol::ClearApprovalLeaseRequest,
+    ),
 }
 
 #[derive(Default)]
 pub struct CommittedApprovalEffects {
+    pub leases: Vec<ApprovalLeaseDelivery>,
     pub person_visible_changed: bool,
     pub settled_mac_calls: Vec<SettledApprovalMacCall>,
     pub endings: Vec<CommittedApprovalOffer>,
@@ -118,7 +130,10 @@ pub struct CommittedApprovalEffects {
 
 impl CommittedApprovalEffects {
     pub fn is_empty(&self) -> bool {
-        self.endings.is_empty() && self.notices.is_empty() && self.settled_mac_calls.is_empty()
+        self.leases.is_empty()
+            && self.endings.is_empty()
+            && self.notices.is_empty()
+            && self.settled_mac_calls.is_empty()
     }
 }
 
@@ -209,7 +224,7 @@ impl ApprovalCommitScope {
     ) -> PendingApprovalEffects {
         PendingApprovalEffects {
             transaction: self.0.clone(),
-            effects,
+            effects: Box::new(effects),
         }
     }
 }

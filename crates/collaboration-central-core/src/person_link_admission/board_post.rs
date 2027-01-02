@@ -147,6 +147,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         floor_guards: Vec<central_storage::GuardedStatement>,
         now: m::Timestamp,
     ) -> Result<PersonPostToThreadReply, StoreFailure> {
+        let has_addressees = !request.addressees.is_empty();
         let workspace = &request.workspace_id;
         let addressees: Vec<Addressee> = request
             .addressees
@@ -336,6 +337,14 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         }
         self.preset_workspace_drain_held(workspace, now, None)
             .await?;
+        let mark_committed = || {
+            self.live_changes
+                .mark_committed(central_link_protocol::LiveTopic::Boards);
+            if has_addressees {
+                self.live_changes
+                    .mark_committed(central_link_protocol::LiveTopic::Inbox);
+            }
+        };
         match self
             .execution
             .batch_workspace(
@@ -345,12 +354,19 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                     alarm: AlarmUpdate::Unchanged,
                 },
             )
-            .await?
+            .await
         {
-            BatchOutcome::Applied { .. } => {}
-            BatchOutcome::GuardFailed { .. }
-            | BatchOutcome::ConstraintViolated { .. }
-            | BatchOutcome::StatementRejected { .. } => return Err(StoreFailure::Unavailable),
+            Ok(BatchOutcome::Applied { .. }) => mark_committed(),
+            Err(StoreFailure::AnswerLost) => {
+                mark_committed();
+                return Err(StoreFailure::AnswerLost);
+            }
+            Ok(
+                BatchOutcome::GuardFailed { .. }
+                | BatchOutcome::ConstraintViolated { .. }
+                | BatchOutcome::StatementRejected { .. },
+            ) => return Err(StoreFailure::Unavailable),
+            Err(error) => return Err(error),
         }
         #[cfg(feature = "test-support")]
         if self.execution.take_lost_reply(&request.operation_id) {
