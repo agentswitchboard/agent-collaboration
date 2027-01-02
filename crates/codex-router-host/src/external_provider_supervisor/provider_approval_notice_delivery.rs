@@ -467,31 +467,6 @@ impl ApprovalNoticeAdapter {
 }
 
 impl crate::external_provider_supervisor::HostSupervisor {
-    pub(crate) async fn write_exhaustion_notice(
-        &self,
-        target: &SessionRef,
-        text: String,
-    ) -> ApprovalNoticeDelivery {
-        let Some(owner) = self
-            .session_door(target)
-            .and_then(|door| door.existing(target))
-        else {
-            return ApprovalNoticeDelivery::NotHere;
-        };
-        let Some(run) = live_run(&owner.snapshots().borrow()) else {
-            return ApprovalNoticeDelivery::NotHere;
-        };
-        if self
-            .submit_observed_notice(target, run, NoticePlacement::Direct, text)
-            .await
-            .settlement
-            == DrainSettlement::Accepted
-        {
-            ApprovalNoticeDelivery::Received
-        } else {
-            ApprovalNoticeDelivery::Failed
-        }
-    }
     /// One plain message placed on exactly `run`, and how it ended.
     pub(super) async fn submit_text_on_observed_run(
         &self,

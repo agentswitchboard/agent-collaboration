@@ -14,8 +14,6 @@ use thiserror::Error;
 /// CLI execution failure.
 #[derive(Debug, Error)]
 pub enum CliError {
-    #[error(transparent)]
-    HarnessAccount(#[from] crate::harness_account_command::HarnessAccountCommandError),
     /// Another rustls provider was installed before this process's post-quantum
     /// TLS owner ran, so no outbound TLS client may start.
     #[error(transparent)]
@@ -34,6 +32,12 @@ pub enum CliError {
         /// Unknown command.
         command: String,
     },
+
+    /// Retired `harness-account` subcommand was invoked.
+    #[error(
+        "harness-account has been retired for the Proxy V2 reset; saved profiles are left untouched. Remove harness-account invocations and use Proxy V1 accounts until Proxy V2 ships."
+    )]
+    RetiredHarnessAccountCommand,
 
     /// A nested command is missing.
     #[error("missing command after {command}")]

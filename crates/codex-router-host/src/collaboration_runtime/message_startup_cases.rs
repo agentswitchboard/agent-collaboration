@@ -90,7 +90,6 @@ async fn start_host_with_providers(
             antigravity_conversations_directory: Some(root.join("antigravity-conversations")),
             router_proxy_endpoint: SocketAddr::from(([127, 0, 0, 1], 1)),
             remote_access: None,
-            harness_accounts_v2: false,
             provider_operation_retention_days: None,
             own_program_policy:
                 super::startup_composition::runtime_start_entrypoints::runtime_test_own_program_policy(),

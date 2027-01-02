@@ -1,23 +1,13 @@
 //! Allowed normal/build edges between workspace packages.
 use super::{controller_boundary_policy, session_owner_layers, workspace_boundaries};
 
-const LAYER_POLICY: [(&str, &[&str]); 86] = [
+const LAYER_POLICY: [(&str, &[&str]); 76] = [
     (
         controller_boundary_policy::CONTROLLER,
         controller_boundary_policy::NORMAL,
     ),
-    workspace_boundaries::GROK_ACCOUNT_ADAPTER,
-    workspace_boundaries::CURSOR_ACCOUNT_ADAPTER,
-    workspace_boundaries::CREDENTIAL_CUSTODY,
     workspace_boundaries::HARNESS_BASELINE,
     workspace_boundaries::HARNESS_SETUP,
-    workspace_boundaries::CODEX_ACCOUNT_ADAPTER,
-    workspace_boundaries::CLAUDE_ACCOUNT_ADAPTER,
-    workspace_boundaries::ANTIGRAVITY_ACCOUNT_ADAPTER,
-    workspace_boundaries::ACCOUNT_CONTRACTS,
-    workspace_boundaries::ACCOUNT_MACHINES,
-    workspace_boundaries::ACCOUNT_STORE,
-    workspace_boundaries::ACCOUNT_CONTROLLER,
     ("switchboard-local-peer-auth", &[]),
     (
         "switchboard-router-broker",
@@ -592,18 +582,7 @@ const LAYER_POLICY: [(&str, &[&str]); 86] = [
             workspace_boundaries::HARNESS_BASELINE.0,
             workspace_boundaries::HARNESS_SETUP.0,
             session_owner_layers::SESSION_STORE_CONTRACTS.0,
-            "switchboard-account-contracts",
-            "switchboard-account-store",
-            "switchboard-account-controller",
-            "codex-account-adapter",
-            // The Host wires the Claude, Grok and Cursor adapters and composes their custody.
-            "claude-account-adapter",
             "claude-sdk-harness",
-            // The Host wires the Antigravity adapter over the same custody.
-            "antigravity-account-adapter",
-            "grok-account-adapter",
-            "cursor-account-adapter",
-            "switchboard-credential-custody",
             "switchboard-rex-delivery",
             "switchboard-router-broker",
             "switchboard-machine-core-store",
@@ -636,10 +615,6 @@ const LAYER_POLICY: [(&str, &[&str]); 86] = [
             "switchboard-agent-skill",
             // Names the home whose settings the started programs read too.
             workspace_boundaries::HARNESS_SETUP.0,
-            "switchboard-account-contracts",
-            "switchboard-account-store",
-            "switchboard-account-controller",
-            "codex-account-adapter",
             // The enroll and enrollment-status commands compose the machine identity and the enrollment store.
             "switchboard-credentials-store",
             // The enroll and enrollment-status commands compose the machine identity and the enrollment store.

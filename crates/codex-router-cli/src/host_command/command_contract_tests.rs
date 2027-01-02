@@ -347,17 +347,35 @@ fn host_subcommands_reject_start_only_flags_instead_of_silently_discarding_them(
 }
 
 #[test]
-fn harness_accounts_v2_is_only_an_explicit_start_option() {
-    assert!(!HostCommand::parse(vec![]).unwrap().harness_accounts_v2);
-    assert!(
-        HostCommand::parse(vec!["--harness-accounts-v2".into()])
-            .unwrap()
-            .harness_accounts_v2
-    );
-    for action in ["status", "stop", "restart"] {
-        assert!(HostCommand::parse(vec![action.into(), "--harness-accounts-v2".into()]).is_err());
-        assert!(HostCommand::parse(vec!["--harness-accounts-v2".into(), action.into()]).is_err());
+fn retired_harness_accounts_flag_is_rejected_for_every_host_action() {
+    let expected = "--harness-accounts-v2 has been retired; remove --harness-accounts-v2 and re-run without it.";
+    for args in [
+        &["--harness-accounts-v2"][..],
+        &["--harness-accounts-v2=true"],
+        &["--harness-accounts-v2=false"],
+        // Legacy pre-Step-1 upgrade re-exec argv shape from host_replacement_command.
+        &[
+            "--router-root",
+            "/tmp/host-root",
+            "--port",
+            "19741",
+            "--harness-accounts-v2",
+        ],
+        &["status", "--harness-accounts-v2"],
+        &["--harness-accounts-v2", "status"],
+        &["stop", "--harness-accounts-v2"],
+        &["--harness-accounts-v2", "stop"],
+        &["restart", "--harness-accounts-v2"],
+        &["--harness-accounts-v2", "restart"],
+        &["router", "restart", "--harness-accounts-v2"],
+        &["app-server", "restart", "--harness-accounts-v2"],
+        &["app-server", "update", "--harness-accounts-v2"],
+    ] {
+        let error = HostCommand::parse(args.iter().map(OsString::from).collect()).unwrap_err();
+        assert_eq!(error, expected, "args={args:?}");
     }
+    let help = HostCommand::parse(vec!["--help".into()]).unwrap_err();
+    assert!(!help.contains("--harness-accounts-v2"), "{help}");
 }
 
 #[test]

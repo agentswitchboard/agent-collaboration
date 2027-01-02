@@ -281,3 +281,60 @@ fn codex_login_uses_only_a_bounded_nonempty_override_and_never_replaces_a_login(
         serde_json::json!({ "OPENAI_API_KEY": "preview-token" })
     );
 }
+
+#[test]
+fn preview_keeps_all_provider_launches_and_work_roots_with_retired_settings() {
+    let fixture = crate::launch_options::tests::Fixture::new();
+    let launch = fixture.launch_with(None, false, &[]).unwrap();
+    let bridge = McpStdioBridge {
+        executable: "/router".into(),
+        arguments: Vec::new(),
+    };
+    for retired in [None, Some(false), Some(true)] {
+        let mut section = serde_json::json!({
+            "version":1, "workRoots":["/srv/source"],"extraWorkRoots":["/srv/extra"],
+            "providers":{
+                "claude":{"enabled":true,"arguments":[],"sdkPath":"/opt/fixture/sdk"},
+                "cursor":{"enabled":true,"arguments":["acp"]},
+                "antigravity":{"enabled":true,"arguments":["acp"]}
+            }
+        });
+        if let Some(value) = retired {
+            section["harnessAccountsV2"] = serde_json::json!(value);
+        }
+        fs::write(
+            launch.router_root.join("settings.jsonc"),
+            serde_json::json!({"providers":section}).to_string(),
+        )
+        .unwrap();
+        let startups = provider_startups(&launch, &bridge).unwrap();
+        assert_eq!(startups.len(), 3);
+        for (startup, provider) in startups.iter().zip([
+            ProviderKind::ClaudeCode,
+            ProviderKind::Cursor,
+            ProviderKind::Antigravity,
+        ]) {
+            let ExternalProviderStartup::Launch(binding) = startup else {
+                panic!("expected {provider:?} launch")
+            };
+            assert_eq!(binding.provider(), provider);
+            assert_eq!(
+                binding.work_roots,
+                [
+                    std::path::PathBuf::from("/srv/source"),
+                    std::path::PathBuf::from("/srv/extra")
+                ]
+            );
+            if provider == ProviderKind::ClaudeCode {
+                assert!(
+                    binding
+                        .launch
+                        .environment
+                        .iter()
+                        .any(|(name, value)| name == "SWITCHBOARD_CLAUDE_SDK_PATH"
+                            && value == "/opt/fixture/sdk")
+                );
+            }
+        }
+    }
+}

@@ -19,7 +19,7 @@ const changes = (router: string[], tui: string[] = [], website: string[] = []) =
 test("website and unrelated paths keep the baseline, provider paths add their own checks", () => {
   assert.deepEqual(changes([], [], ["src/page.ts"]), baseline);
   assert.deepEqual(changes(["crates/codex-router-host-other/a", "providers.md"]), baseline);
-  for (const name of ["codex-native-integration", "codex-account-adapter", "codex-router-proxy"]) {
+  for (const name of ["codex-native-integration", "codex-router-proxy"]) {
     const router = [`crates/${name}/src/lib.rs`];
     assert.deepEqual(changes(router), [...baseline, codex]);
   }

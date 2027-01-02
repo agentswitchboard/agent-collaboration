@@ -62,16 +62,6 @@ const FORBIDDEN: &[&str] = &[
     "switchboard-machine-core-store",
     "switchboard-session-registration",
     "switchboard-approval-custody",
-    "claude-account-adapter",
-    "antigravity-account-adapter",
-    "cursor-account-adapter",
-    "grok-account-adapter",
-    "codex-account-adapter",
-    "switchboard-account-contracts",
-    "switchboard-account-controller",
-    "switchboard-account-store",
-    "switchboard-account-machines",
-    "switchboard-credential-custody",
 ];
 
 fn direct(

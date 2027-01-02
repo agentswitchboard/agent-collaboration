@@ -28,6 +28,43 @@ fn explicit_auth_file_account_entrypoints_are_unknown() {
 }
 
 #[test]
+fn retired_harness_account_subcommand_is_refused_with_explicit_message_and_omitted_from_help() {
+    let expected = "harness-account has been retired for the Proxy V2 reset; saved profiles are left untouched. Remove harness-account invocations and use Proxy V1 accounts until Proxy V2 ships.";
+
+    for invocation in [
+        vec!["harness-account"],
+        vec!["codex-router", "harness-account"],
+        vec!["codex-router", "harness-account", "list"],
+        vec!["codex-router", "harness-account", "--help"],
+        vec![
+            "codex-router",
+            "harness-account",
+            "login",
+            "--provider",
+            "claude",
+        ],
+    ] {
+        let error = must_err(CliCommand::parse(invocation.iter().map(OsString::from)));
+        assert_eq!(
+            error.to_string(),
+            expected,
+            "unexpected error for invocation {invocation:?}"
+        );
+    }
+
+    let help = run_cli(
+        ["/tmp/build/target/debug/codex-router", "--help"],
+        CliContext::new(vec![("CODEX_ROUTER_FORCE_TTY".to_owned(), "1".to_owned())]),
+    );
+    assert!(
+        !help.stdout.contains("harness-account"),
+        "top-level --help must omit retired harness-account:\n{}",
+        help.stdout
+    );
+    assert!(help.stderr.is_empty());
+}
+
+#[test]
 fn openai_auth_import_refuses_an_existing_claude_account_before_writing() {
     let test_root = TestRoot::new("openai-import-provider-guard");
     must_ok(fs::create_dir(test_root.path()));
