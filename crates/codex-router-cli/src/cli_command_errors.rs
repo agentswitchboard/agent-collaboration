@@ -33,6 +33,12 @@ pub enum CliError {
         command: String,
     },
 
+    /// Retired `harness-account` subcommand was invoked.
+    #[error(
+        "harness-account has been retired for the Proxy V2 reset; saved profiles are left untouched. Remove harness-account invocations and use Proxy V1 accounts until Proxy V2 ships."
+    )]
+    RetiredHarnessAccountCommand,
+
     /// A nested command is missing.
     #[error("missing command after {command}")]
     MissingCommand {

@@ -71,6 +71,9 @@ impl CliCommand {
     }
 
     fn parse_after_binary(command: String, parser: &mut ArgumentParser) -> Result<Self, CliError> {
+        if command == "harness-account" {
+            return Err(CliError::RetiredHarnessAccountCommand);
+        }
         match command.as_str() {
             "serve" => {
                 if parser.next_if_help()? {
