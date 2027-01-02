@@ -21,7 +21,32 @@ fn agy_skills_links_preserve_legacy_and_reject_foreign_targets() {
     assert!(!shared.exists());
     create_tree(&shared.join("skills")).unwrap();
     fs::write(shared.join("skills/existing"), "different").unwrap();
+    fs::write(config.join("native"), "keep").unwrap();
+    assert!(matches!(
+        ensure_profile_topology_a_symlinks(&home, &shared),
+        Err(Error::UnmigratedExistingData { entries }) if entries.contains(&data.join("skills")) && entries.contains(&data.join("conversations"))
+    ));
+    launch().unwrap();
+    assert_eq!(fs::read_link(data.join("skills")).unwrap(), config);
+    assert_eq!(
+        fs::read(shared.join("skills/existing")).unwrap(),
+        b"different"
+    );
+    assert_eq!(fs::read(config.join("native")).unwrap(), b"keep");
+    assert!(!data.join("brain").exists());
+    let conversations = data.join("conversations");
+    fs::rename(&conversations, data.join("original")).unwrap();
+    symlink(&root, &conversations).unwrap();
+    assert!(
+        matches!(ensure_profile_topology_a_symlinks(&home,&shared),Err(Error::ConflictingSymlink{path}) if path==conversations)
+    );
     assert!(launch().is_err());
+    fs::remove_file(&conversations).unwrap();
+    fs::rename(data.join("original"), &conversations).unwrap();
+    // A conflict after skills in the shared list must also win.
+    symlink(&root, data.join("plugin_data")).unwrap();
+    assert!(launch().is_err());
+    fs::remove_file(data.join("plugin_data")).unwrap();
     fs::remove_file(shared.join("skills/existing")).unwrap();
     launch().unwrap();
     fs::remove_dir(shared.join("skills")).unwrap();

@@ -104,6 +104,33 @@ async fn boot(stack: &mut V10Stack, shared: bool) -> String {
 }
 
 #[tokio::test]
+async fn manual_switch_boot_preserves_profiles_with_split_skills() {
+    let (mut stack, _, [(_, first), (_, second)]) = Box::pin(start(false)).await;
+    stack.stop().await;
+    let config = stack.work_directory().join("config/skills");
+    let shared = stack.work_directory().join("shared/skills");
+    for dir in [&config, &shared] {
+        fs::create_dir_all(dir).unwrap();
+    }
+    fs::write(config.join("native"), "keep").unwrap();
+    fs::write(shared.join("older"), "original").unwrap();
+    for home in [&first, &second] {
+        fs::remove_file(home.join("starts")).unwrap();
+        std::os::unix::fs::symlink(&config, home.join(".gemini/antigravity-cli/skills")).unwrap();
+    }
+    Box::pin(boot(&mut stack, true)).await;
+    for home in [&first, &second] {
+        assert!(home.join("starts").is_file());
+        let data = home.join(".gemini/antigravity-cli");
+        assert_eq!(fs::read_link(data.join("skills")).unwrap(), config);
+        assert!(!data.join("conversations").is_symlink());
+    }
+    chat(&stack, 705, "split skills").await;
+    assert_eq!(fs::read(config.join("native")).unwrap(), b"keep");
+    assert_eq!(fs::read(shared.join("older")).unwrap(), b"original");
+    stack.stop().await;
+}
+#[tokio::test]
 async fn manual_switch_boot_accepts_agy_relocated_skills() {
     use std::os::unix::fs::symlink;
     let (mut stack, _, [(_, first), (_, second)]) = Box::pin(start(false)).await;

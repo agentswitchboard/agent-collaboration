@@ -210,6 +210,36 @@ async fn refuse_holders_collisions_and_corrupt_databases() {
 }
 
 #[tokio::test]
+async fn split_skills_refuse_preview_and_apply_before_backup() {
+    use acp_provider_adapters::antigravity_topology_a::TopologyAError;
+    let tmp = tempfile::tempdir().unwrap();
+    let mut req = request(&tmp.path().canonicalize().unwrap());
+    let profile = req.profile_home.join(".gemini/antigravity-cli");
+    let config = req.router_root.join("config/skills");
+    let shared = req.shared_app_data_dir.join("skills");
+    for dir in [&profile, &shared, &config] {
+        fs::create_dir_all(dir).unwrap();
+    }
+    fs::write(config.join("native"), "keep").unwrap();
+    fs::write(shared.join("older"), "original").unwrap();
+    symlink(&config, profile.join("skills")).unwrap();
+    for mode in [MergeMode::DryRun, MergeMode::Apply] {
+        req.mode = mode;
+        let result = merge_profile_to_shared(req.clone()).await;
+        assert!(matches!(
+            result,
+            Err(MergeError::Topology(TopologyAError::UnmigratedExistingData { entries }))
+                if entries == [profile.join("skills")]
+        ));
+        assert!(!req.backup_dir.exists());
+        assert_eq!(fs::read_link(profile.join("skills")).unwrap(), config);
+        assert_eq!(fs::read_dir(&profile).unwrap().count(), 1);
+        assert_eq!(fs::read_dir(&req.shared_app_data_dir).unwrap().count(), 1);
+        assert_eq!(fs::read(config.join("native")).unwrap(), b"keep");
+        assert_eq!(fs::read(shared.join("older")).unwrap(), b"original");
+    }
+}
+#[tokio::test]
 async fn merge_uses_only_the_native_skills_directory() {
     for source_link in [true, false] {
         let tmp = tempfile::tempdir().unwrap();

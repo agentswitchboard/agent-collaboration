@@ -575,6 +575,39 @@ fn merge_shared_accepts_agy_skills_before_and_after_enrollment() {
     }
 }
 #[test]
+fn split_skills_allow_enrollment_but_block_both_merge_modes() {
+    let f = Fixture::new();
+    let home = f.profile("first");
+    let data = home.join(".gemini/antigravity-cli");
+    let config = f.root().join(".gemini/config/skills");
+    let shared = f.root().join(".gemini/antigravity-cli/skills");
+    for dir in [&data, &config, &shared] {
+        fs::create_dir_all(dir).unwrap();
+    }
+    fs::set_permissions(&home, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::write(home.join("principal"), "private-principal-a").unwrap();
+    fs::write(config.join("native"), "keep").unwrap();
+    fs::write(shared.join("older"), "original").unwrap();
+    std::os::unix::fs::symlink(&config, data.join("skills")).unwrap();
+    f.invoke(
+        f.command("add")
+            .args(["--label", "first", "--profile-home"])
+            .arg(&home),
+        true,
+    );
+    for mode in ["--dry-run", "--apply"] {
+        let out = f.invoke(
+            f.command("merge-shared").args(["--label", "first", mode]),
+            false,
+        );
+        assert_eq!(out.status.code(), Some(2));
+        assert!(String::from_utf8_lossy(&out.stderr).contains("Unmigrated entries"));
+    }
+    assert_eq!(fs::read_link(data.join("skills")).unwrap(), config);
+    assert_eq!(fs::read(shared.join("older")).unwrap(), b"original");
+    assert!(!data.join("conversations").exists());
+}
+#[test]
 fn merge_shared_registered_target_and_lock() {
     let f = Fixture::new();
     f.add("first", "private-principal-a", "1", "0.9", true);

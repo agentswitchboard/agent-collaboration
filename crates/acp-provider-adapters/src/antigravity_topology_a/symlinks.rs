@@ -79,14 +79,16 @@ pub(super) fn skills_destination(source: &Path, shared: &Path) -> Result<PathBuf
             .canonicalize()
             .map_err(|_| Error::ConflictingSymlink { path: src.clone() })?;
         if actual != selected {
-            if Some(&actual) == config.as_ref()
-                && selected == dest
-                && fs::read_dir(&dest)?.next().transpose()?.is_none()
-            {
-                selected = actual;
-            } else {
+            if Some(&actual) != config.as_ref() || selected != dest {
                 return Err(Error::ConflictingSymlink { path: src });
             }
+            if actual.starts_with(source) || source.starts_with(&actual) {
+                return Err(Error::UnsafeEntry(actual));
+            }
+            if fs::read_dir(&dest)?.next().transpose()?.is_some() {
+                return Err(Error::UnmigratedExistingData { entries: vec![src] });
+            }
+            selected = actual;
         }
     }
     if selected.starts_with(source) || source.starts_with(&selected) {
@@ -126,9 +128,13 @@ pub fn ensure_profile_topology_a_symlinks(
     shared: &Path,
 ) -> Result<TopologyASymlinkReport, Error> {
     let (source, target) = roots(home, shared)?;
-    let skills = skills_destination(&source, &target)?;
+    // Split skills block provisioning, but every other link still needs inspection.
+    let (skills, mut entries) = match skills_destination(&source, &target) {
+        Ok(path) => (Some(path), Vec::new()),
+        Err(Error::UnmigratedExistingData { entries }) => (None, entries),
+        Err(error) => return Err(error),
+    };
     let mut report = TopologyASymlinkReport::default();
-    let mut entries = vec![];
     let mut changes = vec![];
     for name in TOPOLOGY_A_SHARED_ENTRIES {
         let path = source.join(name);
@@ -136,7 +142,14 @@ pub fn ensure_profile_topology_a_symlinks(
         match metadata(&path)? {
             None => changes.push((path, dest, None)),
             Some(m) if m.is_symlink() => {
-                matching(&path, if name == "skills" { &skills } else { &dest })?;
+                if name == "skills" {
+                    let Some(expected) = &skills else {
+                        continue;
+                    };
+                    matching(&path, expected)?;
+                } else {
+                    matching(&path, &dest)?;
+                }
                 report.already_linked += 1;
             }
             Some(m)
@@ -153,9 +166,9 @@ pub fn ensure_profile_topology_a_symlinks(
             _ => return Err(Error::UnsafeEntry(path)),
         }
     }
-    if !entries.is_empty() {
+    let Some(skills) = skills.filter(|_| entries.is_empty()) else {
         return Err(Error::UnmigratedExistingData { entries });
-    }
+    };
     create_tree(&source)?;
     ensure_target(&target, false)?;
     for name in TOPOLOGY_A_SHARED_ENTRIES {

@@ -74,6 +74,48 @@ async fn refuse_holder_arriving_after_backup_and_restore_missing_shared_skills_o
     assert_eq!(fs::read(history).unwrap(), b"keep");
 }
 #[tokio::test]
+async fn rollback_restores_empty_shared_skills_and_permissions() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let home = root.join("profile");
+    let data = home.join(".gemini/antigravity-cli");
+    let shared = root.join("shared");
+    let skills = shared.join("skills");
+    let config = root.join("config/skills");
+    for dir in [&data, &skills, &config] {
+        create_tree(dir).unwrap();
+    }
+    fs::set_permissions(&skills, fs::Permissions::from_mode(0o750)).unwrap();
+    symlink(&config, data.join("skills")).unwrap();
+    let req = MergeRequest {
+        router_root: root.clone(),
+        profile_home: home,
+        shared_app_data_dir: shared,
+        backup_dir: root.join("backup"),
+        operation_id: uuid::Uuid::from_u128(0x01890f2e7b4c7cc098c4000000000023),
+        mode: MergeMode::Apply,
+    };
+    let mut reached = false;
+    let result = run(req, &mut |step| {
+        if step == Step::Verified {
+            assert_eq!(fs::read_link(&skills).unwrap(), config);
+            reached = true;
+            return Err(io::Error::other("injected"));
+        }
+        Ok(())
+    })
+    .await;
+    assert!(
+        reached && matches!(result, Err(MergeError::RolledBack { .. })),
+        "{result:?}"
+    );
+    let restored = fs::symlink_metadata(&skills).unwrap();
+    assert!(restored.is_dir());
+    assert_eq!(restored.permissions().mode() & 0o7777, 0o750);
+    assert!(fs::read_dir(&skills).unwrap().next().is_none());
+    assert_eq!(fs::read_link(data.join("skills")).unwrap(), config);
+}
+#[tokio::test]
 async fn rollback_restores_trees_at_each_mutation_boundary() {
     for (fault, mut remaining) in [
         (Step::Copied, 1),
