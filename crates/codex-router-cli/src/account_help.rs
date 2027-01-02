@@ -7,6 +7,9 @@ commands:
   antigravity add --label <name> [--profile-home <directory>]  Register a native account
   antigravity login --label <name>  Sign in again with the original account
   antigravity list [--json]  Show native account status
+  antigravity merge-shared (--label <name> | --profile-home <path>) [--router-root <path>]
+    [--shared-dir <path>] [--backup-dir <path>] [--dry-run | --apply] [--json]
+    Preview a quiet profile merge by default. Close Antigravity before applying.
   disable --account <name>  Stop routing to an account while retaining its credentials
   enable --account <name>   Resume routing to an account
   remove --account <name>   Delete a disabled account and its stored credentials

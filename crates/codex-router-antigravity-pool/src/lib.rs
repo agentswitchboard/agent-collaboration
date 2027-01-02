@@ -11,6 +11,7 @@ pub use account_slot_machine::{
 pub use account_slot_table::AccountSlotTable;
 pub mod native_sign_in;
 pub mod profile_lock;
+pub use acp_provider_adapters::antigravity_topology_a;
 mod prompt_fence;
 mod quota_inspector;
 pub use prompt_fence::PromptFenceAction;

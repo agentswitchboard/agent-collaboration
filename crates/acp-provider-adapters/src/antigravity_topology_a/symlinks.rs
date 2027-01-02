@@ -1,0 +1,154 @@
+use super::*;
+use TopologyAError as Error;
+use std::os::unix::fs::symlink;
+#[derive(Default, Debug)]
+pub struct TopologyASymlinkReport {
+    pub created: usize,
+    pub replaced_empty: usize,
+    pub already_linked: usize,
+}
+pub fn canonical_destination(path: &Path) -> Result<PathBuf, Error> {
+    let normalized: PathBuf = path.components().collect();
+    let path = normalized.as_path();
+    if !path.is_absolute()
+        || path
+            .components()
+            .any(|p| p == std::path::Component::ParentDir)
+    {
+        return Err(Error::UnsafeEntry(path.into()));
+    }
+    for ancestor in path.ancestors() {
+        if let Some(m) = metadata(ancestor)? {
+            if (ancestor == path && !m.is_dir()) || !ancestor.is_dir() {
+                return Err(Error::UnsafeEntry(ancestor.into()));
+            }
+            if ancestor == path {
+                return Ok(ancestor.canonicalize()?);
+            }
+            return Ok(ancestor
+                .canonicalize()?
+                .join(path.strip_prefix(ancestor).map_err(io::Error::other)?));
+        }
+    }
+    Err(Error::UnsafeEntry(path.into()))
+}
+pub(super) fn roots(home: &Path, shared: &Path) -> Result<(PathBuf, PathBuf), Error> {
+    let gemini = home.join(".gemini");
+    canonical_destination(home)?;
+    canonical_destination(&gemini)?;
+    let source = canonical_destination(&gemini.join("antigravity-cli"))?;
+    let target = canonical_destination(shared)?;
+    if source == target {
+        return Err(Error::SameAsSharedTarget);
+    }
+    if source.starts_with(&target) || target.starts_with(&source) {
+        return Err(Error::UnsafeEntry(target));
+    }
+    Ok((source, target))
+}
+pub(super) fn matching(path: &Path, target: &Path) -> Result<(), Error> {
+    if fs::read_link(path)? == target || path.canonicalize().is_ok_and(|p| p == target) {
+        Ok(())
+    } else {
+        Err(Error::ConflictingSymlink { path: path.into() })
+    }
+}
+fn ensure_target(path: &Path, file: bool) -> Result<(), Error> {
+    if metadata(path)?.is_none() {
+        let result = if file {
+            new_file(path).map(drop)
+        } else {
+            create_tree(path)
+        };
+        if let Err(e) = result
+            && e.kind() != io::ErrorKind::AlreadyExists
+        {
+            return Err(e.into());
+        }
+    }
+    let m = fs::symlink_metadata(path)?;
+    if if file { regular(&m) } else { m.is_dir() } {
+        Ok(())
+    } else {
+        Err(Error::UnsafeEntry(path.into()))
+    }
+}
+pub fn ensure_profile_topology_a_symlinks(
+    home: &Path,
+    shared: &Path,
+) -> Result<TopologyASymlinkReport, Error> {
+    let (source, target) = roots(home, shared)?;
+    let mut report = TopologyASymlinkReport::default();
+    let mut entries = vec![];
+    let mut changes = vec![];
+    for name in TOPOLOGY_A_SHARED_ENTRIES {
+        let path = source.join(name);
+        let dest = target.join(name);
+        match metadata(&path)? {
+            None => changes.push((path, dest, None)),
+            Some(m) if m.is_symlink() => {
+                matching(&path, &dest)?;
+                report.already_linked += 1;
+            }
+            Some(m)
+                if m.is_dir()
+                    && name != HISTORY
+                    && fs::read_dir(&path)?.next().transpose()?.is_none() =>
+            {
+                changes.push((path, dest, Some(false)))
+            }
+            Some(m) if regular(&m) && name == HISTORY && m.len() == 0 => {
+                changes.push((path, dest, Some(true)))
+            }
+            Some(m) if m.is_dir() || m.is_file() => entries.push(path),
+            _ => return Err(Error::UnsafeEntry(path)),
+        }
+    }
+    if !entries.is_empty() {
+        return Err(Error::UnmigratedExistingData { entries });
+    }
+    create_tree(&source)?;
+    ensure_target(&target, false)?;
+    for name in TOPOLOGY_A_SHARED_ENTRIES {
+        ensure_target(&target.join(name), name == HISTORY)?;
+    }
+    let mut linked = Vec::new();
+    let mut removed = Vec::new();
+    let result = (|| -> Result<(), Error> {
+        for (path, dest, replace) in &changes {
+            if let Some(file) = replace {
+                if *file {
+                    let m = fs::symlink_metadata(path)?;
+                    if !regular(&m) || m.len() != 0 {
+                        return Err(Error::UnsafeEntry(path.clone()));
+                    }
+                    fs::remove_file(path)?;
+                } else {
+                    fs::remove_dir(path)?;
+                }
+                removed.push((path, *file));
+                report.replaced_empty += 1;
+            } else {
+                report.created += 1;
+            }
+            symlink(dest, path)?;
+            linked.push((path, dest));
+        }
+        Ok(())
+    })();
+    if let Err(e) = result {
+        for (path, dest) in linked.into_iter().rev() {
+            if fs::read_link(path)? == *dest {
+                fs::remove_file(path)?;
+            }
+        }
+        for (path, file) in removed {
+            ensure_target(path, file)?;
+        }
+        return Err(e);
+    }
+    Ok(report)
+}
+#[cfg(test)]
+#[path = "symlinks_test.rs"]
+mod tests;

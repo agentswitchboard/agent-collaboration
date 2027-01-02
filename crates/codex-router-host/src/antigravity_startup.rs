@@ -4,7 +4,7 @@ use super::{
     ProviderOperationStore, ProviderSessionEventHub, built_in_provider_profile,
 };
 use acp_provider_adapters::antigravity_profile_adapter::{
-    NativeAntigravityCli, ProbeUnavailable, ensure_profile_acp_settings, prune_earlier_runs,
+    AntigravityCliPort, NativeAntigravityCli, prepare_profile_for_launch,
 };
 use codex_router_antigravity_pool::{AntigravityAccountPool, PoolError};
 use router_clock::RuntimeClock;
@@ -18,6 +18,7 @@ struct NativeAccountStarter {
     pool: Arc<AntigravityAccountPool>,
     cli: Arc<NativeAntigravityCli>,
     root: PathBuf,
+    shared_app_data_dir: Option<PathBuf>,
     #[cfg(any(test, feature = "test-support", feature = "runtime-test-support"))]
     fixture_arguments: Option<Vec<String>>,
     servers: Vec<acp_client_runtime::McpHttpServer>,
@@ -42,16 +43,13 @@ impl NativeAccountStarter {
         let account = self.pool.account(id)?;
         let profile_home = account.profile_home.path().to_owned();
         let router_root = self.root.clone();
-        let settings = tokio::task::spawn_blocking(move || -> Result<(), ProbeUnavailable> {
-            ensure_profile_acp_settings(&profile_home)?;
-            prune_earlier_runs(&router_root, &profile_home);
-            Ok(())
+        let shared = self.shared_app_data_dir.clone();
+        tokio::task::spawn_blocking(move || {
+            prepare_profile_for_launch(&router_root, &profile_home, shared.as_deref())
         })
-        .await;
-
-        settings
-            .map_err(|_| PoolError::Unavailable)?
-            .map_err(|_| PoolError::Unavailable)?;
+        .await
+        .map_err(|_| PoolError::Unavailable)?
+        .map_err(|_| PoolError::Unavailable)?;
         let launch = self
             .cli
             .launch(account.profile_home.path())
@@ -102,11 +100,6 @@ impl AccountDoorStarter for NativeAccountStarter {
     }
 }
 
-enum BootProfile {
-    Started(Box<ExternalProviderRuntime>, ProfileLaunch),
-    RetiredAtBoot { boot_revision: i64 },
-}
-
 pub(crate) async fn start_profiles(
     binding: &ExternalProviderLaunchBinding,
     store: &Mutex<ProviderOperationStore>,
@@ -123,23 +116,31 @@ pub(crate) async fn start_profiles(
     let cli = Arc::new(NativeAntigravityCli {
         executable: binding.launch.executable.clone(),
     });
-    let probes: Arc<dyn acp_provider_adapters::antigravity_profile_adapter::AntigravityCliPort> =
-        cli.clone();
+    let probes: Arc<dyn AntigravityCliPort> = cli.clone();
     #[cfg(any(test, feature = "test-support", feature = "runtime-test-support"))]
-    let probes: Arc<
-        dyn acp_provider_adapters::antigravity_profile_adapter::AntigravityCliPort,
-    > = if let Some(principal) = &binding.fixture_principal {
+    let probes: Arc<dyn AntigravityCliPort> = if let Some(principal) = &binding.fixture_principal {
         Arc::new(EnrolledFixture(principal.clone()))
     } else {
         probes
     };
     let pool = AntigravityAccountPool::open(root.clone(), clock.clone(), probes).await?;
-    let sessions = store
-        .lock()
+    let mut operations = store.lock().await;
+    let active = operations
+        .active_account_switches()
         .await
+        .map_err(|_| PoolError::Unavailable)?;
+    let sessions = operations
         .list_sessions(endpoint)
         .await
         .map_err(|_| PoolError::Unavailable)?;
+    drop(operations);
+    let mut shared_app_data_dir = binding.antigravity_shared_app_data_dir.clone();
+    if active.iter().any(|(_, id, _)| id == "antigravity-local") {
+        tracing::warn!(
+            "deferring automatic Antigravity Topology A symlink provisioning while an Antigravity account switch recovery is pending"
+        );
+        shared_app_data_dir = None;
+    }
     for session in sessions {
         let Some(account_id) = session.antigravity_account_id else {
             tracing::warn!(
@@ -151,6 +152,7 @@ pub(crate) async fn start_profiles(
         pool.record_pin(String::from(session.target.session_id), account_id)?;
     }
     let starter = Arc::new(NativeAccountStarter {
+        shared_app_data_dir,
         pool: pool.clone(),
         cli,
         root,
@@ -170,24 +172,21 @@ pub(crate) async fn start_profiles(
         let result = async {
             let lease = pool.dispatch_lease(id).await?;
             boot_revision = lease.revision;
-            let runtime = starter.launch_profile(id).await?;
-            Ok::<_, PoolError>(BootProfile::Started(
-                Box::new(runtime),
+            starter.launch_profile(id).await
+        }
+        .await;
+        match result {
+            Ok(runtime) => started.push((
+                runtime,
                 ProfileLaunch {
                     pool: pool.clone(),
                     id,
-                    revision: lease.revision,
+                    revision: boot_revision,
                     starter: starter.clone(),
                 },
-            ))
-        }
-        .await;
-        match result.unwrap_or_else(|error| {
-            tracing::warn!(%error,"native profile not ready");
-            BootProfile::RetiredAtBoot { boot_revision }
-        }) {
-            BootProfile::Started(runtime, profile) => started.push((*runtime, profile)),
-            BootProfile::RetiredAtBoot { boot_revision } => {
+            )),
+            Err(error) => {
+                tracing::warn!(%error,"native profile not ready");
                 pool.retire_at_boot(id, boot_revision)?
             }
         }

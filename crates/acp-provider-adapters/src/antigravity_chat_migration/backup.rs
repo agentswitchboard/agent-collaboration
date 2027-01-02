@@ -177,7 +177,7 @@ fn inventory(dir: &Path) -> Result<Vec<FileDigest>> {
     Ok(files)
 }
 
-async fn checkpoint(db: &Path) -> Result<()> {
+pub(crate) async fn checkpoint(db: &Path) -> Result<()> {
     let mut connection = sqlx::SqliteConnection::connect_with(
         &sqlx::sqlite::SqliteConnectOptions::new()
             .filename(db)
@@ -245,7 +245,16 @@ impl ChatMigration {
         ] {
             ensure_dir(&dir.join(part))?;
         }
-        for path in &journal.quarantined_source {
+        let mut paths = journal.quarantined_source.clone();
+        if self.is_shared_topology_a_pair()? {
+            for suffix in ["", "-wal", "-shm"] {
+                let name = format!("{}{suffix}", self.db_name());
+                if suffix.is_empty() || exists(&self.home(self.source)?.join(&name))? {
+                    paths.push(name);
+                }
+            }
+        }
+        for path in &paths {
             let copy = dir.join("raw").join(path);
             copy_new(&self.home(self.source)?.join(path), &copy)?;
             if path.starts_with("conversations/") {

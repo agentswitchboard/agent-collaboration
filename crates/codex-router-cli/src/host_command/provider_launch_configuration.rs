@@ -52,6 +52,9 @@ pub(super) fn configured_provider_inputs(
             {
                 if let ExternalProviderStartup::Launch(binding) = &mut startup {
                     binding.antigravity_root = Some(router_root.to_path_buf());
+                    binding.antigravity_shared_app_data_dir = home
+                        .is_absolute()
+                        .then(|| home.join(".gemini/antigravity-cli"));
                 }
                 startups.push(startup.with_work_roots(&work_roots));
             }

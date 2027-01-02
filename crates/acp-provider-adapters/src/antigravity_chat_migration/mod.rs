@@ -1,5 +1,5 @@
 //! Single-chat filesystem operations. Callers must quiesce the corresponding door first.
-mod backup;
+pub(crate) mod backup;
 pub mod holders;
 mod movement;
 
@@ -127,7 +127,9 @@ impl ChatMigration {
 
     pub fn database(&self, account: Uuid) -> Result<PathBuf> {
         let home = self.homes.get(&account).ok_or(Error::UnsafeProfilePath)?;
-        self.validate_home(home)?;
+        if let Some(shared) = self.validate_home(home)? {
+            return Ok(shared.join(self.db_name()));
+        }
         Ok(home.join(self.db_name()))
     }
 
@@ -148,14 +150,42 @@ impl ChatMigration {
             .join(self.operation.to_string())
     }
 
-    fn validate_home(&self, home: &Path) -> Result<()> {
+    fn validate_home(&self, home: &Path) -> Result<Option<PathBuf>> {
         if home.canonicalize()? != home {
             return Err(Error::UnsafeProfilePath);
         }
+        let mut root = None;
+        let mut linked = 0;
         for sub in ["conversations", "annotations", "brain", "media_cas"] {
-            checked_directory(&home.join(sub))?;
+            let path = home.join(sub);
+            if exists(&path)? && fs::symlink_metadata(&path)?.is_symlink() {
+                let target = path.canonicalize().map_err(|_| Error::UnsafeProfilePath)?;
+                let parent = target.parent().ok_or(Error::UnsafeProfilePath)?;
+                if !target.is_dir()
+                    || target != parent.join(sub)
+                    || parent == home
+                    || root.as_deref().is_some_and(|r: &Path| r != parent)
+                {
+                    return Err(Error::UnsafeProfilePath);
+                }
+                root = Some(parent.to_owned());
+                linked += 1;
+            } else {
+                checked_directory(&path)?;
+            }
         }
-        Ok(())
+        if linked != 0 && linked != 4 {
+            return Err(Error::UnsafeProfilePath);
+        }
+        Ok(root)
+    }
+
+    fn is_shared_topology_a_pair(&self) -> Result<bool> {
+        let root = self.validate_home(self.home(self.source)?)?;
+        if root != self.validate_home(self.home(self.target)?)? {
+            return Err(Error::UnsafeProfilePath);
+        }
+        Ok(root.is_some())
     }
 
     fn annotations(&self, home: &Path) -> Result<Vec<String>> {
@@ -181,8 +211,7 @@ impl ChatMigration {
     pub fn preflight(&self) -> Result<MoveJournal> {
         let a = self.home(self.source)?;
         let b = self.home(self.target)?;
-        self.validate_home(a)?;
-        self.validate_home(b)?;
+        let shared = self.is_shared_topology_a_pair()?;
         let mut journal = MoveJournal::default();
         for home in [a, b] {
             for item in fs::read_dir(home)? {
@@ -195,13 +224,13 @@ impl ChatMigration {
                 }
             }
             let media = home.join("media_cas");
-            if exists(&media)? && fs::read_dir(media)?.next().transpose()?.is_some() {
+            if !shared && exists(&media)? && fs::read_dir(media)?.next().transpose()?.is_some() {
                 return Err(Error::UnsupportedMediaCasFiles);
             }
         }
         let db = self.db_name();
         for name in [db.clone(), format!("{db}-wal"), format!("{db}-shm")] {
-            if exists(&b.join(&name))? {
+            if !shared && exists(&b.join(&name))? {
                 if !fs::symlink_metadata(b.join(&name))?.is_file() {
                     return Err(Error::UnsafeProfilePath);
                 }
@@ -224,11 +253,17 @@ impl ChatMigration {
             journal.quarantined_source.push(brain.clone());
             journal.created_in_target.push(brain.clone());
         }
+        if shared {
+            self.annotations(a)?;
+            return Ok(MoveJournal::default());
+        }
         for (&id, home) in &self.homes {
             if id == self.source || !exists(home)? {
                 continue;
             }
-            self.validate_home(home)?;
+            if self.validate_home(home)?.is_some() {
+                continue;
+            }
             let link = home.join(&brain);
             if !exists(&link)? {
                 continue;

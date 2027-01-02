@@ -430,3 +430,122 @@ async fn live_login_child_excludes_second_writer_and_dispatch() {
 
 #[path = "antigravity_profile_actions.rs"]
 mod profile_actions;
+
+#[tokio::test]
+async fn merge_shared_checks_offline_state_and_profile_before_applying() {
+    use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
+    let f = Fixture::new();
+    let home = f.profile("legacy");
+    let data = home.join(".gemini/antigravity-cli");
+    let shared = f.profile("shared");
+    let backup = f.profile("backup");
+    fs::create_dir_all(data.join("skills")).unwrap();
+    let file = data.join("skills/example");
+    fs::write(&file, "original").unwrap();
+    let invoke = |args: &[&str], ok| {
+        f.invoke(
+            f.command("merge-shared")
+                .arg("--profile-home")
+                .arg(&home)
+                .arg("--shared-dir")
+                .arg(&shared)
+                .arg("--backup-dir")
+                .arg(&backup)
+                .arg("--json")
+                .args(args),
+            ok,
+        )
+    };
+    for args in [&["--label", "first"][..], &["--apply", "--dry-run"]] {
+        invoke(args, false);
+    }
+    f.invoke(&mut f.command("merge-shared"), false);
+    let preview: serde_json::Value = serde_json::from_slice(&invoke(&[], true).stdout).unwrap();
+    assert_eq!(preview["mode"], "DryRun");
+    assert!(!backup.exists() && !shared.exists());
+    let db = f
+        .root()
+        .join("agent-communication/provider-operations.sqlite");
+    fs::create_dir_all(db.parent().unwrap()).unwrap();
+    fs::write(&db, "broken").unwrap();
+    for mode in ["--dry-run", "--apply"] {
+        let out = invoke(&[mode], false);
+        assert!(String::from_utf8_lossy(&out.stderr).contains("Unreadable switch state"));
+    }
+    fs::remove_file(&db).unwrap();
+    let mut conn = SqliteConnection::connect_with(
+        &SqliteConnectOptions::new()
+            .filename(&db)
+            .create_if_missing(true),
+    )
+    .await
+    .unwrap();
+    sqlx::query("CREATE TABLE provider_session_records(target_endpoint_id TEXT,switch_id TEXT,switch_phase TEXT,switch_payload_json TEXT)").execute(&mut conn).await.unwrap();
+    sqlx::query(
+        "INSERT INTO provider_session_records VALUES ('antigravity-local', NULL, 'moving', NULL)",
+    )
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    for mode in ["--dry-run", "--apply"] {
+        let out = invoke(&[mode], false);
+        assert!(String::from_utf8_lossy(&out.stderr).contains("Outstanding Antigravity"));
+    }
+    sqlx::query("DELETE FROM provider_session_records")
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    conn.close().await.unwrap();
+    let held = fs::File::open(&file).unwrap();
+    let out = invoke(&["--apply"], false);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("Active holders"));
+    drop(held);
+    fs::create_dir_all(shared.join("skills")).unwrap();
+    fs::write(shared.join("skills/example"), "collision").unwrap();
+    let out = invoke(&["--apply"], false);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("skills/example"));
+    assert!(!backup.exists());
+    fs::remove_file(shared.join("skills/example")).unwrap();
+    invoke(&["--apply"], true);
+    assert!(data.join("skills").is_symlink());
+    assert_eq!(
+        fs::read(backup.join("raw/skills/example")).unwrap(),
+        b"original"
+    );
+    assert_eq!(
+        fs::read(shared.join("skills/example")).unwrap(),
+        b"original"
+    );
+}
+#[test]
+fn merge_shared_registered_target_and_lock() {
+    let f = Fixture::new();
+    f.add("first", "private-principal-a", "1", "0.9", true);
+    let home = f.profile("first");
+    let wrong = f.profile("wrong");
+    for selector in [
+        ("--label", Path::new("first")),
+        ("--profile-home", home.as_path()),
+    ] {
+        for mode in ["--dry-run", "--apply"] {
+            let out = f.invoke(
+                f.command("merge-shared")
+                    .arg(selector.0)
+                    .arg(selector.1)
+                    .arg("--shared-dir")
+                    .arg(&wrong)
+                    .arg(mode),
+                false,
+            );
+            assert!(String::from_utf8_lossy(&out.stderr).contains("Host shared directory"));
+            assert!(!wrong.exists());
+        }
+    }
+    let lock =
+        codex_router_antigravity_pool::profile_lock::lock_file(f.root(), f.account_id("first"))
+            .unwrap();
+    fs2::FileExt::try_lock_shared(&lock).unwrap();
+    f.invoke(f.command("merge-shared").args(["--label", "first"]), false);
+    drop(lock);
+    f.invoke(f.command("merge-shared").args(["--label", "first"]), true);
+}

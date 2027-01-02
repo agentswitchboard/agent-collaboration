@@ -296,3 +296,87 @@ async fn failed_backup_and_interrupted_staging_are_cleaned_without_removing_curr
     assert!(current.is_dir());
     Ok(())
 }
+
+#[tokio::test]
+async fn shared_chat_switch_preserves_files_and_still_checks_sqlite() {
+    let p = Profiles::new().await.unwrap();
+    let shared = p.root.path().canonicalize().unwrap().join("shared");
+    fs::rename(p.data(1), &shared).unwrap();
+    fs::create_dir(p.data(1)).unwrap();
+    fs::create_dir(shared.join("media_cas")).unwrap();
+    fs::write(shared.join("media_cas/image"), "media").unwrap();
+    let m = p.migration(1, 2, 70).unwrap();
+    for n in [1, 2] {
+        for sub in ["brain", "annotations", "conversations", "media_cas"] {
+            let path = p.data(n).join(sub);
+            if path.exists() {
+                fs::remove_dir(&path).unwrap();
+            }
+            symlink(shared.join(sub), path).unwrap();
+        }
+        if n == 1 {
+            assert!(matches!(
+                m.preflight(),
+                Err(MigrationError::UnsafeProfilePath)
+            ));
+        }
+    }
+    let journal = m.preflight().unwrap();
+    assert_eq!(journal, Default::default());
+    let db = shared.join(format!("conversations/{CHAT}.db"));
+    assert_eq!(m.database(id(2)).unwrap(), db);
+    let bytes = fs::read(&db).unwrap();
+    let alias = p.data(1).join(format!("conversations/{CHAT}.db"));
+    let held = fs::File::open(&alias).unwrap();
+    assert!(
+        holders::open_holders(&alias)
+            .await
+            .unwrap()
+            .contains(&std::process::id())
+    );
+    let clock = router_clock::ManualClock::new(chrono::DateTime::UNIX_EPOCH);
+    assert!(
+        !holders::quiesce(&alias, None, &clock, std::time::Duration::ZERO)
+            .await
+            .unwrap()
+    );
+    drop(held);
+    assert_eq!(m.backup(42).await.unwrap(), journal);
+    assert_eq!(
+        fs::read(m.backup_path().join(format!("raw/conversations/{CHAT}.db"))).unwrap(),
+        bytes
+    );
+    m.move_chat(&journal).unwrap();
+    m.rollback(&journal).unwrap();
+    m.finish_committed_move(&journal).unwrap();
+    assert_eq!(fs::read(&db).unwrap(), bytes);
+    assert_eq!(
+        fs::read(shared.join("brain").join(CHAT).join("plan")).unwrap(),
+        b"retained"
+    );
+    assert_eq!(
+        fs::read(shared.join("annotations").join(CHAT)).unwrap(),
+        b"annotation"
+    );
+    assert_eq!(
+        fs::read_dir(shared.join("conversations")).unwrap().count(),
+        1
+    );
+    fs::write(db, "broken").unwrap();
+    assert!(matches!(
+        p.migration(1, 2, 71).unwrap().backup(43).await,
+        Err(MigrationError::DatabaseCorrupt)
+    ));
+    for sub in ["brain", "annotations", "conversations", "media_cas"] {
+        let path = p.data(2).join(sub);
+        fs::remove_file(&path).unwrap();
+        let other = p.root.path().join("other").join(sub);
+        fs::create_dir_all(&other).unwrap();
+        symlink(other, path).unwrap();
+    }
+    assert!(matches!(
+        m.preflight(),
+        Err(MigrationError::UnsafeProfilePath)
+    ));
+    assert!(m.rollback(&journal).is_err());
+}

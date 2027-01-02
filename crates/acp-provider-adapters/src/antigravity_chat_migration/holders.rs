@@ -39,6 +39,10 @@ async fn scan_holders(
     db: &Path,
     mut before_scan: impl FnMut() -> Result<()>,
 ) -> Result<BTreeSet<u32>> {
+    #[cfg(not(target_os = "linux"))]
+    let resolved = canonical_database(db)?;
+    #[cfg(not(target_os = "linux"))]
+    let db = resolved.as_path();
     for attempt in 0..3 {
         let mut files = Vec::new();
         for path in db_paths(db) {
@@ -114,6 +118,16 @@ async fn scan_holders(
     )))
 }
 
+#[cfg(not(target_os = "linux"))]
+fn canonical_database(db: &Path) -> Result<PathBuf> {
+    let parent = db.parent().ok_or(Error::UnsafeProfilePath)?;
+    if !exists(parent)? {
+        return Ok(db.to_owned());
+    }
+    Ok(parent
+        .canonicalize()?
+        .join(db.file_name().ok_or(Error::UnsafeProfilePath)?))
+}
 async fn verified_worker(front: &ManagedFront, pid: u32, db: &Path) -> Result<bool> {
     if front.retirement.is_cancelled()
         || front.pid <= 1
@@ -164,10 +178,11 @@ async fn verified_worker(front: &ManagedFront, pid: u32, db: &Path) -> Result<bo
             return Ok(false);
         }
         let file_names = String::from_utf8(files.stdout).map_err(|_| Error::UnsafeProfilePath)?;
+        let paths = db_paths(&canonical_database(db)?);
         let mut found = false;
         for name in file_names.lines().filter_map(|line| line.strip_prefix('n')) {
             let path = Path::new(name);
-            if db_paths(db).contains(&path.to_owned()) {
+            if paths.contains(&path.to_owned()) {
                 found = true;
             } else if name.contains("/conversations/") && name.contains(".db") {
                 return Ok(false);

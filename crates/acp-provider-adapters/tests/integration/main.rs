@@ -9,3 +9,5 @@ mod owned_contract_checks_real_owners;
 
 #[cfg(unix)]
 mod chat_migration;
+#[cfg(unix)]
+mod topology_a_merge;

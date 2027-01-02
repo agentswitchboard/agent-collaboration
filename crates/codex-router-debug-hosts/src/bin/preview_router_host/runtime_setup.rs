@@ -460,6 +460,10 @@ fn provider_startup(
     }
     if provider == ProviderKind::Antigravity {
         binding.antigravity_root = Some(router_root.to_path_buf());
+        binding.antigravity_shared_app_data_dir = std::env::var_os("HOME")
+            .map(std::path::PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .map(|p| p.join(".gemini/antigravity-cli"));
     }
     Ok(ExternalProviderStartup::Launch(Box::new(binding)))
 }

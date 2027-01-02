@@ -20,7 +20,7 @@ fn id(n: u32) -> String {
     format!("019f0000-0000-7000-8000-{n:012x}")
 }
 
-async fn start() -> (V10Stack, String, [(String, PathBuf); 2]) {
+async fn start(shared: bool) -> (V10Stack, String, [(String, PathBuf); 2]) {
     let clock = Arc::new(ManualClock::new(EPOCH.parse().expect("epoch")));
     let mut stack = V10Stack::prepare_sessions(
         Exposure::LoopbackOnly,
@@ -67,6 +67,12 @@ async fn start() -> (V10Stack, String, [(String, PathBuf); 2]) {
         &Value::Null,
     )
     .expect("peer");
+    let ticket = boot(&mut stack, shared).await;
+    (stack, ticket, rows.try_into().expect("two profiles"))
+}
+async fn boot(stack: &mut V10Stack, shared: bool) -> String {
+    let root = stack.work_directory();
+    let clock = stack.clock.clone();
     let mut binding =
         ExternalProviderLaunchBinding::antigravity(root.join("agy"), vec!["acp".into()])
             .expect("binding")
@@ -75,6 +81,7 @@ async fn start() -> (V10Stack, String, [(String, PathBuf); 2]) {
                 arguments: vec!["mcp-stdio-bridge".into()],
             });
     binding.antigravity_root = Some(root.to_owned());
+    binding.antigravity_shared_app_data_dir = shared.then(|| root.join("shared"));
     let (tx, rx) = watch::channel(false);
     stack.ticket_ready = rx;
     let fixture = observed_message_system_fixture(
@@ -93,7 +100,7 @@ async fn start() -> (V10Stack, String, [(String, PathBuf); 2]) {
     let ticket = ticket_credential(&stack.owner_ticket().await);
     stack.reader = DirectReader::unix_socket(&stack.collaboration_directory().join("control.sock"));
     assert_eq!(stack.inspect_when_ready(&ticket).await.status, 200);
-    (stack, ticket, rows.try_into().expect("two profiles"))
+    ticket
 }
 
 async fn chat(stack: &V10Stack, n: u32, text: &str) -> SessionRef {
@@ -138,7 +145,23 @@ enum MoveCase {
     Locked,
 }
 async fn exercise(case: MoveCase) {
-    let (mut stack, ticket, [(a, first), (b, second)]) = Box::pin(start()).await;
+    Box::pin(exercise_profiles(case, false)).await;
+}
+#[tokio::test]
+async fn manual_switch_shared_profiles() {
+    for case in [MoveCase::RoundTrip, MoveCase::RejectLoad, MoveCase::Locked] {
+        Box::pin(exercise_profiles(case, true)).await;
+    }
+}
+async fn exercise_profiles(case: MoveCase, shared: bool) {
+    let (mut stack, ticket, [(a, first), (b, second)]) = Box::pin(start(shared)).await;
+    for home in [&first, &second] {
+        assert_eq!(
+            home.join(".gemini/antigravity-cli/conversations")
+                .is_symlink(),
+            shared
+        );
+    }
     let target = chat(&stack, 501, "turn one").await;
     let sibling = chat(&stack, 503, "sibling").await;
     let session = String::from(target.session_id.clone());
@@ -352,5 +375,69 @@ async fn exercise(case: MoveCase) {
     ));
     prompt(&stack, &sibling, &id(510), "still here").await;
     drop(supervisor);
+    stack.stop().await;
+}
+
+#[tokio::test]
+async fn manual_switch_defer_until_legacy_rollback_finishes() {
+    use acp_provider_adapters::antigravity_chat_migration::ChatMigration;
+    use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
+    let (mut stack, _, [(a, first), (b, second)]) = Box::pin(start(false)).await;
+    let chat = chat(&stack, 601, "before crash").await;
+    let session = String::from(chat.session_id);
+    stack.stop().await;
+    let source = a.parse().unwrap();
+    let target = b.parse().unwrap();
+    let migration = ChatMigration::new(
+        stack.work_directory(),
+        &[(source, first.clone()), (target, second.clone())].into(),
+        source,
+        target,
+        &session,
+        id(605).parse().unwrap(),
+    )
+    .unwrap();
+    let journal = migration.backup(10).await.unwrap();
+    let payload = json!({"phase":"Moving","operation":{"request":{"request_id":id(604),"switch_id":id(605),"route":{"Antigravity":{"from":a}},"to":b,"to_label":"second","warnings":[],"timing":"atTurnEnd"},"backup_dir":migration.backup_path(),"journal":journal}});
+    let opts = SqliteConnectOptions::new().filename(
+        stack
+            .collaboration_directory()
+            .join("provider-operations.sqlite"),
+    );
+    let mut db = SqliteConnection::connect_with(&opts).await.unwrap();
+    assert_eq!(sqlx::query("UPDATE provider_session_records SET switch_id=?,switch_phase='moving',switch_target_profile_id=?,switch_payload_json=? WHERE target_session_id=?").bind(id(605)).bind(&b).bind(payload.to_string()).bind(&session).execute(&mut db).await.unwrap().rows_affected(),1);
+    db.close().await.unwrap();
+    Box::pin(boot(&mut stack, true)).await;
+    let mut db = SqliteConnection::connect_with(&opts.read_only(true))
+        .await
+        .unwrap();
+    loop {
+        let (pin,phase):(String,Option<String>)=sqlx::query_as("SELECT antigravity_account_id,switch_phase FROM provider_session_records WHERE target_session_id=?").bind(&session).fetch_one(&mut db).await.unwrap();
+        assert_eq!(pin, a);
+        assert_ne!(phase.as_deref(), Some("rollbackPending"));
+        if phase.is_none() {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    let outcome: String = sqlx::query_scalar(
+        "SELECT outcome_json FROM session_account_switch_receipts WHERE request_id=?",
+    )
+    .bind(id(604))
+    .fetch_one(&mut db)
+    .await
+    .unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&outcome).unwrap()["kind"],
+        "rolledBack"
+    );
+    db.close().await.unwrap();
+    let dir = ".gemini/antigravity-cli/conversations";
+    assert!(!second.join(dir).is_symlink());
+    stack.stop().await;
+    Box::pin(boot(&mut stack, true)).await;
+    assert!(second.join(dir).is_symlink());
+    assert!(!first.join(dir).is_symlink());
+    assert!(first.join(dir).join(format!("{session}.db")).is_file());
     stack.stop().await;
 }
