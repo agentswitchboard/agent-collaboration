@@ -5,8 +5,8 @@ use crate::{
         RexNudgeKind, RexSessionId, RexUnavailableReason, SavedRexPane, VerifiedRexTarget,
     },
     ports::{
-        AdmittedSessionLookupError, AdmittedSessionLookupPort, BoxFuture, OpenChatPort,
-        ProcessAncestors, ProcessIncarnationPort, ProcessStart, RexBindingStoreError,
+        AdmittedSessionLookupError, AdmittedSessionLookupPort, AncestorProcess, BoxFuture,
+        OpenChatPort, ProcessAncestors, ProcessIncarnationPort, ProcessStart, RexBindingStoreError,
         RexBindingStorePort, RexDeliveryPort, RexResult, RexSessionClient, TerminalState,
     },
 };
@@ -45,6 +45,7 @@ pub struct Surface {
     pub cooked: bool,
     pub disabled: bool,
     pub failure: Option<&'static str>,
+    pub inspection_unavailable: bool,
     pub calls: Vec<&'static str>,
     pub sent: Vec<(String, RexNudgeKind)>,
     /// What a Router restart keeps.
@@ -81,6 +82,7 @@ impl Default for Surface {
             cooked: false,
             disabled: false,
             failure: None,
+            inspection_unavailable: false,
             calls: Vec::new(),
             sent: Vec::new(),
             saved: Vec::new(),
@@ -127,6 +129,31 @@ impl AdmittedSessionLookupPort for FakeRex {
     }
 }
 impl ProcessIncarnationPort for FakeRex {
+    fn inspect_ancestors<'a>(
+        &'a self,
+        pids: &'a [i32],
+    ) -> BoxFuture<'a, Option<Vec<AncestorProcess>>> {
+        let state = self.state();
+        let answer = if state.failure == Some("ps") || state.inspection_unavailable {
+            None
+        } else if pids.contains(&state.pid)
+            && let Some(started_at_ms) = state.started
+        {
+            Some(vec![AncestorProcess {
+                program: Foreground {
+                    pid: state.pid,
+                    user_id: state.uid,
+                    name: state.name.clone(),
+                    path: None,
+                    script: None,
+                },
+                started_at_ms,
+            }])
+        } else {
+            Some(Vec::new())
+        };
+        Box::pin(std::future::ready(answer))
+    }
     fn owner_uid(&self) -> u32 {
         501
     }

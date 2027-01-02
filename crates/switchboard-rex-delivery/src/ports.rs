@@ -70,7 +70,18 @@ pub enum ProcessAncestors {
     NoAnswer,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AncestorProcess {
+    pub program: Foreground,
+    pub started_at_ms: i64,
+}
+
 pub trait ProcessIncarnationPort: Send + Sync {
+    /// Inspect callers without Rex. Omit exited PIDs and return None on inspection failure.
+    fn inspect_ancestors<'a>(
+        &'a self,
+        pids: &'a [i32],
+    ) -> BoxFuture<'a, Option<Vec<AncestorProcess>>>;
     fn owner_uid(&self) -> u32;
     fn router_pid(&self) -> Option<i32>;
     fn started_at(&self, pid: i32) -> BoxFuture<'_, ProcessStart>;

@@ -39,6 +39,8 @@ pub(crate) struct UncertainPaneClaim {
     pub(crate) harness: RexInteractiveHarness,
     pub(crate) target: Option<VerifiedRexTarget>,
     pub(crate) ancestors: Option<Vec<i32>>,
+    /// Can disprove a claim after exit but cannot confirm a foreground program.
+    pub(crate) announced_harness: Option<(i32, i64)>,
     pub(crate) foreground: Option<(i32, i64)>,
     pub(crate) foreground_pid: Option<i32>,
 }
@@ -312,7 +314,7 @@ impl RexBindingRegistry {
         &self,
         session: SessionRef,
         reason: RexUnavailableReason,
-        claim: UncertainPaneClaim,
+        claim: Option<UncertainPaneClaim>,
     ) {
         let mut chats = self.chats();
         let entry = chats.entry(session).or_insert_with(|| Entry {
@@ -320,7 +322,7 @@ impl RexBindingRegistry {
             uncertain: None,
             last_try: None,
         });
-        entry.uncertain = reason.leaves_presence_uncertain().then(|| Arc::new(claim));
+        entry.uncertain = claim.map(Arc::new);
         if entry.pane.binding().is_none() {
             entry.pane = Pane::NotBound(reason.into());
         }

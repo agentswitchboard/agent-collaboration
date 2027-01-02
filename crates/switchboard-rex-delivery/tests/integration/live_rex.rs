@@ -28,7 +28,7 @@ use switchboard_rex_delivery::{
         RexInteractiveHarness as Harness, RexKeys, RexNudgeKind, RexNudgeOutcome as Outcome,
         RexSkipReason as Skip, RexUnavailableReason as Failure,
     },
-    ports::{BoxFuture, ProcessAncestors, ProcessIncarnationPort, ProcessStart},
+    ports::{AncestorProcess, BoxFuture, ProcessAncestors, ProcessIncarnationPort, ProcessStart},
     ps_incarnation::PsProcessIncarnationAdapter,
     registrar::{RexBindRequest, RexBindingRegistrar, RexServices},
     test_support::FakeRex,
@@ -308,6 +308,12 @@ fn stand_in_program() {
 // Only the Router's position changes. Rex and ps still identify the actual pane and caller.
 struct ForegroundRouter(PsProcessIncarnationAdapter, i32);
 impl ProcessIncarnationPort for ForegroundRouter {
+    fn inspect_ancestors<'a>(
+        &'a self,
+        pids: &'a [i32],
+    ) -> BoxFuture<'a, Option<Vec<AncestorProcess>>> {
+        self.0.inspect_ancestors(pids)
+    }
     fn router_pid(&self) -> Option<i32> {
         Some(self.1)
     }

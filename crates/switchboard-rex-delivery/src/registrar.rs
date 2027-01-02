@@ -40,6 +40,12 @@ pub enum LiveTerminalPresence {
     Unknown,
 }
 
+enum AnnouncedHarness {
+    Running(i32, i64),
+    NoneRunning,
+    Unknown,
+}
+
 struct CheckedPane {
     instance: RexInstanceId,
     session: RexSessionId,
@@ -117,6 +123,68 @@ impl RexServices {
         status
     }
 
+    fn pre_router_ancestors<'a>(&self, ancestors: &'a [i32]) -> &'a [i32] {
+        match self.process.router_pid() {
+            Some(router) => ancestors
+                .split(|pid| *pid == router)
+                .next()
+                .unwrap_or_default(),
+            None => ancestors,
+        }
+    }
+
+    async fn find_announced_harness(
+        &self,
+        candidate_pids: &[i32],
+        harness: RexInteractiveHarness,
+    ) -> AnnouncedHarness {
+        let Some(processes) = self.process.inspect_ancestors(candidate_pids).await else {
+            return AnnouncedHarness::Unknown;
+        };
+        let uid = self.process.owner_uid();
+        // ps need not preserve the caller-to-parent order.
+        for &pid in candidate_pids {
+            if let Some(process) = processes.iter().find(|p| p.program.pid == pid)
+                && process.program.user_id == uid
+                && harness.accepts(&process.program)
+            {
+                return AnnouncedHarness::Running(pid, process.started_at_ms);
+            }
+        }
+        AnnouncedHarness::NoneRunning
+    }
+
+    async fn record_refusal(
+        &self,
+        session: SessionRef,
+        reason: Failure,
+        mut claim: UncertainPaneClaim,
+    ) {
+        if !reason.leaves_presence_uncertain() {
+            self.registry.refuse(session, reason, None);
+            return;
+        }
+        if claim.foreground.is_none()
+            && claim.foreground_pid.is_none()
+            && let Some(chain) = &claim.ancestors
+        {
+            match self
+                .find_announced_harness(self.pre_router_ancestors(chain), claim.harness)
+                .await
+            {
+                AnnouncedHarness::Running(pid, start) => {
+                    claim.announced_harness = Some((pid, start))
+                }
+                AnnouncedHarness::NoneRunning => {
+                    self.registry.refuse(session, reason, None);
+                    return;
+                }
+                AnnouncedHarness::Unknown => {}
+            }
+        }
+        self.registry.refuse(session, reason, Some(claim));
+    }
+
     async fn check_claim(
         &self,
         session: &SessionRef,
@@ -148,6 +216,27 @@ impl RexServices {
             && self.process.started_at(pid).await == ProcessStart::Gone
         {
             return Err(Failure::ChatNotInPane);
+        } else if claim.foreground_pid.is_none() {
+            if let Some((pid, start)) = claim.announced_harness {
+                match self.process.started_at(pid).await {
+                    ProcessStart::Gone => return Err(Failure::ChatNotInPane),
+                    ProcessStart::AtMs(actual) if actual.abs_diff(start) > 1000 => {
+                        return Err(Failure::ChatNotInPane);
+                    }
+                    ProcessStart::AtMs(_) | ProcessStart::NoAnswer => {}
+                }
+            } else if let Some(chain) = &claim.ancestors {
+                match self
+                    .find_announced_harness(self.pre_router_ancestors(chain), claim.harness)
+                    .await
+                {
+                    AnnouncedHarness::Running(pid, start) => {
+                        claim.announced_harness = Some((pid, start))
+                    }
+                    AnnouncedHarness::NoneRunning => return Err(Failure::ChatNotInPane),
+                    AnnouncedHarness::Unknown => {}
+                }
+            }
         }
 
         let target = claim.target.clone().ok_or(Failure::ProcessUnknown)?;
@@ -346,6 +435,7 @@ impl RexBindingRegistrar {
             harness: request.harness,
             target: target.as_ref().ok().cloned(),
             ancestors: None,
+            announced_harness: None,
             foreground: None,
             foreground_pid: None,
         };
@@ -353,8 +443,8 @@ impl RexBindingRegistrar {
             services.process.with_ancestors(request.peer_pid).await
         else {
             services
-                .registry
-                .refuse(session, Failure::ProcessUnknown, claim);
+                .record_refusal(session, Failure::ProcessUnknown, claim)
+                .await;
             return Err(Failure::ProcessUnknown);
         };
         let kind = match services
@@ -367,8 +457,8 @@ impl RexBindingRegistrar {
             Err(_) => {
                 claim.ancestors = Some(ancestors);
                 services
-                    .registry
-                    .refuse(session, Failure::AdmissionUnknown, claim);
+                    .record_refusal(session, Failure::AdmissionUnknown, claim)
+                    .await;
                 return Err(Failure::AdmissionUnknown);
             }
         };
@@ -389,7 +479,7 @@ impl RexBindingRegistrar {
                 refusal.map_or(Ok(()), Err)
             }
             Err(reason) => {
-                services.registry.refuse(session, reason, claim);
+                services.record_refusal(session, reason, claim).await;
                 Err(reason)
             }
         }

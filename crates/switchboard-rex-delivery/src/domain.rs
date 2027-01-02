@@ -2,7 +2,8 @@
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
-/// The process in the foreground of a pane, as Rex found it.
+/// Executable identity observed by Rex or the operating system.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Foreground {
     pub pid: i32,
     pub user_id: u32,

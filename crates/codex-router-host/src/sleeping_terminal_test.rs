@@ -181,6 +181,138 @@ async fn inherited_pane_environment_never_establishes_presence() {
 }
 
 #[tokio::test]
+async fn lasting_rex_failure_releases_sleeping_delivery_when_the_announcing_program_exits() {
+    for (source, reason) in [
+        ("api", Failure::RexTooOld),
+        ("binary", Failure::RexBinaryMissing),
+        ("permissions", Failure::InvalidSocketPermissions),
+        ("unreachable", Failure::ServerUnreachable),
+        ("inspect", Failure::Timeout),
+    ] {
+        let (mut recipient, fake, request) = pane_recipient().await;
+        let target = request.session.clone();
+        let sessions = enroll(&recipient).await;
+        let registrar = compose(&mut recipient, &fake, &sessions);
+        fake.state().failure = Some(source);
+        assert_eq!(registrar.bind(request).await, Err(reason));
+        let services = &registrar.services;
+        assert_eq!(
+            services.live_terminal_status(&target).await,
+            Presence::Unknown
+        );
+        assert!(services.registry.get(&target).is_none());
+        deferred(&recipient).await;
+        assert!(!recipient.rig.root.path().join("wire.jsonl").exists());
+
+        fake.state().started = None;
+        assert_eq!(
+            services.live_terminal_status(&target).await,
+            Presence::Absent,
+            "{source}"
+        );
+        assert!(!services.registry.is_presence_unknown(&target));
+        assert!(matches!(
+            recipient.wake(MessageDelivery::Auto).await,
+            WakeTierOutcome::Handled(Ok(WakeHandoverOutcome::Accepted { .. }))
+        ));
+        assert_eq!(fake.state().failure, Some(source));
+        recipient.finish(&["session/load", "session/prompt"]).await;
+    }
+}
+
+#[tokio::test]
+async fn an_unreachable_pane_stops_blocking_explicit_load_after_pid_reuse() {
+    use crate::provider_acp_session_loading::{
+        ProviderSessionLoadOutcome, ensure_provider_session_loaded,
+    };
+    let (mut recipient, fake, request) = pane_recipient().await;
+    let target = request.session.clone();
+    let sessions = enroll(&recipient).await;
+    let registrar = compose(&mut recipient, &fake, &sessions);
+    fake.state().failure = Some("api");
+    assert_eq!(registrar.bind(request).await, Err(Failure::RexTooOld));
+    let load = || {
+        ensure_provider_session_loaded(
+            &recipient.rig.supervisor,
+            &recipient.rig.store,
+            recipient.loader.ownership.as_ref(),
+            &recipient.rig.target,
+            collaboration_contracts::LoadPolicy::MayLoad,
+        )
+    };
+    assert!(matches!(
+        load().await,
+        ProviderSessionLoadOutcome::Unavailable { .. }
+    ));
+    assert!(!recipient.rig.root.path().join("wire.jsonl").exists());
+    fake.state().started = Some(99_999);
+    assert_eq!(
+        registrar.services.live_terminal_status(&target).await,
+        Presence::Absent
+    );
+    assert!(!registrar.services.registry.is_presence_unknown(&target));
+    assert_eq!(load().await, ProviderSessionLoadOutcome::Ready);
+    recipient.finish(&["session/load"]).await;
+}
+
+#[tokio::test]
+async fn a_shell_or_a_harness_beyond_the_router_cannot_leave_a_claim() {
+    for (name, router) in [("zsh", None), ("agy", Some(50))] {
+        let (mut recipient, fake, request) = pane_recipient().await;
+        let target = request.session.clone();
+        let sessions = enroll(&recipient).await;
+        let registrar = compose(&mut recipient, &fake, &sessions);
+        fake.state().name = name.into();
+        fake.state().router_pid = router;
+        fake.state().ancestors = Some(vec![41, 50, 40]);
+        fake.state().failure = Some("api");
+        assert_eq!(registrar.bind(request).await, Err(Failure::RexTooOld));
+        assert!(!registrar.services.registry.is_presence_unknown(&target));
+        assert_eq!(
+            registrar.services.live_terminal_status(&target).await,
+            Presence::Absent
+        );
+        recipient.finish(&[]).await;
+    }
+}
+
+#[tokio::test]
+async fn process_inspection_retries_independently_of_an_outdated_rex() {
+    for recover_while_running in [false, true] {
+        let (mut recipient, fake, request) = pane_recipient().await;
+        let target = request.session.clone();
+        let sessions = enroll(&recipient).await;
+        let registrar = compose(&mut recipient, &fake, &sessions);
+        fake.state().router_pid = Some(50);
+        fake.state().ancestors = Some(vec![41, 40, 50]);
+        fake.state().failure = Some("api");
+        fake.state().inspection_unavailable = true;
+        assert_eq!(registrar.bind(request).await, Err(Failure::RexTooOld));
+        let services = &registrar.services;
+        assert_eq!(
+            services.live_terminal_status(&target).await,
+            Presence::Unknown
+        );
+        fake.state().inspection_unavailable = false;
+        if recover_while_running {
+            assert_eq!(
+                services.live_terminal_status(&target).await,
+                Presence::Unknown
+            );
+            // A second failed listing must not lose the recovered start time.
+            fake.state().inspection_unavailable = true;
+        }
+        fake.state().started = None;
+        assert_eq!(
+            services.live_terminal_status(&target).await,
+            Presence::Absent
+        );
+        assert!(!services.registry.is_presence_unknown(&target));
+        recipient.finish(&[]).await;
+    }
+}
+
+#[tokio::test]
 async fn transient_pane_checks_defer_both_visits_without_a_load() {
     for (source, reason) in [
         ("reply", Failure::ProtocolError("reply")),
