@@ -101,6 +101,7 @@ const otherCrates = new Set([
   "fleet-runtime-test-support",
   "grok-account-adapter",
   "interactive-session-token-file",
+  "log-capture-test-support",
   "node-test-fixture",
   "outbound-tls-peer-test-support",
   "owned-process-test-support",

@@ -143,6 +143,7 @@ async fn run_antigravity(arguments: &[String]) -> ExampleResult<()> {
         agy,
         vec![
             "acp".to_owned(),
+            "--process-per-session".to_owned(),
             "--gemini-dir".to_owned(),
             gemini.display().to_string(),
         ],

@@ -162,7 +162,7 @@ impl MachineEnrollmentStore {
         result
             .await
             .map_err(|_| CredentialStoreError::Read)?
-            .map_err(|_| CredentialStoreError::Read)
+            .map_err(CredentialStoreError::from)
     }
 
     async fn mutate(
@@ -216,7 +216,7 @@ impl CredentialStore for MachineEnrollmentStore {
         result
             .await
             .map_err(|_| CredentialStoreError::Read)?
-            .map_err(|_| CredentialStoreError::Read)
+            .map_err(CredentialStoreError::from)
     }
 
     async fn replace(

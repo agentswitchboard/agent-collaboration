@@ -192,10 +192,20 @@ impl RexBindingRegistrar {
     ) -> Option<VerifiedRexBinding> {
         let services = &self.services;
         let live = services.registry.get(&request.session)?;
+        let harness_ancestry_ok = ancestors
+            .iter()
+            .position(|&pid| pid == live.harness_pid)
+            .is_some_and(|harness_index| {
+                !services.process.router_pid().is_some_and(|router_pid| {
+                    ancestors
+                        .get(..=harness_index)
+                        .is_some_and(|between| between.contains(&router_pid))
+                })
+            });
         let holds = live.harness == request.harness
             && live.target.server.uri == request.server
             && live.target.rex_block_id.as_str() == request.block
-            && ancestors.contains(&live.harness_pid)
+            && harness_ancestry_ok
             && services.run_of(&live).await == BoundRun::StillRuns;
         holds.then_some(live)
     }
@@ -226,7 +236,14 @@ impl RexBindingRegistrar {
         if fg.pid <= 0 || fg.user_id != owner_uid || !request.harness.accepts(&fg) {
             return Err(Failure::OtherProgramInPane);
         }
-        if !ancestors.contains(&fg.pid) {
+        let Some(fg_index) = ancestors.iter().position(|&pid| pid == fg.pid) else {
+            return Err(Failure::ChatNotInPane);
+        };
+        if services.process.router_pid().is_some_and(|router_pid| {
+            ancestors
+                .get(..=fg_index)
+                .is_some_and(|between| between.contains(&router_pid))
+        }) {
             return Err(Failure::ChatNotInPane);
         }
         let harness_started_at_ms = match services.process.started_at(fg.pid).await {

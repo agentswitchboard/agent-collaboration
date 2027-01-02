@@ -51,9 +51,12 @@ function verificationRouterIdentity(pid: number): Record<string, unknown> {
 			join(VERIFICATION, 'observations/runtime/runtime-processes.ts'),
 			String(pid),
 		],
-		{ cwd: VERIFICATION, encoding: 'utf8', timeout: 10_000 },
+		{ cwd: VERIFICATION, encoding: 'utf8', timeout: 30_000 },
 	);
-	if (result.status !== 0) throw new Error(`verification identity producer failed: `);
+	if (result.error || result.status !== 0)
+		throw new Error(
+			`verification identity producer failed: ${result.error?.message ?? result.stderr}`,
+		);
 	const produced: unknown = JSON.parse(result.stdout);
 	if (typeof produced !== 'object' || produced === null)
 		throw new Error('producer wrote no record');

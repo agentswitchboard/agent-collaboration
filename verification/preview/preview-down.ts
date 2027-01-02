@@ -9,6 +9,7 @@ import {
   openSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   realpathSync,
   renameSync,
   rmSync,
@@ -70,12 +71,80 @@ export function parseProcesses(text: string): ListedProcess[] {
   });
 }
 
+/** Linux start ticks stay exact across scans even when ps reports a different wall time. */
+export function parseLinuxProcStat(stat: string): ListedProcess | undefined {
+  const open = stat.indexOf("(");
+  const close = stat.lastIndexOf(")");
+  if (open < 1 || close <= open + 1) return undefined;
+  const pidText = stat.slice(0, open).trim();
+  const command = stat.slice(open + 1, close);
+  // The fields after comm start at state (3). Keep starttime (22) as a decimal string.
+  const fields = stat
+    .slice(close + 1)
+    .trim()
+    .split(/\s+/u);
+  const [state, parentText] = fields;
+  const startTicks = fields[19];
+  if (
+    state === "Z" ||
+    state === "X" ||
+    !/^[1-9]\d*$/u.test(pidText) ||
+    parentText === undefined ||
+    !/^\d+$/u.test(parentText) ||
+    startTicks === undefined ||
+    !/^\d+$/u.test(startTicks)
+  )
+    return undefined;
+  const pid = Number(pidText);
+  const parent = Number(parentText);
+  if (!Number.isSafeInteger(pid) || !Number.isSafeInteger(parent)) return undefined;
+  return { pid, parent, startedAt: `linux-ticks:${startTicks}`, command };
+}
+
+function isExpectedProcError(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    "code" in error &&
+    typeof error.code === "string" &&
+    ["ENOENT", "ESRCH", "EACCES", "EPERM", "ENOTDIR"].includes(error.code)
+  );
+}
+
+export function listLinuxProcesses(procDir = "/proc"): ListedProcess[] {
+  const listed: ListedProcess[] = [];
+  for (const name of readdirSync(procDir)) {
+    if (!/^[1-9]\d*$/u.test(name)) continue;
+    let stat: string;
+    try {
+      stat = readFileSync(join(procDir, name, "stat"), "utf8");
+    } catch (error) {
+      // A process can exit or become inaccessible between readdir and readFile.
+      if (isExpectedProcError(error)) continue;
+      throw error;
+    }
+    const parsed = parseLinuxProcStat(stat);
+    if (parsed === undefined || parsed.pid !== Number(name)) continue;
+    // PR_SET_NAME can change comm after execve. The exe link survives thread
+    // renames and identifies the binary without exposing command-line arguments.
+    let command = parsed.command;
+    try {
+      const executable = readlinkSync(join(procDir, name, "exe"));
+      if (executable) command = executable;
+    } catch (error) {
+      if (!isExpectedProcError(error)) throw error;
+    }
+    listed.push({ ...parsed, command });
+  }
+  return listed;
+}
+
 const psCommand = (): string => ["/bin/ps", "/usr/bin/ps"].find(existsSync) ?? "ps";
 const lsofCommand = (): string | undefined => ["/usr/sbin/lsof", "/usr/bin/lsof"].find(existsSync);
 const ssCommand = (): string | undefined =>
   ["/usr/bin/ss", "/bin/ss", "/sbin/ss", "/usr/sbin/ss"].find(existsSync);
 
 function listProcesses(): ListedProcess[] {
+  if (process.platform === "linux") return listLinuxProcesses();
   return parseProcesses(listing(psCommand(), ["-axo", "pid=,ppid=,lstart=,comm="]));
 }
 

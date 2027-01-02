@@ -1,7 +1,8 @@
 import { spawn, execFileSync, type ChildProcess } from "node:child_process";
-import { createWriteStream, openSync, closeSync, readFileSync } from "node:fs";
+import { createWriteStream, openSync, closeSync, readdirSync, readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { lstat, readFile, realpath } from "node:fs/promises";
+import { join } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { createInterface } from "node:readline";
 import type { Artifact } from "../declaration.ts";
@@ -118,6 +119,101 @@ export function parseLinuxProcStatStartTime(stat: string): string {
   return startTime;
 }
 
+interface LinuxProcStatEntry {
+  readonly pid: number;
+  readonly ppid: number;
+  readonly identity: string;
+}
+
+function isErrorCode(error: unknown, codes: readonly string[]): boolean {
+  return (
+    error instanceof Error &&
+    "code" in error &&
+    typeof error.code === "string" &&
+    codes.includes(error.code)
+  );
+}
+
+function parseLinuxProcStatEntry(stat: string): LinuxProcStatEntry | undefined {
+  const open = stat.indexOf("(");
+  const close = stat.lastIndexOf(")");
+  if (open < 1 || close <= open + 1) return undefined;
+  const pidText = stat.slice(0, open).trim();
+  const fields = stat
+    .slice(close + 1)
+    .trim()
+    .split(/\s+/u);
+  const ppidText = fields[1];
+  const startTime = fields[19];
+  if (
+    !/^[1-9]\d*$/u.test(pidText) ||
+    ppidText === undefined ||
+    !/^\d+$/u.test(ppidText) ||
+    startTime === undefined ||
+    !/^\d+$/u.test(startTime)
+  )
+    return undefined;
+  const pid = Number(pidText);
+  const ppid = Number(ppidText);
+  if (!Number.isSafeInteger(pid) || !Number.isSafeInteger(ppid)) return undefined;
+  return { pid, ppid, identity: `linux:${pid}:${startTime}` };
+}
+
+export function collectLinuxDescendants(rootPid: number, procDir = "/proc"): Map<number, string> {
+  const childrenByParent = new Map<number, LinuxProcStatEntry[]>();
+  for (const name of readdirSync(procDir)) {
+    if (!/^[1-9]\d*$/u.test(name)) continue;
+    let stat: string;
+    try {
+      stat = readFileSync(join(procDir, name, "stat"), "utf8");
+    } catch (error) {
+      if (isErrorCode(error, ["ENOENT", "ESRCH", "EACCES", "EPERM", "ENOTDIR"])) continue;
+      throw error;
+    }
+    const entry = parseLinuxProcStatEntry(stat);
+    if (entry === undefined || entry.pid !== Number(name)) continue;
+    const siblings = childrenByParent.get(entry.ppid) ?? [];
+    siblings.push(entry);
+    childrenByParent.set(entry.ppid, siblings);
+  }
+  const descendants = new Map<number, string>();
+  const queue = [rootPid];
+  const visited = new Set<number>([rootPid]);
+  for (let current = queue.shift(); current !== undefined; current = queue.shift()) {
+    for (const child of childrenByParent.get(current) ?? []) {
+      if (visited.has(child.pid)) continue;
+      visited.add(child.pid);
+      descendants.set(child.pid, child.identity);
+      queue.push(child.pid);
+    }
+  }
+  return descendants;
+}
+
+export interface LinuxDescendantStatus {
+  readonly pid: number;
+  readonly identityMatches: boolean;
+}
+
+export function inspectLinuxDescendants(
+  expected: ReadonlyMap<number, string>,
+  procDir = "/proc",
+): LinuxDescendantStatus[] {
+  const remaining: LinuxDescendantStatus[] = [];
+  for (const [pid, expectedIdentity] of expected) {
+    let stat: string;
+    try {
+      stat = readFileSync(join(procDir, String(pid), "stat"), "utf8");
+    } catch (error) {
+      if (isErrorCode(error, ["ENOENT", "ESRCH"])) continue;
+      throw error;
+    }
+    const observed = `linux:${pid}:${parseLinuxProcStatStartTime(stat)}`;
+    remaining.push({ pid, identityMatches: observed === expectedIdentity });
+  }
+  return remaining;
+}
+
 export function readProcessIdentity(pid: number): string {
   if (process.platform === "linux") {
     const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
@@ -145,9 +241,13 @@ export class OwnedProcess {
     name: string;
     receipt: Receipt;
   }) {
-    execFileSync("/bin/ps", ["-p", String(process.pid), "-o", "pid=,lstart=,comm="], {
-      stdio: "pipe",
-    });
+    if (process.platform === "linux") {
+      readProcessIdentity(process.pid);
+    } else {
+      execFileSync("/bin/ps", ["-p", String(process.pid), "-o", "pid=,lstart=,comm="], {
+        stdio: "pipe",
+      });
+    }
     this.receipt = input.receipt;
     // Fail before spawning if either exclusive evidence file cannot be created.
     const outputDescriptor = openSync(
@@ -243,6 +343,13 @@ export class OwnedProcess {
     };
   }
   capture(): readonly number[] {
+    if (process.platform === "linux") {
+      const found = collectLinuxDescendants(this.pid);
+      for (const [pid, identity] of found) {
+        if (!this.descendants.has(pid)) this.descendants.set(pid, identity);
+      }
+      return [this.pid, ...found.keys()];
+    }
     const lines = execFileSync("/bin/ps", ["-axo", "pid=,ppid=,lstart=,comm="], {
       encoding: "utf8",
     })
@@ -275,22 +382,53 @@ export class OwnedProcess {
     const result = await Promise.race([this.done, setTimeout(20_000, "timeout", { ref: false })]);
     if (result === "timeout") throw new Error("owned process cleanup timed out");
     const descendantDeadline = Date.now() + 20_000;
-    for (const [pid, identity] of this.descendants) {
-      let remaining = await command("/bin/ps", ["-p", String(pid), "-o", "lstart=,comm="]);
-      while (
-        remaining.exit === 0 &&
-        remaining.stdout.trim() === identity.trim() &&
-        Date.now() < descendantDeadline
-      ) {
+    if (process.platform === "linux") {
+      const remaining = new Map(this.descendants);
+      while (remaining.size > 0) {
+        const observed = inspectLinuxDescendants(remaining);
+        remaining.clear();
+        const changed = observed.find((entry) => !entry.identityMatches);
+        if (changed !== undefined) {
+          await this.receipt.record("remainingCapturedPid", changed);
+          throw new Error(
+            "captured descendant PID remains or changed identity; cleanup unverified",
+          );
+        }
+        if (observed.length === 0) break;
+        if (Date.now() >= descendantDeadline) {
+          for (const entry of observed) {
+            await this.receipt.record("remainingCapturedPid", entry);
+          }
+          throw new Error(
+            "captured descendant PID remains or changed identity; cleanup unverified",
+          );
+        }
+        for (const entry of observed) {
+          const expected = this.descendants.get(entry.pid);
+          if (expected !== undefined) remaining.set(entry.pid, expected);
+        }
         await setTimeout(100);
-        remaining = await command("/bin/ps", ["-p", String(pid), "-o", "lstart=,comm="]);
       }
-      if (remaining.exit === 0) {
-        await this.receipt.record("remainingCapturedPid", {
-          pid,
-          identityMatches: remaining.stdout.trim() === identity.trim(),
-        });
-        throw new Error("captured descendant PID remains or changed identity; cleanup unverified");
+    } else {
+      for (const [pid, identity] of this.descendants) {
+        let remaining = await command("/bin/ps", ["-p", String(pid), "-o", "lstart=,comm="]);
+        while (
+          remaining.exit === 0 &&
+          remaining.stdout.trim() === identity.trim() &&
+          Date.now() < descendantDeadline
+        ) {
+          await setTimeout(100);
+          remaining = await command("/bin/ps", ["-p", String(pid), "-o", "lstart=,comm="]);
+        }
+        if (remaining.exit === 0) {
+          await this.receipt.record("remainingCapturedPid", {
+            pid,
+            identityMatches: remaining.stdout.trim() === identity.trim(),
+          });
+          throw new Error(
+            "captured descendant PID remains or changed identity; cleanup unverified",
+          );
+        }
       }
     }
     await this.receipt.record("processStopped", {

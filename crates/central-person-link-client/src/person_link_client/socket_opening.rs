@@ -29,7 +29,10 @@ impl PersonLinkClient {
             .await;
         if matches!(
             opened,
-            Err(PersonLinkError::MintRefused(StatusCode::UNAUTHORIZED))
+            Err(PersonLinkError::MintRefused {
+                status: StatusCode::UNAUTHORIZED,
+                ..
+            })
         ) {
             // Sign-in refused the saved access token before its expiry. Replace it
             // once; a second refusal is returned rather than looped.
@@ -76,6 +79,7 @@ impl PersonLinkClient {
                         &self.http,
                         &self.target,
                         clock,
+                        deadline,
                         CliMintAttempt::Initial,
                         Some(machine),
                     )
@@ -84,7 +88,10 @@ impl PersonLinkClient {
             };
             let (grant, result) = mint(grant).await;
             let upgrade = match result {
-                Err(PersonLinkError::MintRefused(StatusCode::UNAUTHORIZED)) => {
+                Err(PersonLinkError::MintRefused {
+                    status: StatusCode::UNAUTHORIZED,
+                    ..
+                }) => {
                     let fresh = self
                         .fleet_access(
                             deadline,
@@ -129,7 +136,7 @@ impl PersonLinkClient {
         }
         timeout_at(clock, deadline, async {
             let credential = grant
-                .mint_cli_upgrade(&self.http, &self.target, clock, attempt)
+                .mint_cli_upgrade(&self.http, &self.target, clock, deadline, attempt)
                 .await?;
             if clock.monotonic_now() >= deadline {
                 return Err(PersonLinkError::Deadline);

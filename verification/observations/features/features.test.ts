@@ -32,6 +32,7 @@ import {
   type RouterCli,
 } from "./router-cli.ts";
 import {
+  askAgain,
   closeSessionArguments,
   finishedTurn,
   startAndAsk,
@@ -227,6 +228,41 @@ void test("unfinished and unexpected turns name the operation, reason or kind", 
     message: "unexpected turn answer: offline",
   });
   assert.throws(() => finishedTurn(null), { message: "unexpected turn answer: unknown answer" });
+});
+
+void test("providerSteered needs a real turn ending before it can return an answer", async (t) => {
+  let now = 0;
+  t.mock.method(runtimeClock, "monotonicNow", (): number => now);
+  t.mock.method(runtimeClock, "delay", (ms: number): Promise<void> => {
+    now += ms;
+    return Promise.resolve();
+  });
+  const target = { ...session, endpoint: { ...session.endpoint, endpointId: "claude-local" } };
+  const detail = { kind: "providerSteered", turnApprover: { humanId: "approver" } };
+  const answer = { kind: "completed", operationId: "op", target, settlement: { target, detail } };
+  assert.throws(() => finishedTurn(answer), /unexpected turn answer: completed/u);
+
+  const cli = stubCli(() => answer);
+  const snapshot = { kind: "snapshotEnd", cursor: { epoch: 7, afterSequence: 0 } };
+  const input = { turnId: "turn", inputId: "steer" };
+  const item = { itemId: "reply", kind: { kind: "agentMessage" }, text: "sent" };
+  const outcome = { kind: "ended", stop_reason: "endTurn" };
+  const events = [
+    snapshot,
+    { sequence: 1, event: { kind: "inputAccepted", ...input } },
+    { sequence: 2, event: { kind: "itemStarted", item } },
+    { sequence: 3, event: { kind: "turnEnded", turnId: "turn", outcome } },
+  ];
+  const page = (events: unknown[]): string =>
+    JSON.stringify({ events, endReason: "deadlineReached" });
+  cli.text = () => Promise.resolve(page(events));
+  assert.deepEqual(await askAgain(cli, target, "send", 1), { session: target, answer: "sent" });
+
+  cli.text = () => Promise.resolve(page([snapshot]));
+  await assert.rejects(
+    askAgain(cli, target, "send", 1),
+    /the steered turn did not finish within 1 s/u,
+  );
 });
 
 void test("failed starts close a known session and preserve the original failure", async () => {

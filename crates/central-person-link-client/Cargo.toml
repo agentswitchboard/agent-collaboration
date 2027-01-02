@@ -58,6 +58,7 @@ collaboration-central-core = { path = "../collaboration-central-core", version =
 collaboration-central-tokio = { path = "../collaboration-central-tokio", version = "0.1.158", features = ["test-support"] }
 fleet-contracts.workspace = true
 fleet-runtime = { workspace = true, features = ["test-support"] }
+log-capture-test-support.workspace = true
 outbound-tls-peer-test-support.workspace = true
 reach-test-support.workspace = true
 router-clock = { workspace = true, features = ["test-support"] }

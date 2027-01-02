@@ -22,6 +22,10 @@ pub struct Surface {
     /// Runs once, right after a line was typed without its Enter.
     pub after_line: Option<Box<dyn FnOnce() + Send>>,
     pub descendant: bool,
+    /// When set, returned verbatim by `with_ancestors` instead of `[caller, pid]`.
+    pub ancestors: Option<Vec<i32>>,
+    /// When set, returned by `ProcessIncarnationPort::router_pid`.
+    pub router_pid: Option<i32>,
     pub pid: i32,
     pub started: Option<i64>,
     pub uid: u32,
@@ -57,6 +61,8 @@ impl Default for Surface {
             admitted_only: None,
             after_line: None,
             descendant: true,
+            ancestors: None,
+            router_pid: None,
             pid: BOUND_PID,
             started: Some(1234),
             uid: 501,
@@ -119,6 +125,9 @@ impl ProcessIncarnationPort for FakeRex {
     fn owner_uid(&self) -> u32 {
         501
     }
+    fn router_pid(&self) -> Option<i32> {
+        self.state().router_pid
+    }
     fn started_at(&self, _: i32) -> BoxFuture<'_, ProcessStart> {
         let mut state = self.state();
         state.calls.push("ps");
@@ -130,11 +139,14 @@ impl ProcessIncarnationPort for FakeRex {
     }
     fn with_ancestors(&self, caller: i32) -> BoxFuture<'_, Vec<i32>> {
         let state = self.state();
-        Box::pin(std::future::ready(if state.descendant {
+        let chain = if let Some(ancestors) = &state.ancestors {
+            ancestors.clone()
+        } else if state.descendant {
             vec![caller, state.pid]
         } else {
             vec![caller]
-        }))
+        };
+        Box::pin(std::future::ready(chain))
     }
 }
 impl OpenChatPort for FakeRex {
