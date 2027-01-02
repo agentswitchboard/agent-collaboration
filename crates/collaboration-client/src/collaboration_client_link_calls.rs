@@ -31,8 +31,8 @@ use switchboard_workspace_ports::work_trail_write_tools::{
     ProposeOwnerDecisionArguments, WorkTrailAddArguments,
 };
 use switchboard_workspace_ports::workspace_list_tools::{
-    AreaListArguments, PostListArguments, PostSearchArguments, ThreadListArguments,
-    WorkTrailShowArguments, WorkspaceListArguments,
+    AreaListArguments, PostListArguments, PostSearchArguments, ProjectListArguments,
+    ThreadListArguments, WorkTrailShowArguments, WorkspaceListArguments,
 };
 use switchboard_workspace_ports::workspace_tools::{
     PostShowArguments, ProjectShowArguments, ThreadShowArguments,
@@ -185,6 +185,14 @@ impl CollaborationClient {
         arguments: AreaListArguments,
     ) -> Result<LinkToolOutput, ClientError> {
         self.link_call("area_list", &arguments).await
+    }
+
+    /// Lists one page of an area's projects; a refusal arrives as the same typed output.
+    pub async fn project_list(
+        &self,
+        arguments: ProjectListArguments,
+    ) -> Result<LinkToolOutput, ClientError> {
+        self.link_call("project_list", &arguments).await
     }
 
     /// Creates one area in Central at once; a refusal arrives as the same typed output.

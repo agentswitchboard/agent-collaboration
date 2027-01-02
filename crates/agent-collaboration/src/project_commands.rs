@@ -2,6 +2,7 @@
 use std::ffi::OsString;
 
 use clap::{Args, Parser, Subcommand};
+use collaboration_client::switchboard_workspace_ports::workspace_list_tools::ProjectListArguments;
 use collaboration_client::switchboard_workspace_ports::workspace_tools::{
     ProjectId, ProjectShowArguments, WorkspaceId,
 };
@@ -14,6 +15,7 @@ use collaboration_client::switchboard_workspace_ports::link_tool_result::LinkToo
 
 use crate::link_command::LinkCommand;
 use crate::link_command_runner::{LinkCommandOptions, run_link_call};
+use crate::list_page_arguments::ListPageArguments;
 use crate::work_status_argument::parse_work_status;
 
 /// The project commands this build carries; every other `project` subcommand stays retired.
@@ -21,6 +23,10 @@ pub(crate) const PROJECT_COMMANDS: &[LinkCommand] = &[
     LinkCommand {
         verb: "show",
         removed_inputs: ProjectShowArguments::REMOVED_INPUTS,
+    },
+    LinkCommand {
+        verb: "list",
+        removed_inputs: ProjectListArguments::REMOVED_INPUTS,
     },
     LinkCommand {
         verb: "create",
@@ -53,6 +59,8 @@ struct ProjectArguments {
 enum ProjectCommand {
     /// Read one project from Central.
     Show(ShowArguments),
+    /// List one page of an area's projects.
+    List(ListArguments),
     /// Create one project in an area of a workspace.
     Create(CreateArguments),
     /// Retitle one project, and replace its description when one is given.
@@ -66,6 +74,17 @@ struct ShowArguments {
     #[arg(long)]
     workspace_id: WorkspaceId,
     project_id: ProjectId,
+}
+
+#[derive(Args)]
+struct ListArguments {
+    #[arg(long)]
+    workspace_id: WorkspaceId,
+    /// The area whose projects to list; find it with `area list`.
+    #[arg(long)]
+    area_id: AreaId,
+    #[command(flatten)]
+    page: ListPageArguments,
 }
 
 #[derive(Args)]
@@ -134,6 +153,17 @@ pub(crate) fn run_project_command(arguments: Vec<OsString>) -> i32 {
                 project_id: show.project_id,
             },
             |client, input| async move { client.project_show(input).await },
+        ),
+        ProjectCommand::List(list) => run_link_call(
+            args.options,
+            |caller_session_id| ProjectListArguments {
+                caller_session_id,
+                workspace_id: list.workspace_id,
+                area_id: list.area_id,
+                cursor: list.page.cursor(),
+                limit: list.page.limit(),
+            },
+            |client, input| async move { client.project_list(input).await },
         ),
         ProjectCommand::Create(create) => run_link_call(
             args.options,

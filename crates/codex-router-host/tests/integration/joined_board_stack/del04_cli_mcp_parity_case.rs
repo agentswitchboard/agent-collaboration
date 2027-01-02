@@ -1,8 +1,8 @@
 //! DEL-04. Run the same journey on MCP alone and with the compiled CLI as first writer.
 use collaboration_client::{
     central_tool_port::{
-        ChangeEvent, ItemRef, ItemView, LinkRefusal, RefusalReason, ReplyPayload, RequestStatus,
-        WorkspaceAnswer, WorkspaceResult,
+        ChangeEvent, ItemRef, ItemView, LinkRefusal, MessageCallerRefusal, RefusalReason,
+        ReplyPayload, RequestStatus, WorkspaceAnswer, WorkspaceResult,
     },
     switchboard_workspace_ports::link_tool_result::{LinkToolOutput, LinkToolResult},
 };
@@ -210,7 +210,7 @@ async fn journey(case: u8) {
         assert!(posts.text.contains(BODY));
     }
     check_inbox(&mut board, a, b, p1, p2).await;
-    check_log(&board).await;
+    check_log(&board, area).await;
     board.stack.close().await;
 }
 
@@ -283,8 +283,65 @@ async fn check_inbox(board: &mut Board, a: &str, b: &str, p1: u64, p2: u64) {
     board.inbox(Some(a), &[], newer).await;
 }
 
-async fn check_log(board: &Board) {
-    let project = board.stack.project.as_str();
+async fn project_page(board: &Board, area: &str) -> LinkToolOutput {
+    let args = [
+        "project",
+        "list",
+        "--area-id",
+        area,
+        "--order",
+        "oldest-first",
+        "--limit",
+        "20",
+    ];
+    let params = json!({"areaId":area,"cursor":{"order":"oldestFirst"},"limit":20});
+    let unknown = "board-unknown";
+    let refused =
+        mcp_workspace_call(&board.stack, unknown, "project_list", params.clone(), true).await;
+    if board.case == COMPILED {
+        assert_refusal_parity(&board.stack, unknown, &args, &refused).await;
+    }
+    assert_eq!(
+        decode(refused).result,
+        LinkToolResult::Refused {
+            code: LinkRefusal::Caller {
+                reason: MessageCallerRefusal::UnknownSession
+            }
+        }
+    );
+    board.read(AUTHOR, &args, "project_list", params).await
+}
+
+async fn check_log(board: &Board, area: &str) {
+    let empty_area = created(
+        board
+            .raw(
+                AUTHOR,
+                29,
+                "area_create",
+                json!({"name":"Planning","description":"No projects yet"}),
+            )
+            .await,
+        "area",
+    );
+    let empty = project_page(board, &empty_area).await;
+    assert!(
+        matches!(done(&empty), WorkspaceAnswer::Page { items, next_cursor: None } if items.is_empty())
+    );
+    let projects = project_page(board, area).await;
+    let WorkspaceAnswer::Page {
+        items,
+        next_cursor: None,
+    } = done(&projects)
+    else {
+        panic!("{projects:?}")
+    };
+    let [ItemView::Project(row)] = items.as_slice() else {
+        panic!("{items:?}")
+    };
+    assert_eq!(row.area_id.as_str(), area);
+    assert_eq!(row.title.as_str(), "Release 0.2");
+    let project = row.project_id.as_str();
     let tool = "work_trail_add";
     let setup = json!({"projectId":project,"title":"Build"});
     let delivery = created(
@@ -398,17 +455,25 @@ async fn check_log(board: &Board) {
     }
     let entries = rows(
         &board.stack,
-        "SELECT json_array(entry_id,category,status,superseded_by_entry_id,deliverable_id,body)
+        "SELECT json_array(entry_id,category,status,superseded_by_entry_id,deliverable_id,body,project_id)
         FROM workspace_work_log_entries ORDER BY created_position",
     )
     .await;
     assert_eq!(
         entries,
         [
-            json!([e1, "decisionAgent", "superseded", e2, delivery, body]),
-            json!([e2, "log", "current", null, null, "Follow-up log"]),
-            json!([e3, "log", "current", null, null, "Untagged"]),
-            json!([e4, "log", "current", null, null, "Untagged"])
+            json!([
+                e1,
+                "decisionAgent",
+                "superseded",
+                e2,
+                delivery,
+                body,
+                project
+            ]),
+            json!([e2, "log", "current", null, null, "Follow-up log", project]),
+            json!([e3, "log", "current", null, null, "Untagged", project]),
+            json!([e4, "log", "current", null, null, "Untagged", project])
         ]
     );
     let tags = rows(

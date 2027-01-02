@@ -27,9 +27,8 @@ fn retired_cancel_tools_and_cli_commands_are_absent() {
     assert!(tools.iter().any(|tool| tool.name == "conversation_cancel"));
 }
 
-/// The old board's tools. `project_update` left this list when the Central-backed tool of that
-/// name took it (board-tools DEL-05); its old inputs are refused as invalid arguments.
-const RETIRED_BOARD_TOOLS: [&str; 78] = [
+/// Central now serves `project_update` and `project_list` with their current inputs.
+const RETIRED_BOARD_TOOLS: [&str; 77] = [
     "request_effects",
     "workstream_create",
     "workstream_rename",
@@ -95,7 +94,6 @@ const RETIRED_BOARD_TOOLS: [&str; 78] = [
     "board_close",
     "board_archive",
     "project_claim",
-    "project_list",
     "thread_unresolve",
     "thread_watch",
     "thread_unwatch",
@@ -257,14 +255,14 @@ async fn a_retired_tool_gets_the_ordinary_unknown_tool_answer_on_every_endpoint(
 fn catalog_has_complete_unique_tools_with_resolvable_schemas() {
     let tools = CollaborationMcpServer::every_endpoint_tools();
     // Includes workspace_sessions_list on the session endpoint.
-    assert_eq!(tools.len(), 124);
+    assert_eq!(tools.len(), 125);
     let mut names = tools
         .iter()
         .map(|tool| tool.name.as_ref())
         .collect::<Vec<_>>();
     names.sort_unstable();
     names.dedup();
-    assert_eq!(names.len(), 124);
+    assert_eq!(names.len(), 125);
     for (name, description) in switchboard_coordination_ports::wake_tools::WAKE_TOOLS
         .into_iter()
         .chain(switchboard_coordination_ports::schedule_tools::SCHEDULE_TOOLS)
@@ -310,6 +308,7 @@ fn catalog_has_complete_unique_tools_with_resolvable_schemas() {
     assert!(names.contains(&"message_inbox"));
     assert!(names.contains(&"thread_show"));
     assert!(names.contains(&"project_show"));
+    assert!(names.contains(&"project_list"));
     assert!(names.contains(&"project_create"));
     assert!(names.contains(&"post_show"));
     assert!(names.contains(&"thread_list"));
@@ -418,7 +417,7 @@ async fn real_tools_list_reports_input_and_output_bytes_separately() {
         output_bytes += serde_json::to_vec(&tool["outputSchema"]).unwrap().len();
         jsonschema::validator_for(&tool["inputSchema"]).expect("all local references resolve");
     }
-    assert_eq!(tools.len(), 124);
+    assert_eq!(tools.len(), 125);
     println!(
         "tools={} input_bytes={input_bytes} output_bytes={output_bytes}",
         tools.len()

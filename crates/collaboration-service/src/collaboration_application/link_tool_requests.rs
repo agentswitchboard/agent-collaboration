@@ -24,8 +24,8 @@ use switchboard_workspace_ports::work_item_write_tools::{
 };
 use switchboard_workspace_ports::work_trail_write_tools::WorkTrailAddArguments;
 use switchboard_workspace_ports::workspace_list_tools::{
-    AreaListArguments, PostListArguments, PostSearchArguments, ThreadListArguments,
-    WorkTrailShowArguments, WorkspaceListArguments,
+    AreaListArguments, PostListArguments, PostSearchArguments, ProjectListArguments,
+    ThreadListArguments, WorkTrailShowArguments, WorkspaceListArguments,
 };
 use switchboard_workspace_ports::workspace_tools::{
     PostShowArguments, ProjectShowArguments, ThreadShowArguments, WorkspaceId,
@@ -229,6 +229,20 @@ pub(super) fn area_list_request(input: AreaListArguments) -> WorkspaceRequest {
         WorkspaceOperation::List {
             query: ListQuery::Areas {
                 include_archived: input.include_archived,
+            },
+            cursor: input.cursor,
+            limit: input.limit,
+        },
+    )
+}
+
+/// `project_list`: one List of the area's projects.
+pub(super) fn project_list_request(input: ProjectListArguments) -> WorkspaceRequest {
+    workspace_read(
+        input.workspace_id,
+        WorkspaceOperation::List {
+            query: ListQuery::Projects {
+                area_id: input.area_id,
             },
             cursor: input.cursor,
             limit: input.limit,

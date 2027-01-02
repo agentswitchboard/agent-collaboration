@@ -61,7 +61,8 @@ async fn each_endpoint_lists_only_its_group_s_tools() {
     // Includes workspace_sessions_list on the session endpoint.
     assert_eq!(session.len(), 46, "{session:?}");
     assert_eq!(coordination.len(), 35, "{coordination:?}");
-    assert_eq!(workspace.len(), 43, "{workspace:?}");
+    assert_eq!(workspace.len(), 44, "{workspace:?}");
+    assert!(workspace.contains("project_list"));
     assert_eq!(
         coordination,
         [

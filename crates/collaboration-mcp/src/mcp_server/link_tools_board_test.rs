@@ -307,6 +307,69 @@ async fn area_list_refuses_removed_invalid_and_unadmitted_input_before_central()
     .await;
 }
 
+#[tokio::test]
+async fn project_list_is_a_success_only_for_central_s_done_answer() {
+    let page = json!({"kind":"done","answer":{"kind":"page","items":[{"kind":"project","item":{
+        "projectId":THREAD,"areaId":AREA,"title":"Release 0.2","description":"Ship it",
+        "status":"open","lead":REQUEST}}],"nextCursor":null}});
+    assert_success_only_for_done(
+        "project_list",
+        with(&area_args(), "areaId", json!(AREA)),
+        &page,
+        &format!(
+            "Items on this page: 1\n\nProject: Release 0.2\nStatus: open\nProject ID: {THREAD}\nArea ID: {AREA}\nLead: {REQUEST}\nDescription: Ship it\n\nNo more items"
+        ),
+        CentralToolPayload::Workspace(WorkspaceRequest {
+            request_id: None,
+            workspace_id: Some(WORKSPACE.parse().unwrap()),
+            operation: WorkspaceOperation::List {
+                query: ListQuery::Projects {
+                    area_id: AREA.parse().unwrap(),
+                },
+                cursor: ListCursor::start(ListOrder::OldestFirst),
+                limit: PageLimit::try_from(20).unwrap(),
+            },
+        }),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn project_list_refuses_removed_invalid_and_unadmitted_input_before_central() {
+    let args = with(&area_args(), "areaId", json!(AREA));
+    assert_refused_before_central(
+        "project_list",
+        vec![
+            (
+                with(&args, "protocolVersion", json!(1)),
+                json!({"kind":"removedInput","field":"protocolVersion"}),
+            ),
+            (
+                with(&args, "rangeTop", json!(9)),
+                json!({"kind":"removedInput","field":"rangeTop"}),
+            ),
+            (
+                without(&args, "workspaceId"),
+                json!({"kind":"invalidArguments"}),
+            ),
+            (without(&args, "areaId"), json!({"kind":"invalidArguments"})),
+            (
+                with(&args, "areaId", json!("bad")),
+                json!({"kind":"invalidArguments"}),
+            ),
+            (
+                with(&args, "limit", json!(0)),
+                json!({"kind":"invalidArguments"}),
+            ),
+            (
+                with(&args, "callerSessionId", json!("someone-else")),
+                json!({"kind":"caller","reason":"unknownSession"}),
+            ),
+        ],
+    )
+    .await;
+}
+
 fn trail_args() -> Value {
     json!({"callerSessionId":READER,"workspaceId":WORKSPACE,"projectId":AREA,
         "category":"decisionAgent","body":"Chose the outbox","tags":["decision"],
