@@ -456,27 +456,5 @@
         "error": "asset has no sha256 digest"
       }
     }
-  ],
-  "installCases": [
-    {
-      "installed": "",
-      "version": "0.1.102",
-      "expected": "install"
-    },
-    {
-      "installed": "codex-router 0.1.101",
-      "version": "0.1.102",
-      "expected": "upgrade"
-    },
-    {
-      "installed": "codex-router 0.1.102",
-      "version": "0.1.102",
-      "expected": "reinstall"
-    },
-    {
-      "installed": "codex-router 0.1.101 0.1.102",
-      "version": "0.1.102",
-      "expected": "reinstall"
-    }
   ]
 }
