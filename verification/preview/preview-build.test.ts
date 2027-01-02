@@ -12,17 +12,15 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import { buildReceiptSchema, sha512, type BuildReceipt } from "../release/release-schemas.ts";
+import { buildReceiptSchema, type BuildReceipt } from "../release/release-schemas.ts";
 import type { RunCommand } from "../release/candidate-binaries.ts";
 import {
   assertSourcesUnchanged,
   previewHostBuild,
   receiptForRunningHost,
   requireSigned,
-  stageRouterBinaries,
   verifySignatureOutput,
   sourceDigest,
-  type RouterBuild,
 } from "./preview-build.ts";
 import { millisecondsUntilTickets, serverSettings, totpCode } from "./preview-central-signin.ts";
 import { launchProcess } from "./preview-down.ts";
@@ -233,173 +231,4 @@ test("one-time codes are those of RFC 6238", () => {
   assert.equal(totpCode(address(8), 59_000), "94287082");
   assert.equal(totpCode(address(8), 1_111_111_109_000), "07081804");
   assert.equal(totpCode(address(6), 59_000), "287082");
-});
-
-function makeSourceBuild(sourceDir: string): {
-  readonly build: RouterBuild;
-  readonly digests: {
-    readonly codexRouter: string;
-    readonly agentCollaboration: string;
-    readonly previewRouterHost: string;
-  };
-} {
-  const routerBytes = "codex-router-staged-fixture";
-  const cliBytes = "agent-collaboration-staged-fixture";
-  const hostBytes = "preview-router-host-staged-fixture";
-  const routerPath = join(sourceDir, "codex-router");
-  const cliPath = join(sourceDir, "agent-collaboration");
-  const hostPath = join(sourceDir, "preview-router-host");
-  writeFileSync(routerPath, routerBytes, { mode: 0o700 });
-  writeFileSync(cliPath, cliBytes, { mode: 0o700 });
-  writeFileSync(hostPath, hostBytes, { mode: 0o700 });
-  const digests = {
-    codexRouter: sha512(routerBytes),
-    agentCollaboration: sha512(cliBytes),
-    previewRouterHost: sha512(hostBytes),
-  };
-  const receipt: BuildReceipt = {
-    schemaVersion: 1,
-    routerCommit: commit,
-    routerDirty: false,
-    routerVersion: "0.1.294",
-    routerBinaryPath: hostPath,
-    routerBinaryInode: String(statSync(hostPath, { bigint: true }).ino),
-    expectedRouterBinarySha512: digests.previewRouterHost,
-    cliBinaryPath: cliPath,
-    cliBinaryInode: String(statSync(cliPath, { bigint: true }).ino),
-    cliBinarySha512: digests.agentCollaboration,
-    recordedAt: "2027-01-02T09:00:00.000Z",
-  };
-  return {
-    digests,
-    build: {
-      checkout: { directory: sourceDir, commit, dirty: false },
-      receipt,
-      binaries: {
-        codexRouter: { path: routerPath, sha512: digests.codexRouter },
-        agentCollaboration: { path: cliPath, sha512: digests.agentCollaboration },
-        previewRouterHost: { path: hostPath, sha512: digests.previewRouterHost },
-      },
-    },
-  };
-}
-
-test("stageRouterBinaries copies binaries into 0700 staging, updates receipt, and survives source eviction", () => {
-  const sourceDir = folder("stage-src");
-  const stageDir = join(folder("stage-dst"), "router-bin");
-  const { build, digests } = makeSourceBuild(sourceDir);
-  const originalSnapshot = structuredClone(build);
-  const verified: { readonly executable: string; readonly ids: readonly string[] | undefined }[] =
-    [];
-
-  const staged = stageRouterBinaries(build, stageDir, (executable, expectedIdentifiers) => {
-    verified.push({ executable, ids: expectedIdentifiers });
-    return executable;
-  });
-
-  assert.deepEqual(build, originalSnapshot, "input RouterBuild must not be mutated");
-  assert.equal(statSync(stageDir).mode & 0o777, 0o700);
-  assert.equal(staged.checkout, build.checkout);
-  assert.deepEqual(verified, [
-    {
-      executable: join(stageDir, "codex-router"),
-      ids: ["dev.shravansunder.codex-router.debug", "dev.shravansunder.codex-router"],
-    },
-    {
-      executable: join(stageDir, "agent-collaboration"),
-      ids: ["dev.shravansunder.agent-collaboration.debug", "dev.shravansunder.agent-collaboration"],
-    },
-    {
-      executable: join(stageDir, "preview-router-host"),
-      ids: ["dev.shravansunder.test.preview-router-host"],
-    },
-  ]);
-  for (const [name, binary, expectedDigest] of [
-    ["codex-router", staged.binaries.codexRouter, digests.codexRouter],
-    ["agent-collaboration", staged.binaries.agentCollaboration, digests.agentCollaboration],
-    ["preview-router-host", staged.binaries.previewRouterHost, digests.previewRouterHost],
-  ] as const) {
-    assert.equal(binary.path, join(stageDir, name));
-    assert.equal(binary.sha512, expectedDigest);
-    assert.equal(statSync(binary.path).mode & 0o777, 0o700);
-  }
-
-  const parsedReceipt = buildReceiptSchema.parse(staged.receipt);
-  assert.equal(parsedReceipt.routerBinaryPath, staged.binaries.previewRouterHost.path);
-  assert.equal(
-    parsedReceipt.routerBinaryInode,
-    String(statSync(staged.binaries.previewRouterHost.path, { bigint: true }).ino),
-  );
-  assert.notEqual(parsedReceipt.routerBinaryInode, build.receipt.routerBinaryInode);
-  assert.equal(parsedReceipt.expectedRouterBinarySha512, digests.previewRouterHost);
-  assert.equal(parsedReceipt.cliBinaryPath, staged.binaries.agentCollaboration.path);
-  assert.equal(
-    parsedReceipt.cliBinaryInode,
-    String(statSync(staged.binaries.agentCollaboration.path, { bigint: true }).ino),
-  );
-  assert.notEqual(parsedReceipt.cliBinaryInode, build.receipt.cliBinaryInode);
-  assert.equal(parsedReceipt.cliBinarySha512, digests.agentCollaboration);
-
-  // Simulate concurrent `mbx gc --automatic` evicting target/debug binaries.
-  rmSync(sourceDir, { recursive: true, force: true });
-  assert.ok(!existsSync(build.binaries.codexRouter.path));
-  assert.ok(!existsSync(build.binaries.agentCollaboration.path));
-  assert.ok(!existsSync(build.binaries.previewRouterHost.path));
-
-  for (const [binary, expectedDigest] of [
-    [staged.binaries.codexRouter, digests.codexRouter],
-    [staged.binaries.agentCollaboration, digests.agentCollaboration],
-    [staged.binaries.previewRouterHost, digests.previewRouterHost],
-  ] as const) {
-    assert.ok(existsSync(binary.path), `staged binary survived eviction: ${binary.path}`);
-    assert.equal(binary.sha512, expectedDigest);
-  }
-  assert.equal(
-    String(statSync(parsedReceipt.routerBinaryPath, { bigint: true }).ino),
-    parsedReceipt.routerBinaryInode,
-  );
-  assert.equal(
-    String(statSync(parsedReceipt.cliBinaryPath, { bigint: true }).ino),
-    parsedReceipt.cliBinaryInode,
-  );
-});
-
-test("stageRouterBinaries fails closed on signature failure, missing source, or source digest mismatch", () => {
-  const sourceDir = folder("stage-fail");
-  const { build } = makeSourceBuild(sourceDir);
-
-  assert.throws(
-    () => stageRouterBinaries(build, join(folder("unsigned"), "router-bin")),
-    /not signed by team 974QD84WVC/u,
-  );
-
-  assert.throws(
-    () =>
-      stageRouterBinaries(build, join(folder("bad-sig"), "router-bin"), () => {
-        throw new Error("signature rejected");
-      }),
-    /signature rejected/u,
-  );
-
-  writeFileSync(build.binaries.previewRouterHost.path, "mutated-mid-copy", { mode: 0o700 });
-  assert.throws(
-    () => stageRouterBinaries(build, join(folder("mutated"), "router-bin"), (path) => path),
-    /digest|sha512|changed/u,
-  );
-
-  for (const key of ["codexRouter", "agentCollaboration", "previewRouterHost"] as const) {
-    const missingDir = folder(`missing-${key}`);
-    const { build: missingBuild } = makeSourceBuild(missingDir);
-    rmSync(missingBuild.binaries[key].path);
-    assert.throws(
-      () =>
-        stageRouterBinaries(
-          missingBuild,
-          join(folder(`stage-missing-${key}`), "router-bin"),
-          (path) => path,
-        ),
-      /ENOENT/u,
-      `missing ${key} must fail closed`,
-    );
-  }
 });

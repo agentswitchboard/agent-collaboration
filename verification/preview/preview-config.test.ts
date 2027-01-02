@@ -1,9 +1,18 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { requireDurablePlace } from "./preview-accounts.ts";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { requireDurablePlace, requireSeparatePlace } from "./preview-accounts.ts";
 import { reportedAddresses } from "./preview-report.ts";
 import { addressesSchema } from "./preview-schemas.ts";
 import { liveProviders } from "./preview-providers.ts";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import {
@@ -202,6 +211,8 @@ test("requireDurablePlace rejects ephemeral temporary roots and symlinks while a
     "/private/var/tmp",
     "/private/var/tmp/sb-root",
     "/System/Volumes/Data/private/tmp/sb-root",
+    tmpdir(),
+    join(tmpdir(), "sb-root"),
     ...(process.platform === "darwin" ? ["/private/TMP/sb-root"] : []),
     linkToTmp,
     join(linkToTmp, "nested"),
@@ -211,21 +222,30 @@ test("requireDurablePlace rejects ephemeral temporary roots and symlinks while a
     assert.throws(() => requireDurablePlace(ephemeral), /ephemeral temporary storage/u, ephemeral);
   }
 
-  // Also test live and dangling symlink resolution against a sibling ephemeral root so it stays
-  // independent of whether the repository checkout itself lives under /tmp.
+  // Also test live, dangling, and relative dangling symlinks inside a symlinked parent against a
+  // sibling ephemeral root so resolution is verified even if the checkout itself lives under /tmp.
   const customEphemeral = join(scratchBase, "ephemeral");
   const customHolder = join(scratchBase, "holder");
+  const deepParent = join(customHolder, "deep", "nested");
+  const shortParentLink = join(scratchBase, "short-parent");
   mkdirSync(customEphemeral, { mode: 0o700 });
-  mkdirSync(customHolder, { mode: 0o700 });
+  mkdirSync(deepParent, { recursive: true, mode: 0o700 });
+  symlinkSync(deepParent, shortParentLink);
   const customLiveLink = join(customHolder, "live-link");
   const customDanglingLink = join(customHolder, "dangling-link");
+  const relDanglingInDeep = join(deepParent, "rel-dangling");
   symlinkSync(customEphemeral, customLiveLink);
   symlinkSync(join(customEphemeral, "missing-leaf"), customDanglingLink);
+  // From deepParent (<base>/holder/deep/nested), ../../../ephemeral/missing points into customEphemeral,
+  // whereas resolving against unresolved shortParentLink (<base>/short-parent) would overshoot!
+  symlinkSync("../../../ephemeral/missing-leaf", relDanglingInDeep);
   for (const target of [
     customLiveLink,
     join(customLiveLink, "nested"),
     customDanglingLink,
     join(customDanglingLink, "nested"),
+    join(shortParentLink, "rel-dangling"),
+    join(shortParentLink, "rel-dangling", "child"),
   ]) {
     assert.throws(
       () => requireDurablePlace(target, [customEphemeral]),
@@ -242,6 +262,21 @@ test("requireDurablePlace rejects ephemeral temporary roots and symlinks while a
   );
   assert.equal(requireDurablePlace("/tmp-durable/root"), "/tmp-durable/root");
   assert.equal(requireDurablePlace(existingDurableDir), realpathSync(existingDurableDir));
+
+  // Permission errors in requireSeparatePlace and requireDurablePlace must fail closed (NB3).
+  if (process.getuid?.() !== 0) {
+    const locked = join(scratchBase, "locked-dir");
+    mkdirSync(locked, { mode: 0o700 });
+    const inner = join(locked, "child");
+    mkdirSync(inner, { mode: 0o700 });
+    chmodSync(locked, 0o000);
+    try {
+      assert.throws(() => requireSeparatePlace(inner), { code: "EACCES" });
+      assert.throws(() => requireDurablePlace(inner, [customEphemeral]), { code: "EACCES" });
+    } finally {
+      chmodSync(locked, 0o700);
+    }
+  }
 });
 
 test("validatedSettings rejects ephemeral paths and symlinks across all durable options and accepts durable ones", (context) => {
@@ -298,6 +333,7 @@ test("validatedSettings rejects ephemeral paths and symlinks across all durable 
       "/tmp/sb-bad",
       "/private/tmp/sb-bad",
       "/var/tmp/sb-bad",
+      join(tmpdir(), "sb-bad"),
       ephemeralTarget,
       linkToExistingTmp,
       linkToDanglingTmp,

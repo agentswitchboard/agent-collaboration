@@ -1,7 +1,7 @@
 import { configPath, readSettings, saveSettings, withSettings } from "./preview-config.ts";
 import { restartMac } from "./preview-restart.ts";
 import { automaticWalk, runWalkCommand, withInterruptSignal } from "./preview-tui-command.ts";
-import { existsSync, mkdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { z } from "zod";
@@ -19,9 +19,11 @@ import { initializeRoot, requireDurablePlace, signInInstructions } from "./previ
 import { requiredChecksForCheckouts } from "./preview-required.ts";
 import {
   buildRouter,
+  defaultRouterStageCacheRoot,
   findWebsite,
   saveBuildReceipt,
   stageRouterBinaries,
+  type VerifySigned,
 } from "./preview-build.ts";
 import {
   lockCentral,
@@ -154,10 +156,10 @@ interface Candidate {
 }
 
 export interface PreviewOverrides {
-  readonly routerStageDir?: string;
+  readonly routerStageCacheRoot?: string;
   readonly findWebsite?: typeof findWebsite;
   readonly buildRouter?: typeof buildRouter;
-  readonly verifySigned?: Parameters<typeof stageRouterBinaries>[2];
+  readonly verifySigned?: VerifySigned;
   readonly newCentralRoot?: typeof newCentralRoot;
   readonly initializeCentral?: typeof initializeCentral;
 }
@@ -185,8 +187,8 @@ export function prepareCandidate(
     reuseBuilt: options["reuse-built"] === true,
     allowDirty,
   });
-  const stageDir = deps.routerStageDir ?? join(stateDirectory, "router-bin");
-  const staged = stageRouterBinaries(router, stageDir, deps.verifySigned);
+  const cacheRoot = deps.routerStageCacheRoot ?? defaultRouterStageCacheRoot();
+  const staged = stageRouterBinaries(router, cacheRoot, { verifySigned: deps.verifySigned });
   saveBuildReceipt(stateDirectory, staged.receipt);
   return {
     checkouts: {
@@ -203,6 +205,10 @@ export function prepareCandidate(
 async function up(options: Options, requested: string): Promise<ReadyState> {
   const startedAt = new Date(runtimeClock.wallNow()).toISOString();
   const providers = liveProviders(options);
+  const durable = (value: string | undefined): string | undefined =>
+    value === undefined ? undefined : requireDurablePlace(resolve(value));
+  const macARoot = durable(options["mac-a-root"]);
+  const macBRoot = durable(options["mac-b-root"]);
   const root = options["central-root"];
   const warm = root === undefined ? undefined : warmCentralAt(root);
   const centralRoot = warm?.storage;
@@ -242,7 +248,7 @@ async function up(options: Options, requested: string): Promise<ReadyState> {
         providers,
         signInHost: candidate.signInHost,
         tui: candidate.tui,
-        lastingRoots: { "mac-a": options["mac-a-root"], "mac-b": options["mac-b-root"] },
+        lastingRoots: { "mac-a": macARoot, "mac-b": macBRoot },
         ports,
         say,
       });
@@ -542,13 +548,12 @@ export async function main(args: readonly string[], deps: PreviewOverrides = {})
     case "init-central": {
       const makeRoot = deps.newCentralRoot ?? newCentralRoot;
       const root = makeRoot(required(values.root ?? values["central-root"], "root"));
-      const initBinDir = join(root, "init-bin");
+      const candidate = prepareCandidate(values, root, deps);
       const controller = new AbortController();
       const stop = (): void => controller.abort();
       process.once("SIGINT", stop);
       process.once("SIGTERM", stop);
       try {
-        const candidate = prepareCandidate(values, root, { ...deps, routerStageDir: initBinDir });
         process.stdout.write(
           await (deps.initializeCentral ?? initializeCentral)(
             root,
@@ -561,7 +566,6 @@ export async function main(args: readonly string[], deps: PreviewOverrides = {})
       } finally {
         process.off("SIGINT", stop);
         process.off("SIGTERM", stop);
-        rmSync(initBinDir, { recursive: true, force: true });
       }
       return true;
     }

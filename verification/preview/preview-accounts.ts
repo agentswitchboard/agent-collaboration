@@ -9,7 +9,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { userInfo } from "node:os";
+import { tmpdir, userInfo } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { stringify } from "smol-toml";
@@ -86,32 +86,15 @@ function isPermissionError(error: unknown): boolean {
   );
 }
 
-function lstatOrUndefined(path: string): ReturnType<typeof lstatSync> | undefined {
-  try {
-    return lstatSync(path, { throwIfNoEntry: false });
-  } catch (error) {
-    if (isPermissionError(error)) return undefined;
-    throw error;
-  }
-}
-
-function canonicalExisting(path: string): string {
-  try {
-    return realpathSync.native(path);
-  } catch (error) {
-    if (isPermissionError(error)) return path;
-    throw error;
-  }
-}
-
 function resolvedPlace(requested: string, hops = 0): string {
   if (hops > 40) throw new Error(`${requested} has too many symbolic links`);
   let existing = resolve(requested);
   const missing: string[] = [];
   while (!existsSync(existing)) {
-    const entry = lstatOrUndefined(existing);
+    const entry = lstatSync(existing, { throwIfNoEntry: false });
     if (entry?.isSymbolicLink()) {
-      const target = resolve(dirname(existing), readlinkSync(existing));
+      const parent = resolvedPlace(dirname(existing), hops + 1);
+      const target = resolve(parent, readlinkSync(existing));
       return resolvedPlace(join(target, ...missing), hops + 1);
     }
     const parent = dirname(existing);
@@ -119,10 +102,10 @@ function resolvedPlace(requested: string, hops = 0): string {
     missing.unshift(basename(existing));
     existing = parent;
   }
-  return join(canonicalExisting(existing), ...missing);
+  return join(realpathSync.native(existing), ...missing);
 }
 
-const rawEphemeralRoots = [
+const staticEphemeralRoots = [
   "/tmp",
   "/private/tmp",
   "/var/tmp",
@@ -131,9 +114,23 @@ const rawEphemeralRoots = [
   "/System/Volumes/Data/private/var/tmp",
 ] as const;
 
-const defaultEphemeralRoots: readonly string[] = [
-  ...new Set([...rawEphemeralRoots, ...rawEphemeralRoots.map((root) => resolvedPlace(root))]),
-];
+function tryResolveDefaultRoot(candidate: string): string | undefined {
+  try {
+    return resolvedPlace(candidate);
+  } catch (error) {
+    if (isPermissionError(error)) return undefined;
+    throw error;
+  }
+}
+
+export function defaultEphemeralRoots(): readonly string[] {
+  const candidates = [...staticEphemeralRoots, tmpdir()];
+  const resolved = candidates.flatMap((candidate) => {
+    const canonical = tryResolveDefaultRoot(candidate);
+    return canonical === undefined ? [resolve(candidate)] : [canonical, resolve(candidate)];
+  });
+  return [...new Set(resolved)];
+}
 
 function isSameOrInside(place: string, root: string): boolean {
   if (process.platform === "darwin") {
@@ -144,19 +141,30 @@ function isSameOrInside(place: string, root: string): boolean {
   return place === root || place.startsWith(`${root}${sep}`);
 }
 
-/** Refuses ephemeral temporary storage (such as /tmp or /var/tmp), also through a link. */
+/** Refuses ephemeral temporary storage (such as /tmp, /var/tmp or $TMPDIR), also through a link. */
 export function requireDurablePlace(
   requested: string,
-  ephemeralRoots: readonly string[] = defaultEphemeralRoots,
+  ephemeralRoots: readonly string[] = defaultEphemeralRoots(),
 ): string {
-  const place = resolvedPlace(requested);
-  for (const candidate of ephemeralRoots) {
-    const root = resolvedPlace(candidate);
-    if (isSameOrInside(place, root))
-      throw new Error(
-        `${requested} lies in ephemeral temporary storage (${root}); use a durable directory outside /tmp (for example under ~/.cache/sb-prev/)`,
-      );
+  const roots = ephemeralRoots.map(
+    (candidate) => tryResolveDefaultRoot(candidate) ?? resolve(candidate),
+  );
+  const rejectIfEphemeral = (candidatePath: string): void => {
+    for (const root of roots) {
+      if (isSameOrInside(candidatePath, root))
+        throw new Error(
+          `${requested} lies in ephemeral temporary storage (${root}); use a durable directory outside /tmp (for example under ~/.cache/sb-prev/)`,
+        );
+    }
+  };
+  let place: string;
+  try {
+    place = resolvedPlace(requested);
+  } catch (error) {
+    if (isPermissionError(error)) rejectIfEphemeral(resolve(requested));
+    throw error;
   }
+  rejectIfEphemeral(place);
   return place;
 }
 

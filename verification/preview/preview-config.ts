@@ -161,8 +161,16 @@ export function validatedSettings(options: Options): Settings {
   const roots: string[] = [];
   for (const input of [settings.centralRoot, settings.macARoot, settings.macBRoot]) {
     if (input === undefined) continue;
-    const root = requireSeparatePlace(requireDurablePlace(resolve(input)));
+    const place = resolve(input);
+    let root: string;
+    try {
+      root = requireSeparatePlace(place);
+    } catch (error) {
+      requireDurablePlace(place);
+      throw error;
+    }
     requireOutsideRepositories(root);
+    requireDurablePlace(root);
     if (
       root.length > 48 ||
       roots.some(
