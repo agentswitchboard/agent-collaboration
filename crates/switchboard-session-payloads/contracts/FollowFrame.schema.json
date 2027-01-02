@@ -76,6 +76,13 @@
       ],
       "type": "string"
     },
+    "AccountSwitchTiming": {
+      "enum": [
+        "atTurnEnd",
+        "cancelActiveTurnAndContinue"
+      ],
+      "type": "string"
+    },
     "AccountSwitchWarning": {
       "oneOf": [
         {
@@ -1393,6 +1400,9 @@
             "switchId": {
               "type": "string"
             },
+            "timing": {
+              "$ref": "#/$defs/AccountSwitchTiming"
+            },
             "toProfileId": {
               "type": "string"
             }
@@ -1403,6 +1413,7 @@
             "requestId",
             "fromProfileId",
             "toProfileId",
+            "timing",
             "reason"
           ],
           "type": "object"

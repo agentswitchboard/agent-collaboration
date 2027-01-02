@@ -15,11 +15,9 @@ impl SessionCommandService {
     /// The hub saw `turn_id` end in `session`: a stop it settles parks the queue (D37), an
     /// ordinary end runs the next waiting prompt (R66).
     pub async fn turn_ended(&self, session: &SessionLogKey, turn_id: &TurnId) {
+        Box::pin(self.complete_pending_switch(session, turn_id)).await;
         let owner = self.core.owner(session);
         let mut state = owner.lock().await;
-        if self.core.accounts.get().is_some() {
-            Box::pin(self.complete_pending_switch(session, turn_id)).await;
-        }
         self.core.turn_ended(&mut state, session, turn_id).await;
     }
 

@@ -20,7 +20,7 @@ fn account_switch_request_names_session_target_and_timing() {
 #[test]
 fn rollback_state_has_retry_identity_but_command_reply_does_not() {
     let state = format!(
-        r#"{{"kind":"rollbackPending","switchId":"{PIN_ID}","requestId":"{RUN_ID}","fromProfileId":"a","toProfileId":"b","reason":"locked"}}"#
+        r#"{{"kind":"rollbackPending","switchId":"{PIN_ID}","requestId":"{RUN_ID}","fromProfileId":"a","toProfileId":"b","timing":"cancelActiveTurnAndContinue","reason":"locked"}}"#
     );
     let reply = format!(r#"{{"kind":"rollbackPending","switchId":"{PIN_ID}","reason":"locked"}}"#);
     assert_literal(
@@ -30,6 +30,7 @@ fn rollback_state_has_retry_identity_but_command_reply_does_not() {
             request_id: RUN_ID.into(),
             from_profile_id: "a".into(),
             to_profile_id: "b".into(),
+            timing: AccountSwitchTiming::CancelActiveTurnAndContinue,
             reason: "locked".into(),
         },
     );

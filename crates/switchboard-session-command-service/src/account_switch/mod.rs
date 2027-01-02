@@ -23,12 +23,15 @@ use switchboard_session_read_service::ReleaseFence;
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
+type Admission = tokio::sync::OwnedMutexGuard<crate::command_core::OwnerState>;
 struct PendingTurn {
     id: switchboard_session_payloads::TurnId,
-    fence: ReleaseFence,
+    authority: switchboard_session_log::QueuedAuthority,
 }
 
 pub struct AccountSwitchRuntime {
+    #[cfg(feature = "test-support")]
+    backup_barrier: Arc<Mutex<()>>,
     hub: Option<Arc<switchboard_session_events::ProviderSessionEventHub>>,
     root: PathBuf,
     codex_home: PathBuf,
@@ -53,6 +56,8 @@ impl AccountSwitchRuntime {
         store: Arc<Mutex<dyn SwitchReceiptPort>>,
     ) -> Self {
         Self {
+            #[cfg(feature = "test-support")]
+            backup_barrier: Arc::default(),
             root,
             hub: None,
             codex_home,
@@ -94,7 +99,14 @@ fn view(state: &State) -> View {
     match state.active() {
         None => View::Idle,
         Some((r, phase)) => {
-            if let State::RollbackPending { last_error, .. } = state
+            let pending = match state {
+                State::RollbackPending { last_error, .. } => Some(last_error),
+                State::RollingBack(r) | State::QuiescingTargetForRollback(r) => {
+                    r.pending_reason.as_ref()
+                }
+                _ => None,
+            };
+            if let Some(last_error) = pending
                 && let Route::Antigravity { from } = &r.route
             {
                 return View::RollbackPending {
@@ -102,6 +114,7 @@ fn view(state: &State) -> View {
                     request_id: r.request_id.to_string(),
                     from_profile_id: from.clone(),
                     to_profile_id: r.to.clone(),
+                    timing: r.timing,
                     reason: last_error.clone(),
                 };
             }
@@ -138,11 +151,24 @@ impl AccountSwitchRuntime {
 }
 
 impl SessionCommandService {
+    #[cfg(feature = "test-support")]
+    pub async fn hold_account_backup_for_test(&self) -> Option<impl Drop + use<>> {
+        Some(
+            self.core
+                .accounts
+                .get()?
+                .backup_barrier
+                .clone()
+                .lock_owned()
+                .await,
+        )
+    }
     pub(crate) async fn submit_switch(
         &self,
         key: &SessionLogKey,
         call: SessionAccountSwitchRequest,
         fence: ReleaseFence,
+        order: Admission,
     ) -> Option<Outcome> {
         let runtime = self.core.accounts.get()?;
         let addr = address(key)?;
@@ -170,6 +196,7 @@ impl SessionCommandService {
             return self
                 .drive_switch(
                     key,
+                    order,
                     prior,
                     Event::SwitchRequested {
                         request,
@@ -275,12 +302,13 @@ impl SessionCommandService {
                 key.clone(),
                 PendingTurn {
                     id: active_turn?,
-                    fence,
+                    authority: crate::queued_authority::queued_authority(&fence),
                 },
             );
         }
         self.drive_switch(
             key,
+            order,
             prior,
             Event::SwitchRequested {
                 request,
@@ -300,8 +328,9 @@ impl SessionCommandService {
             return;
         };
         let Some(addr) = address(key) else { return };
-        let owner = self.core.owner(key);
-        let _order = owner.lock().await;
+        let execution = self.core.switch_execution(key);
+        let _driver = execution.lock().await;
+        let order = self.core.owner(key).lock_owned().await;
         if runtime
             .waiting
             .lock()
@@ -324,7 +353,7 @@ impl SessionCommandService {
         }
         let state = runtime.store.lock().await.account_switch_state(&addr).await;
         if let Ok(s @ State::PendingAtTurnEnd(_)) = state {
-            self.drive_switch(key, s, Event::TurnStalledWhilePending)
+            self.drive_switch(key, order, s, Event::TurnStalledWhilePending)
                 .await;
         }
     }
@@ -337,7 +366,19 @@ impl SessionCommandService {
         let Some(runtime) = self.core.accounts.get() else {
             return;
         };
-        let fence = {
+        // A turn can end while admission is still reading its live snapshot.
+        // Wait for that decision before testing whether the turn was registered.
+        {
+            let owner = self.core.owner(key);
+            let _order = owner.lock().await;
+            if !runtime.waiting.lock().await.contains_key(key) {
+                return;
+            }
+        }
+        let execution = self.core.switch_execution(key);
+        let _driver = execution.lock().await;
+        let order = self.core.owner(key).lock_owned().await;
+        let authority = {
             let mut waiting = runtime.waiting.lock().await;
             let std::collections::btree_map::Entry::Occupied(entry) = waiting.entry(key.clone())
             else {
@@ -346,16 +387,20 @@ impl SessionCommandService {
             if &entry.get().id != turn {
                 return;
             }
-            entry.remove().fence
+            entry.remove().authority
         };
         let Some(addr) = address(key) else { return };
         let state = runtime.store.lock().await.account_switch_state(&addr).await;
         if let Ok(s @ State::PendingAtTurnEnd(_)) = state {
             self.drive_switch(
                 key,
+                order,
                 s,
                 Event::TurnEnded {
-                    driver_still_authorized: self.core.gate.holds(&fence),
+                    driver_still_authorized: matches!(
+                        self.core.gate.waiting_permission(&authority),
+                        switchboard_session_read_service::WaitingPermission::Deliver
+                    ),
                 },
             )
             .await;
@@ -376,8 +421,9 @@ impl SessionCommandService {
             let mut retry = false;
             for (service, endpoint, session) in keys {
                 let key = SessionLogKey::for_hub_session(&service, &endpoint, &session);
-                let owner = self.core.owner(&key);
-                let guard = owner.lock().await;
+                let execution = self.core.switch_execution(&key);
+                let _driver = execution.lock().await;
+                let guard = self.core.owner(&key).lock_owned().await;
                 let Some(addr) = address(&key) else { continue };
                 let Ok(state) = runtime.store.lock().await.account_switch_state(&addr).await else {
                     retry = true;
@@ -393,9 +439,9 @@ impl SessionCommandService {
                 } else {
                     continue;
                 };
-                let result = self.drive_switch(&key, state, event).await;
+                let result = self.drive_switch(&key, guard, state, event).await;
                 retry |= matches!(result, None | Some(Outcome::RollbackPending { .. }));
-                drop(guard);
+
                 self.dispatch_waiting(&key).await;
             }
             if retry {
@@ -406,3 +452,7 @@ impl SessionCommandService {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "rollback_test.rs"]
+mod rollback_test;

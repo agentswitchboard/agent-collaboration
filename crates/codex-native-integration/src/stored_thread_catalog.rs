@@ -45,7 +45,8 @@ impl StoredThreadCatalog {
         .bind(session_id)
         .fetch_optional(&self.pool)
         .await?;
-        Ok(provider.as_deref() == Some("codex-router"))
+        Ok(provider.as_deref() == Some("codex-router")
+            || (cfg!(debug_assertions) && provider.as_deref() == Some("codex-router-debug")))
     }
 
     pub async fn contains_active_thread(&self, session_id: &str) -> Result<bool, sqlx::Error> {

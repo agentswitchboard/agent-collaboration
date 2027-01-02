@@ -147,3 +147,53 @@ fn pending_never_moves_on_stall_revocation_or_out_of_order_success(case: hegel::
     ));
     assert!(!effects.contains(&Effect::CancelAndCloseSourceChat));
 }
+
+#[hegel::test(test_cases = 100)]
+fn arbitrary_events_never_release_an_active_switch(case: hegel::TestCase) {
+    let mut state = State::Idle;
+    for _ in 0..case.draw(gs::integers::<u8>().min_value(2).max_value(48)) {
+        let event = case.draw(gs::sampled_from(&[
+            start(agy()),
+            start(Route::Proxy { from: None }),
+            Event::TurnEnded {
+                driver_still_authorized: true,
+            },
+            Event::TurnEnded {
+                driver_still_authorized: false,
+            },
+            Event::TurnStalledWhilePending,
+            Event::RouterRestarted,
+            Event::AffinityRebound,
+            Event::AffinityRebindFailed(Code::AffinityRebindFailed),
+            Event::SourceQuiesced,
+            Event::SourceQuiesceTimedOut,
+            Event::PreflightChecked(Ok(())),
+            Event::PreflightChecked(Err(Code::TargetCollision)),
+            Event::BackupFinished(Ok(("backup".into(), MoveJournal::default()))),
+            Event::BackupFinished(Err(Code::BackupFailed)),
+            Event::FilesMoved(MoveJournal::default()),
+            Event::MoveFailed {
+                reason: "failure".into(),
+                partial_journal: MoveJournal::default(),
+            },
+            Event::PinAndPoolCommitted,
+            Event::PinCommitFailed("pin".into()),
+            Event::TargetLoaded,
+            Event::TargetLoadFailed("load".into()),
+            Event::TargetQuiesced,
+            Event::TargetQuiesceTimedOut,
+            Event::RollbackFinished,
+            Event::RollbackIoFailed("retry".into()),
+            Event::RollbackRetryTriggered,
+        ]));
+        let (next, effects) = Machine::transition(state, event);
+        if effects.contains(&Effect::ReleaseHeldPromptsAndRescanWakes) {
+            assert_eq!(next, State::Idle);
+            assert!(matches!(
+                effects.first(),
+                Some(Effect::AtomicCommitReceiptAndClearSwitch(..))
+            ));
+        }
+        state = next;
+    }
+}

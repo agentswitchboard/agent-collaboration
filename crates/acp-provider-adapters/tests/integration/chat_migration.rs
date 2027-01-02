@@ -248,3 +248,23 @@ async fn real_open_db_is_visible_until_close() -> TestResult {
     assert!(holders::open_holders(&file).await?.is_empty());
     Ok(())
 }
+
+#[tokio::test]
+#[expect(
+    clippy::panic_in_result_fn,
+    reason = "Check retained backup identities after real file operations."
+)]
+async fn repeated_rollbacks_retain_five_verified_snapshots() -> TestResult {
+    let p = Profiles::new().await?;
+    for op in 11..19 {
+        let m = p.migration(1, 2, op)?;
+        let journal = m.backup(i64::try_from(op)?).await?;
+        m.move_chat(&journal)?;
+        m.rollback(&journal)?;
+        m.retain_recent_backups()?;
+    }
+    for op in 11..19 {
+        assert_eq!(p.migration(1, 2, op)?.backup_path().exists(), op >= 14);
+    }
+    Ok(())
+}

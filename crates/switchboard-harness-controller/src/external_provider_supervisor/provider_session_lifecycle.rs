@@ -37,6 +37,7 @@ pub(crate) fn resume(
         {
             return Ok(existing);
         }
+        let before = backend.live_owner(&target);
         backend
             .inner
             .store
@@ -45,11 +46,11 @@ pub(crate) fn resume(
             .map_err(|_| {
                 super::unavailable_failure(request.operation_id.clone(), Some(target.clone()))
             })?;
-        let turn = match backend.free_session_load_turn(&target) {
+        let turn = match backend.free_session_load_turn(&target, before) {
             Ok(turn) => turn,
             Err(running) => {
                 return backend
-                    .join_running_load(running, request.operation_id, target, RestoreVia::Resume)
+                    .join_load(running, request.operation_id, target, RestoreVia::Resume)
                     .await;
             }
         };
@@ -148,19 +149,27 @@ impl ExternalProviderSupervisor {
         target: SessionRef,
         operation: OperationId,
     ) -> bool {
-        if self.sleeping(&target) {
-            return true;
-        }
-        matches!(
-            super::provider_owner_operations::close(self, operation, target, true).await,
-            ProviderOperationCompletion::Owned {
-                result: Ok(ConversationOperationSettlement::Closed {
-                    router_closed: false,
+        let _turn = self.session_load_turn(&target).await;
+        let door = self.session_door(&target);
+        if !self.sleeping(&target)
+            && !matches!(
+                super::provider_owner_operations::close(self, operation, target.clone(), true)
+                    .await,
+                ProviderOperationCompletion::Owned {
+                    result: Ok(ConversationOperationSettlement::Closed {
+                        router_closed: false,
+                        ..
+                    }),
                     ..
-                }),
-                ..
-            }
-        )
+                }
+            )
+        {
+            return false;
+        }
+        match door {
+            Some(door) => door.evict_for_account_switch(&target).await.is_ok(),
+            None => true,
+        }
     }
 
     /// An attached binding only. Looking up an asleep session must never launch it.

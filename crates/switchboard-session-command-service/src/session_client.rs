@@ -125,21 +125,15 @@ impl SessionCommandService {
         let answer = core
             .switch_tasks
             .spawn(async move {
-                let owner = service.core.owner(&key);
-                let mut order = owner.lock().await;
+                let execution = service.core.switch_execution(&key);
+                let _driver = execution.lock().await;
+                let order = service.core.owner(&key).lock_owned().await;
                 if !service.core.gate.holds(&fence) || service.core.fork_stop.is_cancelled() {
                     return None;
                 }
-                let result = service.submit_switch(&key, request, fence).await;
-                if matches!(
-                    result,
-                    Some(
-                        account::SessionAccountSwitchOutcome::Switched { .. }
-                            | account::SessionAccountSwitchOutcome::RolledBack { .. }
-                            | account::SessionAccountSwitchOutcome::WaitingForLock { .. }
-                    )
-                ) {
-                    service.dispatch_waiting_locked(&mut order, &key).await;
+                let result = service.submit_switch(&key, request, fence, order).await;
+                if !service.core.switch_held(&key).await {
+                    service.dispatch_waiting(&key).await;
                 }
                 result
             })

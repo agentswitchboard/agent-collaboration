@@ -8,6 +8,8 @@ export type AccountSwitchPhase = ("pendingAtTurnEnd" | "rebindingAffinity" | "qu
 
 export type AccountSwitchRefusalCode = ("alreadyOnProfile" | "profileNotEligible" | "profileNotFound" | "switchAlreadyInProgress" | "requestIdConflict" | "turnStalledUseCancelAndContinue" | "supersededByNewSwitch" | "interruptedByRestart" | "targetCollision" | "unknownChatArtifact" | "unsupportedMediaCasFiles" | "unsafeProfilePath" | "backupFailed" | "databaseCorrupt" | "affinityRebindFailed" | "pinConflict" | "rollbackPending" | "singleAccountHarnessUntilProxyV2" | "targetRequiredUntilProxyV2" | "unsupportedHarness" | "permissionDenied");
 
+export type AccountSwitchTiming = ("atTurnEnd" | "cancelActiveTurnAndContinue");
+
 export type AccountSwitchWarning = ({ floorBasisPoints: number; kind: "belowWeeklyFloor"; remainingBasisPoints?: (number | null) } | { kind: "quotaExhausted"; resetAtMs?: (number | null) } | { kind: "accountInCooldown"; untilMs?: (number | null) } | { kind: "quotaReadingStale" });
 
 export type ActionAvailability = ({ yes: Confirmed } | { no: ActionReason });
@@ -455,7 +457,7 @@ export type SearchWords = string;
 
 export type SessionAccountSwitchOutcome = ({ fromProfileId?: (string | null); kind: "switched"; switchId: string; toLabel: string; toProfileId: string; warnings: Array<AccountSwitchWarning> } | { kind: "accepted"; phase: AccountSwitchPhase; switchId: string; warnings: Array<AccountSwitchWarning> } | { kind: "waitingForLock"; reason: string; switchId: string } | { kind: "rolledBack"; reason: string; restoredProfileId: string; switchId: string } | { kind: "rollbackPending"; reason: string; switchId: string } | { code: AccountSwitchRefusalCode; kind: "refused" });
 
-export type SessionAccountSwitchState = ({ kind: "idle" } | { kind: "switching"; phase: AccountSwitchPhase; switchId: string; targetProfileId: string } | { fromProfileId: string; kind: "rollbackPending"; reason: string; requestId: string; switchId: string; toProfileId: string });
+export type SessionAccountSwitchState = ({ kind: "idle" } | { kind: "switching"; phase: AccountSwitchPhase; switchId: string; targetProfileId: string } | { fromProfileId: string; kind: "rollbackPending"; reason: string; requestId: string; switchId: string; timing: AccountSwitchTiming; toProfileId: string });
 
 export type SessionActions = { attach: ActionAvailability; changeSettings: ActionAvailability; compact: ActionAvailability; findFiles: ActionAvailability; fork: ActionAvailability };
 

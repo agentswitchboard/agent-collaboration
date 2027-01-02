@@ -91,10 +91,20 @@ impl SessionCommandService {
     pub(super) async fn drive_switch(
         &self,
         key: &SessionLogKey,
+        order: super::Admission,
         state: State,
         event: Event,
     ) -> Option<Outcome> {
-        EffectRunner::run(&SessionEffects { service: self, key }, state, event).await
+        EffectRunner::run(
+            &SessionEffects {
+                service: self,
+                key,
+                admission: std::sync::Mutex::new(Some(order)),
+            },
+            state,
+            event,
+        )
+        .await
     }
 
     async fn execute_switch_step(
@@ -105,6 +115,12 @@ impl SessionCommandService {
     ) -> Option<Event> {
         let runtime = self.core.accounts.get()?;
         let addr = address(key)?;
+        #[cfg(feature = "test-support")]
+        let _backup_guard = if effect == Effect::CreateAndVerifySha512Backup {
+            Some(runtime.backup_barrier.lock().await)
+        } else {
+            None
+        };
         let request = state.active()?.0;
         let now = self.core.clock.utc_now().timestamp_millis();
         if matches!(
@@ -269,6 +285,7 @@ impl SessionCommandService {
 
 use switchboard_session_account_switch::runner::{DispatchResult, EffectRunner, SwitchEffectsPort};
 struct SessionEffects<'a> {
+    admission: std::sync::Mutex<Option<super::Admission>>,
     service: &'a SessionCommandService,
     key: &'a SessionLogKey,
 }
@@ -298,9 +315,36 @@ impl SwitchEffectsPort for SessionEffects<'_> {
                         .persist_account_switch(&addr, state, next, at)
                         .await
                         .ok()?;
+                    // Once durable, prompts see the hold. Only the switch driver stays serialized.
+                    self.admission
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .take();
                 }
                 Effect::AtomicCommitReceiptAndClearSwitch(_, outcome) => {
                     let request = state.active()?.0;
+                    // Recovery may terminate directly from a persisted phase.
+                    self.admission
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .take();
+                    if matches!(request.route, Route::Antigravity { .. })
+                        && matches!(
+                            state,
+                            State::QuiescingSource(_)
+                                | State::PreflightCollisionCheck(_)
+                                | State::BackingUp(_)
+                                | State::RollingBack(_)
+                        )
+                        && !matches!(
+                            service.core.agent.restore_session(key).await,
+                            RestoreOutcome::Restored
+                        )
+                    {
+                        tracing::warn!("source chat reload unavailable after account switch");
+                    }
+                    let owner = service.core.owner(key);
+                    let settlement = owner.lock().await;
                     runtime
                         .store
                         .lock()
@@ -314,6 +358,7 @@ impl SwitchEffectsPort for SessionEffects<'_> {
                         )
                         .await
                         .ok()?;
+                    drop(settlement);
                     if let State::OpeningTarget(moved) = state
                         && matches!(outcome, Outcome::Switched { .. })
                         && let Some((migration, _, _)) = runtime.migration(&addr, request).await
@@ -328,6 +373,16 @@ impl SwitchEffectsPort for SessionEffects<'_> {
                         ) {
                             tracing::warn!("account switch committed, backup cleanup deferred");
                         }
+                    }
+                    if matches!(state, State::RollingBack(_) | State::BackingUp(_))
+                        && let Some((migration, _, _)) = runtime.migration(&addr, request).await
+                        && !matches!(
+                            tokio::task::spawn_blocking(move || migration.retain_recent_backups())
+                                .await,
+                            Ok(Ok(()))
+                        )
+                    {
+                        tracing::warn!("account switch backup cleanup deferred");
                     }
                     runtime.waiting.lock().await.remove(key);
                     reply = Some(outcome);

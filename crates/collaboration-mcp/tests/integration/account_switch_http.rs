@@ -11,12 +11,20 @@ use switchboard_session_store::ProviderOperationStore;
 use switchboard_session_store_contracts::ProviderSessionRecord;
 
 #[tokio::test]
-#[expect(
-    clippy::panic_in_result_fn,
-    reason = "Setup errors propagate while assertions identify the violated contract."
-)]
 async fn claude_manual_pin_crosses_http_and_two_sqlite_stores_once()
 -> Result<(), Box<dyn std::error::Error>> {
+    exercise_switch(None).await
+}
+#[tokio::test]
+async fn pending_switch_outlives_ticket_but_not_revocation()
+-> Result<(), Box<dyn std::error::Error>> {
+    for revoked in [false, true] {
+        exercise_switch(Some(revoked)).await?;
+    }
+    Ok(())
+}
+
+async fn exercise_switch(long_turn: Option<bool>) -> Result<(), Box<dyn std::error::Error>> {
     let root = tempfile::tempdir()?;
     let service = "00000000-0000-4000-8000-000000000001";
     let target: SessionRef = serde_json::from_value(
@@ -66,6 +74,11 @@ async fn claude_manual_pin_crosses_http_and_two_sqlite_stores_once()
         )
         .await?;
     let feed = ReadTicketFixture::synced(1);
+    let clock = feed.clock.clone();
+    let gate = feed.gate.clone();
+    proxy
+        .mark_route_band_quota_exhausted(&AccountId::new("beta")?, "claude_messages", 1_800_000_000)
+        .await?;
     let store = Arc::new(tokio::sync::Mutex::new(store));
     let hub = Arc::new(switchboard_session_events::ProviderSessionEventHub::new(
         feed.clock.clone(),
@@ -75,8 +88,9 @@ async fn claude_manual_pin_crosses_http_and_two_sqlite_stores_once()
             )),
         )),
     ));
-    let runtime = AccountSwitchRuntime::new(root.path().into(), root.path().into(), true, store)
-        .with_hub(hub.clone());
+    let runtime =
+        AccountSwitchRuntime::new(root.path().into(), root.path().into(), true, store.clone())
+            .with_hub(hub.clone());
     let rig = CommandRig::configured(feed, Some(1), None, None, Some(runtime)).await;
     let auth = [ticket(&ReadTicketFixture::ticket_granting(
         OWNER,
@@ -105,6 +119,10 @@ async fn claude_manual_pin_crosses_http_and_two_sqlite_stores_once()
     let reply = rig.call("session_account_switch", &switch, &auth).await.2;
     assert_eq!(reply["phase"], "pendingAtTurnEnd", "{reply}");
     assert_eq!(reply["warnings"][0]["kind"], "quotaReadingStale");
+    assert_eq!(
+        reply["warnings"][1],
+        json!({"kind":"accountInCooldown","untilMs":1_800_000_300_000_i64})
+    );
     let key = switchboard_session_events::SessionLogKey::for_hub_session(
         service,
         "claude-local",
@@ -117,6 +135,33 @@ async fn claude_manual_pin_crosses_http_and_two_sqlite_stores_once()
         rig.call("session_account_switch", &switch, &auth).await.2["phase"],
         "pendingAtTurnEnd"
     );
+    if let Some(revoked) = long_turn {
+        clock.advance(std::time::Duration::from_secs(600))?;
+        if revoked {
+            gate.gate().record_person(&OWNER.parse()?, 2, Some(false));
+        }
+        rig.commands
+            .turn_ended(&key, &"turn-running".parse()?)
+            .await;
+        let result = store
+            .lock()
+            .await
+            .account_switch_receipt(
+                key.as_str(),
+                &v7(0xa04).parse()?,
+                Some("beta"),
+                switchboard_session_payloads::session_account::AccountSwitchTiming::AtTurnEnd,
+            )
+            .await?
+            .expect("terminal receipt");
+        let value = serde_json::to_value(result)?;
+        if revoked {
+            assert_eq!(value["code"], "permissionDenied");
+        } else {
+            assert_eq!(value["kind"], "switched");
+        }
+        return Ok(());
+    }
     rig.commands
         .turn_ended(&key, &"turn-running".parse()?)
         .await;

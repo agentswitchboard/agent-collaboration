@@ -150,6 +150,42 @@ async fn manual_pin_overrides_openai_floor_but_cannot_transfer_a_response() {
 }
 
 #[tokio::test]
+async fn cached_manual_pin_survives_more_than_seventy_five_idle_minutes() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    let (_dir, store) = open_local_migrated_store().await;
+    let _other = seed_eligible_account(&store, "account-a").await;
+    let target = seed_eligible_account(&store, "account-b").await;
+    store
+        .force_rebind_session_account_affinity(
+            codex_router_core::provider::Provider::Openai,
+            "manual",
+            &target,
+            1000,
+        )
+        .await
+        .expect("pin")
+        .expect("account");
+    let now = Arc::new(AtomicU64::new(1000));
+    let clock = now.clone();
+    let selector = super::AsyncRepositoryBackedAccountSelector::new_with_runtime_dependencies(
+        &store,
+        default_runtime_state(),
+        super::DEFAULT_ACCOUNT_HOLD_COOLDOWN_SECONDS,
+        Arc::new(move || clock.load(Ordering::SeqCst)),
+    );
+    let request =
+        responses_request().with_header(crate::headers::Header::new("session-id", "manual"));
+    for at in [1000, 5501] {
+        now.store(at, Ordering::SeqCst);
+        let selected = selector
+            .select_upstream_account(&request, TokenGeneration::new(1), None)
+            .await
+            .expect("selection");
+        assert_eq!(selected.account_id(), &target);
+        assert_eq!(selected.selection_reason(), "manual_session_affinity");
+    }
+}
+#[tokio::test]
 async fn manual_pin_replaces_a_warm_cache_and_distinguishes_same_second_rejections() {
     use codex_router_core::{provider::Provider, routes::RouteBand};
     let (dir, proxy) = open_local_migrated_store().await;

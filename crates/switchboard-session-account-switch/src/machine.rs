@@ -51,6 +51,8 @@ pub struct Migration {
 pub struct Rollback {
     pub migration: Migration,
     pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_reason: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -207,7 +209,11 @@ fn begin(request: SwitchRequest) -> Transition {
 
 fn rollback(migration: Migration, reason: String) -> Transition {
     advance(
-        State::QuiescingTargetForRollback(Rollback { migration, reason }),
+        State::QuiescingTargetForRollback(Rollback {
+            migration,
+            reason,
+            pending_reason: None,
+        }),
         Effect::CloseAndPollTargetDbHolders,
     )
 }
@@ -241,7 +247,12 @@ fn admit(state: State, request: SwitchRequest, turn: TurnActivity, authorized: b
                     })],
                 );
             }
-            if let State::RollbackPending { rollback, .. } = state {
+            if let State::RollbackPending {
+                mut rollback,
+                last_error,
+            } = state
+            {
+                rollback.pending_reason = Some(last_error);
                 return advance(
                     State::QuiescingTargetForRollback(rollback),
                     Effect::CloseAndPollTargetDbHolders,
@@ -406,10 +417,19 @@ impl ManualAccountSwitchMachine {
             ),
             (State::RollingBack(r), Event::RollbackIoFailed(error)) => blocked(r, error),
             (
-                State::RollbackPending { rollback: r, .. },
+                State::RollbackPending {
+                    rollback: mut r,
+                    last_error,
+                },
                 Event::RollbackRetryTriggered | Event::RouterRestarted,
-            )
-            | (
+            ) => {
+                r.pending_reason = Some(last_error);
+                advance(
+                    State::QuiescingTargetForRollback(r),
+                    Effect::CloseAndPollTargetDbHolders,
+                )
+            }
+            (
                 State::RollingBack(r) | State::QuiescingTargetForRollback(r),
                 Event::RouterRestarted,
             ) => advance(

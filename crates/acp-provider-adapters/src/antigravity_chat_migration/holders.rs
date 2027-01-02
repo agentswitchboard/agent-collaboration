@@ -19,42 +19,62 @@ fn db_paths(db: &Path) -> [PathBuf; 3] {
 }
 
 pub async fn open_holders(db: &Path) -> Result<BTreeSet<u32>> {
-    let mut files = Vec::new();
-    for path in db_paths(db) {
-        if exists(&path)? {
-            if !std::fs::symlink_metadata(&path)?.is_file() {
-                return Err(Error::UnsafeProfilePath);
+    scan_holders(db, || Ok(())).await
+}
+
+async fn scan_holders(
+    db: &Path,
+    mut before_scan: impl FnMut() -> Result<()>,
+) -> Result<BTreeSet<u32>> {
+    for attempt in 0..3 {
+        let mut files = Vec::new();
+        for path in db_paths(db) {
+            if exists(&path)? {
+                if !std::fs::symlink_metadata(&path)?.is_file() {
+                    return Err(Error::UnsafeProfilePath);
+                }
+                files.push(path);
             }
-            files.push(path);
         }
+        if files.is_empty() {
+            return Ok(BTreeSet::new());
+        }
+        before_scan()?;
+        let output = Command::new("/usr/sbin/lsof")
+            .args(["-nP", "-t", "--"])
+            .args(&files)
+            .kill_on_drop(true)
+            .output()
+            .await?;
+        if !output.stderr.is_empty()
+            || !(output.status.success()
+                || (output.status.code() == Some(1) && output.stdout.is_empty()))
+        {
+            if attempt < 2
+                && files
+                    .iter()
+                    .any(|path| path != db && matches!(exists(path), Ok(false)))
+            {
+                continue;
+            }
+            return Err(Error::File(std::io::Error::other(
+                "cannot verify database holders",
+            )));
+        }
+        return String::from_utf8(output.stdout)
+            .map_err(|_| Error::UnsafeProfilePath)?
+            .lines()
+            .map(|line| {
+                line.parse::<u32>()
+                    .ok()
+                    .filter(|p| *p > 1)
+                    .ok_or(Error::UnsafeProfilePath)
+            })
+            .collect();
     }
-    if files.is_empty() {
-        return Ok(BTreeSet::new());
-    }
-    let output = Command::new("/usr/sbin/lsof")
-        .args(["-nP", "-t", "--"])
-        .args(files)
-        .kill_on_drop(true)
-        .output()
-        .await?;
-    if !output.stderr.is_empty()
-        || !(output.status.success()
-            || (output.status.code() == Some(1) && output.stdout.is_empty()))
-    {
-        return Err(Error::File(std::io::Error::other(
-            "cannot verify database holders",
-        )));
-    }
-    String::from_utf8(output.stdout)
-        .map_err(|_| Error::UnsafeProfilePath)?
-        .lines()
-        .map(|line| {
-            line.parse::<u32>()
-                .ok()
-                .filter(|p| *p > 1)
-                .ok_or(Error::UnsafeProfilePath)
-        })
-        .collect()
+    Err(Error::File(std::io::Error::other(
+        "unstable database sidecars",
+    )))
 }
 
 async fn verified_worker(front: &ManagedFront, pid: u32, db: &Path) -> Result<bool> {
@@ -111,9 +131,12 @@ async fn wait_clear(
 ) -> Result<BTreeSet<u32>> {
     let deadline = clock.monotonic_now() + budget;
     loop {
-        let holders = open_holders(db).await?;
-        if holders.is_empty() || clock.monotonic_now() >= deadline {
-            return Ok(holders);
+        let holders = open_holders(db).await;
+        if holders.as_ref().is_ok_and(BTreeSet::is_empty)
+            || clock.monotonic_now() >= deadline
+            || matches!(holders, Err(Error::UnsafeProfilePath))
+        {
+            return holders;
         }
         clock
             .sleep_until(deadline.min(clock.monotonic_now() + Duration::from_millis(100)))
@@ -161,3 +184,7 @@ pub async fn quiesce(
     }
     Ok(false)
 }
+
+#[cfg(test)]
+#[path = "holders_test.rs"]
+mod tests;

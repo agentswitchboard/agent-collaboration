@@ -25,8 +25,8 @@ struct Manifest {
 }
 
 impl ChatMigration {
-    /// Prune only recognized, fully verified snapshots of this exact chat after success.
-    pub(super) fn retain_recent_backups(&self) -> Result<()> {
+    /// Prune only recognized, fully verified snapshots of this exact chat after terminal settlement.
+    pub fn retain_recent_backups(&self) -> Result<()> {
         let current = self.checked_backup()?;
         let parent = current.parent().ok_or(Error::UnsafeProfilePath)?;
         let mut backups = Vec::new();

@@ -84,7 +84,7 @@ wire_enum! {
     pub enum SessionAccountSwitchState {
         Idle,
         Switching { switch_id: String, target_profile_id: String, phase: AccountSwitchPhase },
-        RollbackPending { switch_id: String, request_id: String, from_profile_id: String, to_profile_id: String, reason: String },
+        RollbackPending { switch_id: String, request_id: String, from_profile_id: String, to_profile_id: String, timing: AccountSwitchTiming, reason: String },
     }
 }
 

@@ -126,6 +126,10 @@ async fn proxy_options(
                 Eligibility::Exhausted {
                     reset_at_ms: rejection.reported_reset().and_then(millis),
                 }
+            } else if let Some(until_ms) = input.cooldown_until_unix_seconds().and_then(millis) {
+                Eligibility::Cooldown {
+                    until_ms: Some(until_ms),
+                }
             } else if summary
                 .as_ref()
                 .is_some_and(|q| !q.stale && q.remaining_basis_points == Some(0))
