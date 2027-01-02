@@ -30,12 +30,14 @@ pub struct RexChat {
 
 #[derive(Clone)]
 pub struct RexBindingRegistry {
+    saved_panes_loaded: Arc<std::sync::atomic::AtomicBool>,
     chats: Arc<Mutex<BTreeMap<SessionRef, RexChat>>>,
     store: Arc<dyn RexBindingStorePort>,
 }
 impl RexBindingRegistry {
     pub fn new(store: Arc<dyn RexBindingStorePort>) -> Self {
         Self {
+            saved_panes_loaded: Arc::default(),
             chats: Arc::default(),
             store,
         }
@@ -84,7 +86,16 @@ impl RexBindingRegistry {
                 last_try: None,
             });
         }
+        self.saved_panes_loaded
+            .store(true, std::sync::atomic::Ordering::Release);
         loaded
+    }
+    pub(crate) async fn ensure_loaded(&self, owner_uid: u32) -> bool {
+        use std::sync::atomic::Ordering;
+        if !self.saved_panes_loaded.load(Ordering::Acquire) {
+            self.load(owner_uid).await;
+        }
+        self.saved_panes_loaded.load(Ordering::Acquire)
     }
     /// The chat takes the place of an earlier one in its pane, here and in the store.
     pub(crate) async fn bind(&self, session: SessionRef, binding: VerifiedRexBinding) {

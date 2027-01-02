@@ -10,6 +10,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+router-clock.workspace = true
 agent-automation = { path = "../agent-automation", version = "0.1.16" }
 collaboration-protocol = { path = "../collaboration-protocol", version = "0.1.14" }
 rustix.workspace = true
@@ -20,6 +21,8 @@ thiserror.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
+chrono.workspace = true
+router-clock = { workspace = true, features = ["test-support"] }
 node-test-fixture = { version = "0.1.105", path = "../node-test-fixture" }
 tempfile = "3.27.0"
 

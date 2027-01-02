@@ -89,6 +89,7 @@ impl WakeHandoverRunner {
         let Some(port) = self.port.take() else {
             return;
         };
+        let rescan = port.wake_rescan().unwrap_or_default();
         let mut mark = self.first_mark;
         self.recover_writing(&mut report).await;
 
@@ -112,6 +113,9 @@ impl WakeHandoverRunner {
                         &mut report,
                     )
                     .await;
+                }
+                () = rescan.notified() => {
+                    self.start_mark_lines(&port,&error_tx,&mut lines,&mut running_sessions,&mut report).await;
                 }
                 () = mark_sleep => {
                     let now = self.clock.now();

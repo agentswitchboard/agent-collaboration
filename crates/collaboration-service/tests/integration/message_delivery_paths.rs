@@ -207,7 +207,7 @@ async fn host_text_with_a_lost_start_receipt_is_unknown_and_never_replayed() {
 }
 
 #[tokio::test]
-async fn explicit_queue_rejects_unloaded_without_resume_or_enqueue() {
+async fn explicit_queue_refuses_missing_permissions_without_resume_or_enqueue() {
     let (result, requests) = exercise(MessageScenario {
         delivery: MessageDelivery::Queue,
         steps: vec![read("notLoaded")],
@@ -216,7 +216,10 @@ async fn explicit_queue_rejects_unloaded_without_resume_or_enqueue() {
     .unwrap();
     let outcome = outcome_data(result).unwrap();
     assert_eq!(outcome["kind"], "notSubmitted");
-    assert_eq!(outcome["reason"], "notLoaded");
+    assert_eq!(
+        outcome["reason"],
+        "Saved Codex permissions could not be verified"
+    );
     assert_eq!(requests.len(), 1);
 }
 #[tokio::test]
