@@ -2,7 +2,7 @@
 //! once; a direct claim keeps its count-only wording and its delivery cutoff.
 use std::sync::Arc;
 
-use router_clock::{ManualClock, RuntimeClock};
+use router_clock::{ClockNow, ManualClock};
 use switchboard_machine_core_store::{BoardNoticeHandoff, BoardNoticeHandoffRow};
 use workspace_ids::WorkspaceId;
 use workspace_model::{ChangeEvent, ChangePosition, ItemRef, Timestamp, central_mail::NoticeItem};

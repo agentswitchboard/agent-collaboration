@@ -74,7 +74,7 @@ use collaboration_central_conformance::{
 };
 use fleet_contracts::MachineTokenDecision;
 use reqwest_websocket::{RequestBuilderExt, WebSocket};
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 
 impl ApprovalLinkFixture for Fixture {
     fn now_seconds(&self) -> i64 {

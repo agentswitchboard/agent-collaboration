@@ -276,6 +276,15 @@ impl std::fmt::Display for MessageToolRefusal {
                 MessageFrontRefusal::CouldNotStart => "The message system could not start.",
             },
             Self::Submission(reason) => match reason {
+                MessageSubmitRefusal::LinkBusy => {
+                    "The Router link queue is full. Nothing was sent. Try again."
+                }
+                MessageSubmitRefusal::SendWindowElapsed => {
+                    "The send window expired. Nothing was sent. Try again."
+                }
+                MessageSubmitRefusal::RunNotRegistered => {
+                    "This Router run has not registered. Nothing was sent."
+                }
                 MessageSubmitRefusal::CentralUnavailable => "Central is unavailable.",
                 MessageSubmitRefusal::SessionNotAdmitted => {
                     return write!(

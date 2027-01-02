@@ -19,15 +19,12 @@ use router_clock::RuntimeClock;
 use switchboard_coordination_ports::message_tools::{
     AdmittedLocalSession, MessageOperationFuture, SessionId,
 };
-use switchboard_message_custody::{
-    custody_task::{CustodyEventSink, CustodyTaskEvent},
-    recipient_sessions::{
-        CombinedRecipientSessionDirectory, RECIPIENT_LOOKUP_BUDGET, RecipientSessionAnswer,
-        RecipientSessionDirectory, RecipientSessionSources,
-    },
+use switchboard_message_custody::recipient_sessions::{
+    CombinedRecipientSessionDirectory, RECIPIENT_LOOKUP_BUDGET, RecipientSessionAnswer,
+    RecipientSessionDirectory, RecipientSessionSources,
 };
 use switchboard_message_system::{
-    MessageFront, MessageRoots, MessageSystem, MessageSystemEvents,
+    CustodyEventLog, MessageFront, MessageRoots, MessageSystem, MessageSystemEvents,
     approval_tool_port::ApprovalCoordinator,
     keep_warm_tool_port::{KeepWarmCoordinator, KeepWarmRuntimePolicyClient},
     schedule_run_port::ScheduleRunExecutionPort,
@@ -133,7 +130,7 @@ pub(super) async fn start_message_services(
             Ok,
         )?;
     let service_id = inventories.service_id.clone();
-    let events = Arc::new(HostCustodyEvents);
+    let events = Arc::new(CustodyEventLog);
     let provider_store_for_warm = inventories.provider_store.clone();
     let claude_sessions_for_push = Arc::clone(&inventories.claude_code_sessions);
     let interactive_sessions = Arc::new(std::sync::OnceLock::new());
@@ -326,6 +323,9 @@ pub(super) async fn start_message_services(
         endpoints: Arc::new(AdmittedInteractiveSessionInventory::new(Arc::downgrade(
             &interactive_sessions,
         ))),
+        rex: rex_binding
+            .as_ref()
+            .map(|binding| binding.registrar.services.clone()),
         fallback: fallback.clone(),
         provider_supervisor: inventories.provider_supervisor.clone(),
         provider_store: provider_store_for_warm.as_ref().map(Arc::downgrade),
@@ -380,6 +380,7 @@ pub(super) async fn start_message_services(
         })
     });
     let (session_read, session_commands, broker) = match compose_session_read(SessionReadInputs {
+        registrations: system.central_calls().subscribe_registered_link(),
         enrollment,
         facts: session_read_facts,
         ticket_authority,
@@ -404,6 +405,9 @@ pub(super) async fn start_message_services(
         ),
         None => (None, None, None),
     };
+    let headers = Arc::new(crate::session_authority_adapters::SessionLogHeaderAdapter(
+        log.clone(),
+    ));
     let _installed = interactive_sessions.set(
         switchboard_session_registration::InteractiveSessionCredentials::new(
             system.central_calls(),
@@ -411,7 +415,8 @@ pub(super) async fn start_message_services(
             Arc::clone(&credentials_store),
             provider_store_for_warm.clone(),
             clock.clone(),
-        ),
+        )
+        .with_session_header_recorder(headers.clone()),
     );
     let interactive_admission = Arc::new(
         InteractiveSessionAdmissionService::new(
@@ -467,6 +472,7 @@ pub(super) async fn start_message_services(
                 clock.clone(),
                 Some(crate::router_settings::workspace_preferences(&router_root)),
             )
+            .with_session_header_recorder(headers)
         });
         if let Err(error) = registrar
             .start_reconciliation_with_closes(
@@ -547,7 +553,7 @@ pub(super) async fn start_message_services(
         }));
     let resolver = Arc::new(
         crate::provider_cache_warm::CentralKeepWarmPolicyResolver::new(
-            KeepWarmRuntimePolicyClient::new(system.central_calls(), clock.clone()),
+            KeepWarmRuntimePolicyClient::new(system.central_calls()),
             provider_store_for_warm
                 .as_ref()
                 .map(Arc::downgrade)
@@ -603,6 +609,6 @@ pub(crate) use message_start_inputs::HostMessageStartup;
 pub use message_start_inputs::HostMessageSystemFixture;
 #[path = "message_caller_admission.rs"]
 mod message_caller_admission;
+pub(super) use message_caller_admission::v0_message_admission;
 #[cfg(test)]
 pub(crate) use message_caller_admission::v0_message_admission_for_test;
-pub(super) use message_caller_admission::{HostCustodyEvents, v0_message_admission};

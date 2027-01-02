@@ -143,6 +143,7 @@ async fn run_antigravity(arguments: &[String]) -> ExampleResult<()> {
         agy,
         vec![
             "acp".to_owned(),
+            "--process-per-session".to_owned(),
             "--gemini-dir".to_owned(),
             gemini.display().to_string(),
         ],
@@ -205,7 +206,7 @@ async fn serve_provider_only(
             peer_registry_directory: Some(peer_registry),
             remote_control_server_name: None,
         },
-        vec![ExternalProviderStartup::Launch(provider)],
+        vec![ExternalProviderStartup::Launch(Box::new(provider))],
         own_program_policy,
     )
     .await?;

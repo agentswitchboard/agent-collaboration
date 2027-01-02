@@ -25,7 +25,7 @@ use collaboration_protocol::{
 };
 use fleet_identity_protocol::{EndFleetSession, EndSessionTarget, RouterEndCause};
 use futures_util::{SinkExt as _, StreamExt as _};
-use router_clock::RuntimeClock as _;
+use router_clock::ClockNow as _;
 use serde_json::{Value, json};
 use switchboard_message_system::CentralWorkOutcome;
 use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest as _};

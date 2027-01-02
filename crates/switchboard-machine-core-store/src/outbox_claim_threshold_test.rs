@@ -1,6 +1,6 @@
 use super::{FIFTEEN_MINUTES_MS, MARK, ids, item, message, open};
 use crate::{OutboxCancellation, OutboxRequestStatus, OutboxStorage, OutboxStoreError};
-use router_clock::{ManualClock, RuntimeClock};
+use router_clock::{ClockNow, ManualClock};
 use std::collections::BTreeSet;
 use std::time::Duration;
 

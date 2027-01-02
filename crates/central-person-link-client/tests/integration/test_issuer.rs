@@ -7,7 +7,7 @@ use central_person_link_client::{FleetCredentialStore, FleetTarget, PersonLinkCl
 use collaboration_central_conformance::signin_fixtures::ORGANIZATION;
 use router_clock::{ManualClock, RuntimeClock};
 use serde_json::json;
-use tokio::{net::TcpListener, task::JoinHandle};
+use tokio::{io::AsyncReadExt, net::TcpListener, task::JoinHandle};
 
 use super::PERSON;
 use central_person_link_client::test_support::{
@@ -42,6 +42,17 @@ impl TestIssuer {
     pub(crate) fn serve(&mut self, routes: Router) {
         let listener = self.listener.take().unwrap();
         self.task = Some(tokio::spawn(axum::serve(listener, routes).into_future()));
+    }
+
+    /// Accepts each TLS connection, reads the start of its request and closes it unanswered.
+    pub(crate) fn hang_up_on_every_request(&mut self) {
+        let mut listener = self.listener.take().unwrap();
+        self.task = Some(tokio::spawn(async move {
+            loop {
+                let (mut connection, _) = axum::serve::Listener::accept(&mut listener).await;
+                connection.read_u8().await?;
+            }
+        }));
     }
 
     pub(crate) fn client(&self, store: Arc<dyn FleetCredentialStore>) -> PersonLinkClient {

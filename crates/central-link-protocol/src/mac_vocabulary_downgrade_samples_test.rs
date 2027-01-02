@@ -486,6 +486,23 @@ pub(super) fn downgrade_sample(ids: &SampleIds, variant: usize) -> (&'static str
                 }),
             ),
         ),
+        87 => (
+            "v6:centralVocabulary",
+            decode_frame(json!({
+                "kind":"welcome", "machineId":machine, "centralTime":ts,
+                "effectiveExpiresAt":ts, "centralVocabulary":6
+            })),
+        ),
+        88 => (
+            "callMac:machineChangeNotice",
+            decode_frame(json!({
+                "kind":"callMac", "correlationId":id,
+                "request": {"call":"machineChangeNotice","envelope":{
+                    "target":{"organizationId":org,"machineId":machine,"enrollmentId":other},
+                    "body":{"topic":{"kind":"wakeChanged","wakeId":id}}
+                }}
+            })),
+        ),
         other => panic!("unexpected downgrade variant index {other}"),
     }
 }

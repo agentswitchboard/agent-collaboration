@@ -48,12 +48,12 @@ async fn start_host(root: &Path) -> TestResult<CollaborationRuntime> {
                 peer_registry_directory: None,
                 remote_control_server_name: None,
             },
-            vec![ExternalProviderStartup::Launch(
+            vec![ExternalProviderStartup::Launch(Box::new(
                 crate::provider_fixture_launch::scripted_acp(
                     provider,
                     vec![root.join("exit.sock").display().to_string()],
                 )?,
-            )],
+            ))],
         )
         .await?,
     )

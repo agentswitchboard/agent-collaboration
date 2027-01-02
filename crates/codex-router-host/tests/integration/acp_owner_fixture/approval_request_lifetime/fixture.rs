@@ -466,9 +466,17 @@ pub(super) async fn connect(policy: Arc<Policy>) -> (Arc<Client>, Peer) {
         assert_eq!(request["method"], "initialize");
         peer.respond(
             &request,
-            json!({"protocolVersion":1,"agentCapabilities":{}}),
+            json!({"protocolVersion":1,"agentCapabilities":{},"authMethods":[{"id":"cursor_login","name":"Cursor login"}]}),
         )
         .await;
+        for (method, result) in [
+            ("authenticate", json!({})),
+            ("cursor/list_available_models", json!({"models":[]})),
+        ] {
+            let request = peer.read().await;
+            assert_eq!(request["method"], method);
+            peer.respond(&request, result).await;
+        }
         assert!(deliver_peer.send(peer).is_ok());
         std::future::pending::<()>().await;
     });
@@ -478,7 +486,7 @@ pub(super) async fn connect(policy: Arc<Policy>) -> (Arc<Client>, Peer) {
             agent,
             policy.clone(),
             Arc::new(DiscardingSink),
-            Arc::new(acp_client_runtime::test_behavior::TestProviderBehavior),
+            Arc::new(acp_provider_adapters::CursorAcpBehavior),
             Arc::new(router_clock::ManualClock::new(chrono::DateTime::UNIX_EPOCH)),
         )
         .await

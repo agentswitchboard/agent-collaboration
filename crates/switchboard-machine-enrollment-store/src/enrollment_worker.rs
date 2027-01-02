@@ -40,6 +40,14 @@ pub(crate) struct EnrollmentWorker<Custody: DataKeyCustody> {
     test_dependencies: Option<TestDependencies>,
 }
 
+/// Why a replacement row was not built. The write is then refused under the row's lock.
+enum NotPrepared {
+    /// The saved row, its key or its generation does not allow this replacement.
+    Refused,
+    /// The new login could not be sealed.
+    NotEncoded,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ReadFailure {
     #[error(transparent)]
@@ -50,6 +58,16 @@ pub(crate) enum ReadFailure {
     KeyUnavailable,
     #[error("enrollment row credential could not be opened")]
     SealedBytesUnreadable,
+}
+
+impl From<ReadFailure> for CredentialStoreError {
+    fn from(failure: ReadFailure) -> Self {
+        match failure {
+            // The row was read, but no usable login comes out of it.
+            ReadFailure::Corrupt(_) | ReadFailure::SealedBytesUnreadable => Self::Decode,
+            ReadFailure::StorageUnavailable | ReadFailure::KeyUnavailable => Self::Read,
+        }
+    }
 }
 
 impl From<EnrollmentRowStoreError> for ReadFailure {
@@ -240,8 +258,12 @@ impl<Custody: DataKeyCustody> EnrollmentWorker<Custody> {
         let (decision, definite_error) = match mutation {
             EnrollmentMutation::Replace(binding) => {
                 let prepared = self.prepare_replacement(expected, &binding).await;
+                let definite_error = match &prepared {
+                    Err(NotPrepared::NotEncoded) => CredentialStoreError::Encode,
+                    Ok(_) | Err(NotPrepared::Refused) => CredentialStoreError::Replace,
+                };
                 #[cfg(test)]
-                if prepared.is_some()
+                if prepared.is_ok()
                     && let Some(test) = &self.test_dependencies
                 {
                     test.faults.at_prepared_replacement().await;
@@ -249,9 +271,9 @@ impl<Custody: DataKeyCustody> EnrollmentWorker<Custody> {
                 (
                     MutationDecision::Replace {
                         context: binding.context,
-                        prepared,
+                        prepared: prepared.ok(),
                     },
-                    CredentialStoreError::Replace,
+                    definite_error,
                 )
             }
             EnrollmentMutation::End(why) => {
@@ -309,6 +331,8 @@ impl<Custody: DataKeyCustody> EnrollmentWorker<Custody> {
         match outcome {
             Ok(EnrollmentRowWrite::Applied) => Ok(ConditionalWrite::Applied),
             Ok(EnrollmentRowWrite::Superseded) => Ok(ConditionalWrite::Superseded),
+            // The row's rules refuse a replacement that was not prepared, whatever the reason.
+            Ok(EnrollmentRowWrite::Aborted(CredentialStoreError::Replace)) => Err(definite_error),
             Ok(EnrollmentRowWrite::Aborted(error)) => Err(error),
             Err(EnrollmentRowStoreError::Commit(_)) => {
                 #[cfg(test)]
@@ -350,14 +374,14 @@ impl<Custody: DataKeyCustody> EnrollmentWorker<Custody> {
         &mut self,
         expected: BindingGeneration,
         binding: &EnrollmentBinding,
-    ) -> Option<Box<PreparedReplacement>> {
-        let current = self.snapshot().await.ok()?;
+    ) -> Result<Box<PreparedReplacement>, NotPrepared> {
+        let current = self.snapshot().await.map_err(|_| NotPrepared::Refused)?;
         if current.generation() != expected
             || expected.binding_successor() != Some(binding.generation)
             || self.machine_id != binding.context.machine_id
             || !current.matches_scope(&binding.context)
         {
-            return None;
+            return Err(NotPrepared::Refused);
         }
         #[cfg(test)]
         if let Some(test) = &self.test_dependencies {
@@ -367,15 +391,17 @@ impl<Custody: DataKeyCustody> EnrollmentWorker<Custody> {
         let sealer = match self.acquire_key(true).await {
             Ok(sealer) => sealer,
             Err(SecretStoreError::KeyMissing) if !sealed_bytes_present => {
-                let fresh = self.snapshot().await.ok()?;
+                let fresh = self.snapshot().await.map_err(|_| NotPrepared::Refused)?;
                 if fresh.generation() != expected
                     || matches!(fresh, EnrollmentSnapshot::Active { .. })
                 {
-                    return None;
+                    return Err(NotPrepared::Refused);
                 }
-                self.acquire_key(false).await.ok()?
+                self.acquire_key(false)
+                    .await
+                    .map_err(|_| NotPrepared::Refused)?
             }
-            Err(_) => return None,
+            Err(_) => return Err(NotPrepared::Refused),
         };
         if let EnrollmentSnapshot::Active {
             key,
@@ -385,27 +411,34 @@ impl<Custody: DataKeyCustody> EnrollmentWorker<Custody> {
             ..
         } = &current
         {
-            let predecessor = seal_context(key, deployment, *generation).ok()?;
-            sealer.open(&predecessor, sealed).ok()?;
+            let predecessor =
+                seal_context(key, deployment, *generation).map_err(|_| NotPrepared::Refused)?;
+            sealer
+                .open(&predecessor, sealed)
+                .map_err(|_| NotPrepared::Refused)?;
         }
         let context = seal_context(
             &binding.key(),
             &binding.context.deployment,
             binding.generation,
         )
-        .ok()?;
+        .map_err(|_| NotPrepared::NotEncoded)?;
         let credential =
-            EnrollmentRowCredential::copy_from(binding.credential.refresh_token.expose_secret())?;
-        let sealed = sealer.seal(&context, &credential).ok()?;
+            EnrollmentRowCredential::copy_from(binding.credential.refresh_token.expose_secret())
+                .ok_or(NotPrepared::NotEncoded)?;
+        let sealed = sealer
+            .seal(&context, &credential)
+            .map_err(|_| NotPrepared::NotEncoded)?;
         let row = StoredEnrollmentRow::Active {
-            generation: i64::try_from(binding.generation.get()).ok()?,
+            generation: i64::try_from(binding.generation.get())
+                .map_err(|_| NotPrepared::NotEncoded)?,
             organization_id: binding.context.organization_id.to_string(),
             deployment: binding.context.deployment.origin().as_str().to_owned(),
             enrollment_id: binding.credential.enrollment_id.to_string(),
             owner_person_id: binding.owner_person_id.clone(),
             sealed,
         };
-        Some(Box::new(PreparedReplacement {
+        Ok(Box::new(PreparedReplacement {
             witness: current,
             row,
         }))

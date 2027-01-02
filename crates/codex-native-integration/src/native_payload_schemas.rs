@@ -7,6 +7,7 @@ pub enum NativeOperation {
     ApproveGuardianDeniedAction,
     ReadThread,
     ResumeThread,
+    UnsubscribeThread,
     StartThread,
     ForkThread,
     ListTurns,
@@ -53,6 +54,11 @@ impl NativeOperation {
                 "thread/resume",
                 "ThreadResumeParams",
                 "ThreadResumeResponse",
+            ),
+            Self::UnsubscribeThread => (
+                "thread/unsubscribe",
+                "ThreadUnsubscribeParams",
+                "ThreadUnsubscribeResponse",
             ),
             Self::ListTurns => (
                 "thread/turns/list",
@@ -123,6 +129,7 @@ impl NativePayloadSchemas {
             NativeOperation::ApproveGuardianDeniedAction,
             NativeOperation::QueueAdd,
             NativeOperation::QueueList,
+            NativeOperation::UnsubscribeThread,
             NativeOperation::ForkThread,
             NativeOperation::ListTurns,
             NativeOperation::ListItems,

@@ -5,6 +5,7 @@ use claude_account_adapter as claude;
 use codex_account_adapter as codex;
 use cursor_account_adapter as cursor;
 use grok_account_adapter as grok;
+use router_clock::ClockNow as _;
 use router_clock::RuntimeClock;
 
 struct ClockPort(Arc<ManualClock>);

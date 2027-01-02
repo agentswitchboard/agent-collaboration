@@ -4,6 +4,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { runtimeClock } from "../runtime/runtime-plan.ts";
+import {
+  type ApprovalOfferView,
+  isRouterMcpToolOffer,
+  matchesScopedRouterToolOffer,
+} from "./approval-watcher.ts";
 import { checkApprovals } from "./approvals.ts";
 import type { RouterCli } from "./router-cli.ts";
 import type { AgentProgram } from "./target.ts";
@@ -247,4 +252,44 @@ void test("Guardian-prefixed offer without both ThisRequest allow and decline op
   );
   assert.match(rows[0]?.observed ?? "", /asked the caller unexpectedly: guardian-bad-opts/u);
   assert.deepEqual(decisions, [["approval", "decide", "guardian-bad-opts", "--option", "2"]]);
+});
+
+const options = [
+  { id: 1, effect: "allow", lasts: { kind: "session" } },
+  { id: 0, effect: "allow", lasts: { kind: "thisRequest" } },
+  { id: 2, effect: "decline", lasts: null },
+];
+
+void test("approval watcher matches Antigravity Router MCP offers and rejects unsafe ones", () => {
+  type O = ApprovalOfferView;
+  const rs = "router-session";
+  const title = "MCP Tool message_send";
+  const top: O = { title, tool: "call_mcp_tool", kind: "execute", options };
+  const toJson = (p: unknown) => (typeof p === "string" ? p : JSON.stringify(p));
+  const rep = (json: string) => ({ kind: "reported" as const, json });
+  const mk = (p: unknown, x?: Partial<O>): O => ({ ...top, input: rep(toJson(p)), ...x });
+  const d = (t: string, s = `Run ${t}`, kind = "other") => ({ title: s, tool: t, kind, options });
+  const ok = (ServerName: string, x?: object) => ({ ServerName, ToolName: "message_send", ...x });
+  const no = (o: O) => assert.equal(isRouterMcpToolOffer(o), false, o.title);
+  for (const base of "router-session router-coordination router-workspace".split(" ")) {
+    for (const s of [base, `${base}_14574590`]) {
+      const offer = mk(ok(s, { Arguments: { body: "m1" } }));
+      assert.equal(isRouterMcpToolOffer(offer), true, s);
+      assert.equal(matchesScopedRouterToolOffer(offer, { marks: ["m1"] }, "other"), true, s);
+      assert.equal(isRouterMcpToolOffer(mk(ok(s), { kind: "other" })), true, s);
+      assert.equal(isRouterMcpToolOffer(d(`mcp_${s}_message_send`)), true, s);
+    }
+  }
+  for (const s of "third-party router-session_1457459 router-session_1457459A".split(" "))
+    no(mk(ok(s)));
+  for (const p of ["{", "[]", { ServerName: rs }, { ServerName: rs, ToolName: "a b" }]) no(mk(p));
+  for (const e of [{ Command: "x" }, { Arguments: [] }, { Arguments: null }]) no(mk(ok(rs, e)));
+  const b1: Partial<O>[] = [{ title: "MCP Tool other" }, { input: { kind: "notReported" } }];
+  for (const x of [...b1, { kind: "read" }, { locations: [{ path: "/x" }] }]) no(mk(ok(rs), x));
+  for (const t of "mcp_github_x mcp_router-session_1457459_x mcp_router-session_x;rm".split(" "))
+    no(d(t));
+  no(d("run_command", "Run command", "execute"));
+  no({ title: "Run router-coordination/message_send", kind: "execute", options });
+  no(d("mcp_router-session_x", "Run mcp_router-session_x", "execute"));
+  no(d("mcp_router-session_x", "Run mcp_router-session_y"));
 });

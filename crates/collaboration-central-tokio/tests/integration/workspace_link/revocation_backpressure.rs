@@ -15,7 +15,7 @@ use collaboration_central_tokio::WorkspaceLink;
 use fleet_runtime::PausePoint;
 use futures_util::{FutureExt, StreamExt};
 use reqwest_websocket::{RequestBuilderExt, WebSocket};
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 use serde_json::json;
 use std::{
     io,

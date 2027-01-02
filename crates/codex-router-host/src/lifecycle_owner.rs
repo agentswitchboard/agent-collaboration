@@ -6,39 +6,16 @@ use thiserror::Error;
 use tokio::sync::Semaphore;
 use tokio::sync::mpsc;
 
-use crate::AppServerChild;
-use crate::AppServerCondition;
-use crate::AppServerEndpointError;
-use crate::AppServerLaunchPlan;
-use crate::AppServerReadiness;
-use crate::AppServerReadinessError;
-use crate::AppServerShutdownError;
-use crate::ChildCommandSpec;
-use crate::ExecutableRelation;
-use crate::HostConfig;
-use crate::HostInstance;
-use crate::HostOperation;
-use crate::HostPhase;
-use crate::HostSnapshot;
-use crate::HostSnapshotDimensions;
-use crate::InstanceAcquireError;
-use crate::LifecycleOutcome;
-use crate::LifecycleOutcomeClassification;
-use crate::OperatorRequest;
-use crate::ProcessGroupChild;
-use crate::ProcessGroupError;
-use crate::RecoveryBudget;
-use crate::RemoteControlCondition;
-use crate::RouterChild;
-use crate::RouterCondition;
-use crate::RouterOwnership;
-use crate::RouterProbeError;
-use crate::RouterProbeResult;
-use crate::RouterShutdownError;
-use crate::ShutdownOutcome;
-use crate::TerminalClassification;
-use crate::probe_router;
-use crate::require_unowned_app_server_endpoint;
+use crate::{
+    AppServerChild, AppServerCondition, AppServerEndpointError, AppServerLaunchPlan,
+    AppServerReadiness, AppServerReadinessError, AppServerShutdownError, ChildCommandSpec,
+    ExecutableRelation, HostConfig, HostInstance, HostOperation, HostPhase, HostSnapshot,
+    HostSnapshotDimensions, InstanceAcquireError, LifecycleOutcome, LifecycleOutcomeClassification,
+    OperatorRequest, ProcessGroupChild, ProcessGroupError, RecoveryBudget, RemoteControlCondition,
+    RouterChild, RouterCondition, RouterOwnership, RouterProbeError, RouterProbeResult,
+    RouterShutdownError, ShutdownOutcome, TerminalClassification, probe_router,
+    require_unowned_app_server_endpoint,
+};
 
 mod collaboration_lifecycle;
 #[cfg(test)]
@@ -415,7 +392,11 @@ impl HostRuntime {
                 #[cfg(test)]
                 None,
             ),
-            startup_convergence::start_app_server(&config, child_launch_plans.app_server.clone()),
+            startup_convergence::start_app_server(
+                &config,
+                child_launch_plans.app_server.clone(),
+                host_clock.as_ref()
+            ),
         );
         let (router_condition, mut router_child) = match router_result {
             Ok(started) => started,
@@ -624,6 +605,7 @@ impl HostRuntime {
                         || retained_updater.is_some()
                         || active_status.is_some();
                     request_admission::handle_operator_work(work, request_admission::OperatorRuntimeContext {
+                        host_clock: host_clock.clone(),
                         state: &mut state,
                         app_server: &mut app_server,
                         router_child: &mut router_child,
@@ -756,6 +738,7 @@ impl HostRuntime {
                         continue;
                     };
                     update_activation::apply_preparation(update_activation::PreparationContext {
+                        host_clock: host_clock.clone(),
                         preparation: update_preparation,
                         active,
                         state: &mut state,
@@ -867,7 +850,7 @@ impl HostRuntime {
                         };
                         state.app_server = AppServerCondition::Starting;
                         recovery_started_at = Some(tokio::time::Instant::now());
-                        recovery = Some(lifecycle_convergence::recovery_future(&config, child_launch_plans.app_server.clone()));
+                        recovery = Some(lifecycle_convergence::recovery_future(&config, child_launch_plans.app_server.clone(), host_clock.clone()));
                     } else if !exit.expected {
                         state.last_lifecycle_outcome = Some(LifecycleOutcome {
                             operation: HostOperation::RestartAppServer,

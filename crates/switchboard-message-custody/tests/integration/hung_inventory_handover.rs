@@ -3,6 +3,7 @@
 //! direct messages and board notices for known sessions of other programs still arrive in
 //! the same mark. When all lists are readable, delivery proceeds immediately at the mark.
 
+use router_clock::ClockNow as _;
 use std::{
     future::{pending, ready},
     path::Path,
@@ -257,16 +258,19 @@ async fn hung_codex_list_still_delivers_direct_and_board_notices_at_the_mark() {
     }
     let served_at = clock.monotonic_now();
     let offered = port.offered();
+    verify_all_direct_and_board_delivered(&database, &offered)
+        .await
+        .unwrap();
     let failures = stop(running).await;
+    verify_all_direct_and_board_delivered(&database, &offered)
+        .await
+        .unwrap();
 
     assert!(
         served_at.saturating_duration_since(mark) < MINUTE,
         "all 4 notices must arrive inside the same mark despite hung Codex list (elapsed: {:?})",
         served_at.saturating_duration_since(mark)
     );
-    verify_all_direct_and_board_delivered(&database, &offered)
-        .await
-        .unwrap();
     assert!(failures.is_empty(), "{failures:?}");
 }
 
@@ -306,16 +310,19 @@ async fn all_lists_readable_delivers_direct_and_board_notices_immediately_at_the
     let mark = clock.monotonic_now();
     let offered = port.wait_for_offers(4).await;
     let served_at = clock.monotonic_now();
+    verify_all_direct_and_board_delivered(&database, &offered)
+        .await
+        .unwrap();
     let failures = stop(running).await;
+    verify_all_direct_and_board_delivered(&database, &offered)
+        .await
+        .unwrap();
 
     assert_eq!(
         served_at.saturating_duration_since(mark),
         Duration::ZERO,
         "readable lists must deliver immediately at the mark"
     );
-    verify_all_direct_and_board_delivered(&database, &offered)
-        .await
-        .unwrap();
     assert!(failures.is_empty(), "{failures:?}");
 }
 

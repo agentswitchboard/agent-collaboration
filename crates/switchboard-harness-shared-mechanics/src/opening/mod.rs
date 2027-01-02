@@ -38,6 +38,7 @@ pub trait OpeningAdapter: Sized {
     fn accept_catalogue(
         session: &mut Self::OpenedSession,
         accepted: AcceptedRunSettings,
+        _: Vec<String>,
     ) -> SetupReport<Self::Capabilities, Self::Settings>;
 
     /// Build the setter under the table guard after the row checks the generation.

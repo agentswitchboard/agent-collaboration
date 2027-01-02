@@ -22,8 +22,8 @@ env:
   # Plain Cargo helpers must be able to rewrite both fresh and restored outputs.
   MBX_RESTORE_HARDLINK: "0"
   MBX_STORE_HARDLINK: "0"
-  # Local E2E and variants-cycles own the two excluded suites.
-  WORKSPACE_TEST_FILTER: 'not(package(=agent-collaboration) & binary(=e2e)) & not(package(=workspace-architecture-check))'
+  # Local E2E, variants-cycles and checks-sqlx own the excluded suites.
+  WORKSPACE_TEST_FILTER: 'not(package(=agent-collaboration) & binary(=e2e)) & not(package(=workspace-architecture-check)) & not(package(=fleet-signin) & binary(=integration) & test(/^schema_controls::/)) & not(package(=fleet-workspace-service) & binary(=integration) & test(/^schema_controls::/))'
   CUTOVER_TEST_FILTER: 'package(=codex-router-cli) & binary(=e2e)'
 
 # Full runs have up to 9 Wave 1 jobs and up to 10 Wave 2 jobs
@@ -54,11 +54,11 @@ jobs:
       test_packages_args: ${{ steps.plan.outputs.test_packages_args }}
       max_test_shards: ${{ steps.plan.outputs.max_test_shards }}
     steps:
-      - if: github.event_name == 'pull_request'
+      - if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
         uses: actions/checkout@v5
         with:
           fetch-depth: 0
-      - if: github.event_name != 'pull_request'
+      - if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
         uses: actions/checkout@v5
       - uses: actions/setup-node@v4
         with:
@@ -85,7 +85,7 @@ jobs:
         env:
           CI_MERGE_QUEUE_ACTIVE: ${{ vars.CI_MERGE_QUEUE_ACTIVE || 'false' }}
           CI_EVENT_NAME: ${{ github.event_name }}
-          CI_DIFF_BASE: ${{ github.event.pull_request.base.sha }}
+          CI_DIFF_BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
           CI_DIFF_HEAD: ${{ github.sha }}
         run: node verification/tooling/select-ci-plan.ts --precheck
       - name: Install minimal Rust toolchain for Cargo graph planning
@@ -100,7 +100,7 @@ jobs:
           TEST_BUILDER_RUNNER: ${{ vars.TEST_BUILDER_RUNNER || '' }}
           CI_MERGE_QUEUE_ACTIVE: ${{ vars.CI_MERGE_QUEUE_ACTIVE || 'false' }}
           CI_EVENT_NAME: ${{ github.event_name }}
-          CI_DIFF_BASE: ${{ github.event.pull_request.base.sha }}
+          CI_DIFF_BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
           CI_DIFF_HEAD: ${{ github.sha }}
         run: node verification/tooling/select-ci-plan.ts --plan
 
@@ -224,7 +224,9 @@ jobs:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           components: clippy,rustfmt,rust-src
           targets: wasm32-unknown-unknown
-      # Release fixtures invoke Cargo, so start after Rust setup on Node 26.11.1.
+      # Populate git checkouts before metadata and the parallel Rust checks share them.
+      - name: Fetch locked dependencies for release metadata
+        run: cargo fetch --locked
       # SCHED_IDLE and nice 19 can starve child processes with 5s or 10s deadlines
       # on slower runners. Use nice 10, two test workers and idle I/O on Rust plans.
       - name: Check and test TypeScript verification harness
@@ -232,6 +234,7 @@ jobs:
         background: true
         env:
           RUN_RUST: ${{ needs.plan.outputs.run_rust }}
+          CARGO_NET_OFFLINE: "true"
         run: |
           export PATH="$NODE_26_11_BIN:$PATH"
           echo "Verification harness Node: $(node -v)"
@@ -483,6 +486,21 @@ jobs:
             tmp/rust-tools/bin/sqlx
             tmp/rust-tools/bin/cargo-sqlx
           key: ${{ runner.os }}-${{ runner.arch }}-rust-tools-sqlx-${{ hashFiles('scripts/tooling/tool-versions.tsv', 'scripts/tooling/bootstrap-tools.sh', 'rust-toolchain.toml') }}
+      - name: Restore pinned Rust tools
+        if: needs.plan.outputs.run_tests == 'true' && needs.plan.outputs.mode != 'cache_warm'
+        id: rust_tools
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            tmp/rust-tools/bin/cargo-nextest
+            tmp/rust-tools/bin/cargo-deny
+            tmp/rust-tools/bin/cargo-audit
+          key: ${{ runner.os }}-${{ runner.arch }}-rust-tools-${{ hashFiles('scripts/tooling/tool-versions.tsv', 'scripts/tooling/bootstrap-tools.sh', '.github/actions/install-ci-tools/action.yml', 'rust-toolchain.toml') }}
+      - name: Verify and install pinned Rust tools
+        if: needs.plan.outputs.run_tests == 'true' && needs.plan.outputs.mode != 'cache_warm'
+        uses: ./.github/actions/install-ci-tools
+        with:
+          cache-hit: ${{ steps.rust_tools.outputs.cache-hit }}
       - uses: actions/setup-node@v4
         with:
           node-version-file: verification/package.json
@@ -516,6 +534,49 @@ jobs:
         run: |
           scripts/tooling/bootstrap-tools.sh sqlx
           node verification/tooling/prepare-sqlx.ts --check
+      # Run sequentially after prepare-sqlx.ts. Across 20 crates, replaceQueryMetadata
+      # unlinks and rewrites .sqlx/query-*.json and preparation cleans target/ per package.
+      # A background step would race on .sqlx/ and target/.cargo-lock. Checks: SQLx is
+      # off the critical path. Running both suites here shares target/tests/trybuild
+      # so the second crate reuses the first crate's compiled SQLx dependencies.
+      - name: Check SQLx schema compile-fail controls
+        id: sqlite_schema_controls
+        if: needs.plan.outputs.run_tests == 'true' && needs.plan.outputs.mode != 'cache_warm'
+        env:
+          CI_MODE: ${{ needs.plan.outputs.mode }}
+          TEST_PACKAGES_ARGS: ${{ needs.plan.outputs.test_packages_args }}
+          QUARANTINE_EXCLUDE_FILTER: ${{ needs.plan.outputs.quarantine_exclude_filter }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          has_package() {
+            [[ "$CI_MODE" == "full" ]] || [[ " $TEST_PACKAGES_ARGS " == *" -p $1 "* ]]
+          }
+          packages=()
+          for pkg in fleet-signin fleet-workspace-service; do
+            if has_package "$pkg"; then
+              packages+=("$pkg")
+            fi
+          done
+          if (( ${#packages[@]} == 0 )); then
+            echo "Skipping SQLx schema controls because neither package is in the scoped test plan."
+            exit 0
+          fi
+          for pkg in "${packages[@]}"; do
+            if [[ -n "$QUARANTINE_EXCLUDE_FILTER" ]]; then
+              node verification/tooling/assert-tls-provider-graph.ts native-no-ring -- cargo nextest list --locked --profile ci -p "$pkg" --test integration -E 'test(/^schema_controls::/)'
+              listed="$(mbx nextest list --locked --profile ci -p "$pkg" --test integration -E 'test(/^schema_controls::/)')"
+              if [[ "$listed" != *"schema_controls::"* ]]; then
+                echo "::error::$pkg integration matched no schema_controls:: tests before quarantine" >&2
+                exit 1
+              fi
+              node verification/tooling/assert-tls-provider-graph.ts native-no-ring -- cargo nextest run --locked --profile ci --no-tests=pass --status-level all --final-status-level all -p "$pkg" --test integration -E "(test(/^schema_controls::/)) & ($QUARANTINE_EXCLUDE_FILTER)"
+              mbx nextest run --locked --profile ci --no-tests=pass --status-level all --final-status-level all -p "$pkg" --test integration -E "(test(/^schema_controls::/)) & ($QUARANTINE_EXCLUDE_FILTER)"
+            else
+              node verification/tooling/assert-tls-provider-graph.ts native-no-ring -- cargo nextest run --locked --profile ci --no-tests=fail --status-level all --final-status-level all -p "$pkg" --test integration -E 'test(/^schema_controls::/)'
+              mbx nextest run --locked --profile ci --no-tests=fail --status-level all --final-status-level all -p "$pkg" --test integration -E 'test(/^schema_controls::/)'
+            fi
+          done
 
   checks-local-e2e:
     name: "Checks: Local E2E"
@@ -1354,6 +1415,7 @@ jobs:
         with:
           cache-hit: ${{ steps.rust_tools.outputs.cache-hit }}
       - name: Download workspace test archive
+        timeout-minutes: 5
         uses: actions/download-artifact@v4
         with:
           name: ${{ needs.test-builder.outputs.archive_name }}
@@ -1809,6 +1871,7 @@ jobs:
       - name: Verify required CI jobs for selected plan
         env:
           TEST_BUILDER_RUNNER: ${{ vars.TEST_BUILDER_RUNNER || '' }}
+          BASE_SHA: ${{ github.event.merge_group.base_sha || '' }}
           PLAN_RESULT: ${{ needs.plan.result }}
           MODE: ${{ needs.plan.outputs.mode }}
           RUN_TS: ${{ needs.plan.outputs.run_ts }}
@@ -1856,8 +1919,16 @@ jobs:
           expected_run_ts=true
           [[ "$MODE" != "docs" ]] || expected_run_ts=false
           [[ "$RUN_TS" == "$expected_run_ts" ]] || fail "A $MODE plan must set RUN_TS=$expected_run_ts"
-          if [[ "$GITHUB_EVENT_NAME" == "merge_group" && "$MODE" != "full" ]]; then
-            fail "A merge group requires a full plan"
+          if [[ "$GITHUB_EVENT_NAME" == "merge_group" ]]; then
+            case "$MODE" in
+              full) ;;
+              docs|ts_only)
+                [[ "${BASE_SHA:-}" =~ ^[0-9a-fA-F]{40,64}$ && ! "${BASE_SHA:-}" =~ ^0+$ ]] || fail "A merge group $MODE plan requires a valid BASE_SHA"
+                ;;
+              *)
+                fail "A merge group requires a full, ts_only, or docs plan (got '$MODE')"
+                ;;
+            esac
           fi
           if [[ "$MODE" == "cache_warm" ]]; then
             [[ "$GITHUB_EVENT_NAME" == "push" ]] || fail "Only a push can warm caches"

@@ -44,6 +44,13 @@ pub async fn restore(
     {
         return ProviderOperationCompletion::Failure(error);
     }
+    if let Ok(board) = collaboration_protocol::ProviderIdentity::session_to_board(&target) {
+        supervisor
+            .inner
+            .owner_hub
+            .ensure_registered_session_header(&board)
+            .await;
+    }
     let policy = record.requested_policy.clone();
     let owner = match supervisor.session_owner_for(&target) {
         Ok(owner) => owner,

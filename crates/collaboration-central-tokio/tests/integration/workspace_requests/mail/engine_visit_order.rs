@@ -6,7 +6,7 @@ use super::super::engine_v2_support::*;
 use super::super::support::*;
 use super::engine_alarm::due_batch_at;
 use super::engine_probe_support::{probe_id, seed_probe};
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 
 #[tokio::test]
 async fn one_due_batch_starts_each_kind_earliest_first_then_the_notice_units() {

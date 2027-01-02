@@ -41,6 +41,26 @@ fn connected_link() -> LinkStatus {
 }
 
 #[test]
+fn connected_observation_cannot_mask_a_superseded_or_retiring_gate() {
+    for (gate, status, next) in [
+        (
+            CallAdmissionRefusal::LinkMismatch,
+            Status::LinkChanged,
+            Move::Wait,
+        ),
+        (
+            CallAdmissionRefusal::RunRetiring,
+            Status::LinkChanged,
+            Move::Wait,
+        ),
+    ] {
+        let refusal = CentralWorkRefusal::project(&running_context(None), &connected_link(), gate);
+        assert_eq!(refusal.status, status);
+        assert_eq!(refusal.valid_move(), next);
+    }
+}
+
+#[test]
 fn withdrawn_gate_refuses_despite_connected_observation() {
     let context = running_context(None);
     let link = connected_link();
@@ -169,12 +189,16 @@ async fn link_watcher_tracks_admission_on_a_live_lane_without_status_or_context_
     assert!(port.registered_link().is_err());
     assert!(changes.changed().now_or_never().is_none());
 
+    let mut reconnects = port.subscribe_registered_link();
     let first = lane
         .open_fresh_link_for_test(clock.clone(), enrollment.clone())
         .expect("initial attempt");
     assert!(matches!(changes.changed().now_or_never(), Some(Ok(()))));
     let link = port.registered_link().unwrap();
     assert_eq!(link.connection(), &first);
+    let permit = reconnects.next_reconnect().await.unwrap();
+    assert_eq!(permit.link(), &link);
+    assert!(reconnects.next_reconnect().now_or_never().is_none());
     port.request_retirement(&link);
     assert!(matches!(changes.changed().now_or_never(), Some(Ok(()))));
     assert!(port.registered_link().is_err());
@@ -189,6 +213,20 @@ async fn link_watcher_tracks_admission_on_a_live_lane_without_status_or_context_
     port.request_retirement(&link);
     assert!(changes.changed().now_or_never().is_none());
     assert_eq!(port.registered_link().unwrap().connection(), &second);
+    let next = reconnects.next_reconnect().await.unwrap();
+    assert_eq!(next.link().connection(), &second);
+    assert!(reconnects.next_reconnect().now_or_never().is_none());
+    let outcome = port
+        .catch_up::<central_link_protocol::session_lifecycle_rpc::ListClosedMachineSessionsRpc>(
+            &permit,
+            link.enrollment().organization_id.clone(),
+            serde_json::from_value(serde_json::json!({"limit":1})).unwrap(),
+            std::time::Duration::from_secs(5),
+        )
+        .await;
+    assert!(
+        matches!(outcome,super::CentralWorkOutcome::RefusedByLink(reason) if reason.status == Status::LinkChanged)
+    );
     lane.retire_for_test(&second);
     assert!(matches!(changes.changed().now_or_never(), Some(Ok(()))));
     assert!(port.registered_link().is_err());
@@ -226,4 +264,15 @@ async fn link_watcher_survives_lane_drop_and_attaches_to_each_replacement() {
     }
     drop(context);
     assert!(matches!(changes.changed().now_or_never(), Some(Err(_))));
+}
+
+#[test]
+fn retired_run_remains_terminal_when_the_gate_is_unavailable() {
+    let refusal = CentralWorkRefusal::project(
+        &running_context(None),
+        &LinkStatus::RunRetired,
+        CallAdmissionRefusal::Unavailable,
+    );
+    assert_eq!(refusal.status, Status::RunRetired);
+    assert_eq!(refusal.valid_move(), Move::NoneForThisRun);
 }

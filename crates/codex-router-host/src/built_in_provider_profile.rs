@@ -40,7 +40,9 @@ pub(crate) const fn built_in_provider_profile(provider: ProviderKind) -> BuiltIn
             command_flags: ("--claude-sdk-path", None),
             generation_ordinal: 1,
             model_picker: acp_client_runtime::ProviderModelPicker::Standard,
-            persistence_target: acp_client_runtime::ProviderPersistenceTarget::ClaudeSettingsRule,
+            persistence_target: acp_client_runtime::ProviderPersistenceTarget::Disclosed(
+                "May add a Claude Code permission rule to its local settings, or apply only to this Session; Claude chooses and does not report which.",
+            ),
             install_fix: "install Node 22 or later, global Claude Code and @anthropic-ai/claude-agent-sdk@0.3.341, or set --claude-sdk-path for the SDK",
             // Claude's run-everything is its bypassPermissions mode, refused at create.
             full_access_flag: None,
@@ -51,8 +53,10 @@ pub(crate) const fn built_in_provider_profile(provider: ProviderKind) -> BuiltIn
             default_executable: "agent",
             command_flags: ("--cursor-acp-executable", Some("--cursor-acp-arguments")),
             generation_ordinal: 2,
-            model_picker: acp_client_runtime::ProviderModelPicker::CursorParameterized,
-            persistence_target: acp_client_runtime::ProviderPersistenceTarget::CursorAllowlist,
+            model_picker: acp_client_runtime::ProviderModelPicker::Parameterized,
+            persistence_target: acp_client_runtime::ProviderPersistenceTarget::Disclosed(
+                "Cursor allowlist (Cursor decides whether global or per-project)",
+            ),
             install_fix: "install Cursor agent or set the Cursor executable in the settings.jsonc providers section or --cursor-acp-executable",
             full_access_flag: None,
         },

@@ -1,3 +1,4 @@
+use router_clock::ClockNow as _;
 use std::time::Duration;
 
 use router_clock::ManualClock;
@@ -129,6 +130,7 @@ async fn readers_are_refused_and_saves_wait_until_startup_repair_closes_the_earl
             .expect("open turn saved");
         stop.cancel();
         running.await.expect("writer stopped");
+        writer.close_when_last().await.expect("close first writer");
     }
     let (writer, task) = open(folder.path(), manual_clock()).await;
     let stop = CancellationToken::new();
@@ -384,6 +386,53 @@ async fn an_uncertain_commit_is_settled_by_the_exact_event_ids_and_nothing_is_co
         ],
         "every event is numbered exactly once"
     );
+}
+
+#[tokio::test]
+async fn a_failed_force_blocks_other_sessions_until_busy_is_published() {
+    use sqlx::{Connection as _, SqliteConnection, sqlite::SqliteConnectOptions};
+
+    let folder = tempfile::tempdir().expect("temp folder");
+    let clock = manual_clock();
+    let (writer, mut task) = open(folder.path(), clock.clone()).await;
+    writer.run_startup_recovery().await.expect("repair");
+    let session = session_input("writing");
+    let other = session_input("idle").session_key;
+    let path = folder
+        .path()
+        .join(switchboard_session_log::SESSION_LOG_FILE_NAME);
+    let mut holder = SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(path))
+        .await
+        .expect("second connection");
+    sqlx::query("BEGIN IMMEDIATE")
+        .execute(&mut holder)
+        .await
+        .expect("lock log");
+    let receipt = writer
+        .submit_events(
+            session.session_key.clone(),
+            Some(session),
+            vec![turn_started(&writer, "turn")],
+        )
+        .expect("submitted");
+    let group = vec![task.requests.try_recv().expect("request")];
+
+    let (force, result) = task.try_force(&group).await;
+    // Inspect exactly between the failed transaction and publication, outside the group.
+    clock
+        .advance(crate::FORCE_STALL_ALLOWANCE + Duration::from_millis(1))
+        .expect("stall");
+    assert_eq!(
+        writer.recording_health(&other),
+        RecordingHealth::Behind(RecordingBehindReason::Stalled)
+    );
+    task.complete_group(group, force, result);
+    assert_eq!(
+        writer.recording_health(&other),
+        RecordingHealth::Behind(RecordingBehindReason::Busy)
+    );
+    assert!(writer.health_state().is_idle());
+    assert!(receipt.await.expect("answered").is_err());
 }
 
 #[tokio::test]

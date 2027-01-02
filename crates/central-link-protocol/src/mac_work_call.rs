@@ -32,6 +32,7 @@ use crate::{
 
 mod sealed {
     pub trait Work {}
+    pub trait CatchUp {}
 }
 
 /// The authority attached to the lease used by a registered Mac socket.
@@ -55,12 +56,41 @@ pub struct WorkLinkEnrollment {
 /// fn mac_work<Rpc: MacWorkRpc>() {}
 /// mac_work::<ListPersonApprovalsRpc>();
 /// ```
+///
+/// ```compile_fail,E0277
+/// use central_link_protocol::{MacWorkRpc, session_lifecycle_rpc::EndedSessionsSinceRpc};
+/// fn ordinary<R: MacWorkRpc>() {}
+/// ordinary::<EndedSessionsSinceRpc>();
+/// ```
+///
+/// ```compile_fail,E0277
+/// use central_link_protocol::{MacWorkRpc, session_lifecycle_rpc::ListClosedMachineSessionsRpc};
+/// fn ordinary<R: MacWorkRpc>() {}
+/// ordinary::<ListClosedMachineSessionsRpc>();
+/// ```
+///
+/// ```compile_fail,E0277
+/// use central_link_protocol::{MacWorkRpc, session_remote_ops_rpc::ReadMachineSessionControlStateRpc};
+/// fn ordinary<R: MacWorkRpc>() {}
+/// ordinary::<ReadMachineSessionControlStateRpc>();
+/// ```
 pub trait MacWorkRpc: CentralLinkRpc + sealed::Work {
     fn work_request(target: Self::Target, body: Self::Request) -> MacWorkCall {
         MacWorkCall(Self::request(Envelope { target, body }))
     }
 
     fn take_work_reply(reply: MacWorkReply) -> Option<Self::Reply> {
+        Self::take_reply(reply.0).map(|envelope| envelope.body)
+    }
+}
+
+/// Session recovery reads share reply validation with ordinary work but require a permit.
+pub trait ReconnectCatchUpRpc: CentralLinkRpc + sealed::CatchUp {
+    fn recovery_request(target: Self::Target, body: Self::Request) -> MacWorkCall {
+        MacWorkCall(Self::request(Envelope { target, body }))
+    }
+
+    fn take_recovery_reply(reply: MacWorkReply) -> Option<Self::Reply> {
         Self::take_reply(reply.0).map(|envelope| envelope.body)
     }
 }
@@ -131,7 +161,7 @@ impl fmt::Debug for MacWorkReply {
 }
 
 macro_rules! mac_work_calls {
-    ($( $variant:ident($marker:ty, $check:ident) ),+ $(,)?) => {
+    ($( $variant:ident($marker:ty, $check:ident) ),+ ; $( $recovery:ident($read:ty) ),+ $(,)?) => {
         /// A Rust-only request for the Mac work lane.
         pub struct MacWorkCall(CentralCall);
 
@@ -140,6 +170,7 @@ macro_rules! mac_work_calls {
 
         enum WorkReplyCheck {
             $( $variant($check<$marker>), )+
+            $( $recovery(IndependentCheck<$read>), )+
         }
 
         impl MacWorkCall {
@@ -154,6 +185,7 @@ macro_rules! mac_work_calls {
             pub fn check(&self, reply: CentralCallReply) -> Result<MacWorkReply, MacReplyMismatch> {
                 match &self.0 {
                     $( WorkReplyCheck::$variant(check) => check.check(reply), )+
+                    $( WorkReplyCheck::$recovery(check) => check.check(reply), )+
                 }.map(MacWorkReply)
             }
         }
@@ -162,6 +194,10 @@ macro_rules! mac_work_calls {
             impl sealed::Work for $marker {}
 
             impl MacWorkRpc for $marker {}
+        )+
+        $(
+            impl sealed::CatchUp for $read {}
+            impl ReconnectCatchUpRpc for $read {}
         )+
     };
 }
@@ -178,13 +214,10 @@ mac_work_calls! {
     RegisterFleetSession(RegisterFleetSessionRpc, CorrelatedCheck),
     CloseSession(CloseSessionRpc, CorrelatedCheck),
     ReopenSession(ReopenSessionRpc, CorrelatedCheck),
-    ListClosedMachineSessions(ListClosedMachineSessionsRpc, IndependentCheck),
     EndFleetSession(EndFleetSessionRpc, CorrelatedCheck),
-    EndedSessionsSince(EndedSessionsSinceRpc, IndependentCheck),
     UpdateSessionTitle(UpdateSessionTitleRpc, IndependentCheck),
     ListWorkspaceSessions(ListWorkspaceSessionsRpc, IndependentCheck),
     ControlRemoteSession(ControlRemoteSessionRpc, IndependentCheck),
-    ReadMachineSessionControlState(ReadMachineSessionControlStateRpc, IndependentCheck),
     StageRemotePromptPart(StageRemotePromptPartRpc, IndependentCheck),
     PromptRemoteSession(PromptRemoteSessionRpc, IndependentCheck),
     ReadRemotePromptPart(ReadRemotePromptPartRpc, IndependentCheck),
@@ -198,7 +231,10 @@ mac_work_calls! {
     ReportScheduleRunOutcome(ReportScheduleRunOutcomeRpc, CorrelatedCheck),
     WaitWakeFirstFire(WaitWakeFirstFireRpc, CorrelatedCheck),
     KeepWarmCommand(KeepWarmCommandRpc, CorrelatedCheck),
-    SessionActionApproval(SessionActionApprovalRpc, IndependentCheck),
+    SessionActionApproval(SessionActionApprovalRpc, IndependentCheck);
+    ListClosedMachineSessions(ListClosedMachineSessionsRpc),
+    EndedSessionsSince(EndedSessionsSinceRpc),
+    ReadMachineSessionControlState(ReadMachineSessionControlStateRpc),
 }
 
 impl MacReplyExpectation {

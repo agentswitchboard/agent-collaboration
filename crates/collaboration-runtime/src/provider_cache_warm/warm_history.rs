@@ -1,7 +1,7 @@
 //! Translate a persisted UTC turn end into this process's monotonic time.
 use super::{
     Arc, CacheWarmEvent, ClockInstant, Duration, MonotonicInstant, SessionRef, SessionWarmCell,
-    WarmInner, WarmRun, lock, machine_instant,
+    WarmInner, WarmRun, lock, warm_instant,
 };
 use provider_session_machines::{
     cache_warm_machine::CacheWarm, cache_warm_policy::ManagedWarmPhase,
@@ -99,11 +99,8 @@ impl WarmInner {
         if age >= HISTORY_WINDOW {
             return;
         }
-        let at = MonotonicInstant::from_elapsed(
-            machine_instant(self.clock.as_ref())
-                .elapsed()
-                .saturating_sub(age),
-        );
+        let now = warm_instant(self.clock.as_ref());
+        let at = now.before(age);
         let state = lock(&self.sessions);
         let Some(cell) = state.sessions.get(id) else {
             return;
@@ -134,7 +131,11 @@ impl WarmInner {
         } else if let Some(cadence) = self.standalone_cadence {
             let _ =
                 self.apply_standalone(&mut cell, id, CacheWarmEvent::TurnStarted { input: None });
-            let _ = self.apply_standalone(&mut cell, id, CacheWarmEvent::TurnEnded { at, cadence });
+            let _ = self.apply_standalone(
+                &mut cell,
+                id,
+                CacheWarmEvent::TurnEnded { at, now, cadence },
+            );
         }
     }
 }

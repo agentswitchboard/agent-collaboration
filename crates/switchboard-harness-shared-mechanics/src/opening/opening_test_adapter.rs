@@ -25,6 +25,7 @@ impl OpeningAdapter for TestOpening {
     fn accept_catalogue(
         _: &mut Self::OpenedSession,
         _: AcceptedRunSettings,
+        _: Vec<String>,
     ) -> SetupReport<Self::Capabilities, Self::Settings> {
         SetupReport {
             capabilities: (),

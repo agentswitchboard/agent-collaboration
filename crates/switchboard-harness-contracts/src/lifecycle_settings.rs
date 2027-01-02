@@ -185,7 +185,22 @@ pub struct SettingAttempt {
     pub catalogue: Arc<ProviderSettingsCatalogRecord>,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum RestoreSettingOutcome {
+    Confirmed(SettingValueId),
+    ReportedOther(SettingValueId),
+    Rejected { reason: String },
+    Unconfirmed,
+    Disconnected,
+}
+
 pub enum SettingFact {
+    Setting {
+        restore: RunAttempt<LoadAttempt>,
+        setting: OwnerSetting,
+        outcome: RestoreSettingOutcome,
+        catalogue: Option<Arc<ProviderSettingsCatalogRecord>>,
+    },
     /// The harness writer accepted the exact setting, then stopped before sending it.
     NotSent {
         restore: RunAttempt<LoadAttempt>,

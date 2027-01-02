@@ -296,7 +296,7 @@ pub async fn a_session_sets_its_wake_over_the_link_and_waits_until_it_fires(
 
 /// The next five-minute mark outside the Engine's look-ahead, so the wake cannot fire before
 /// the journey moves the clock.
-fn next_mark_outside_look_ahead(now_seconds: i64) -> i64 {
+pub(crate) fn next_mark_outside_look_ahead(now_seconds: i64) -> i64 {
     let look_ahead = central_engine_model::DueBatchPolicy::DEFAULT
         .look_ahead
         .num_seconds();
@@ -307,7 +307,7 @@ fn next_mark_outside_look_ahead(now_seconds: i64) -> i64 {
     due
 }
 
-fn send(target: &SessionRef, due: i64) -> Result<Value> {
+pub(crate) fn send(target: &SessionRef, due: i64) -> Result<Value> {
     send_as(target, due, "019f0000-0000-7000-8000-00000000e5a0")
 }
 

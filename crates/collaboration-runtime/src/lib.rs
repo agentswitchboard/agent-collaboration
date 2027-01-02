@@ -71,7 +71,10 @@ mod codex_queue_reconciliation;
 mod message_effect_state;
 pub use message_effect_state::classify_native_rejection;
 mod native_message_dispatch;
-pub use codex_app_server_delivery_route::CodexAppServerDeliveryRoute;
+pub use codex_app_server_delivery_route::{
+    CodexAppServerDeliveryRoute, CodexHostText,
+    native_result::{CodexWriteVerdict, codex_write_verdict},
+};
 mod acp_channel_listener;
 pub use acp_channel_listener::AcpChannelListener;
 mod open_scratch_scopes;

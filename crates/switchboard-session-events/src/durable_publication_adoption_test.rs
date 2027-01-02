@@ -4,6 +4,7 @@
 //!   `ItemOpened` ahead of any adopting Router `ItemFinished`.
 //! - B5: both staging and Router placement retry a failed place read without allocating place 0.
 
+use router_clock::ClockNow as _;
 use std::{num::NonZeroUsize, sync::Arc};
 
 use message_board::SessionRef;

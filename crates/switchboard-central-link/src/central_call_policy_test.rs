@@ -70,7 +70,7 @@ fn accepted_call_reducer_matches_every_declared_transition() {
     assert_eq!(in_line_timeout, CallPhase::Settled);
     assert!(matches!(
         timeout_effects.as_slice(),
-        [CallSettlement::NotReached(CallNotReached::LaneFull)]
+        [CallSettlement::NotReached(CallNotReached::WaitLineDeadline)]
     ));
 
     let (in_line_cancel, cancel_effects) = CallPolicy::transition(

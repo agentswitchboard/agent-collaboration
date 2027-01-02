@@ -4,6 +4,8 @@
 //! Host text is proved against a native socket in collaboration-service.
 
 use super::*;
+use collaboration_contracts::{DeliveryContractError, NativeRefusalCode, UnsentCause};
+use router_clock::ClockNow as _;
 use std::{sync::Mutex, time::Duration};
 
 use collaboration_protocol::DeliveryClientReceipt;
@@ -16,6 +18,7 @@ use crate::push_delivery_test_support::{
 type RecordedWrite = (String, String, NativeMessageDelivery);
 
 struct ScriptedCodexRoute {
+    gate: ResumeGate,
     presence: RoutePresence,
     answer: fn() -> Result<NativeDeliveryResult, DeliveryContractError>,
     writes: Mutex<Vec<RecordedWrite>>,
@@ -27,6 +30,7 @@ impl ScriptedCodexRoute {
         answer: fn() -> Result<NativeDeliveryResult, DeliveryContractError>,
     ) -> Arc<Self> {
         Arc::new(Self {
+            gate: ResumeGate::Allow,
             presence,
             answer,
             writes: Mutex::new(Vec::new()),
@@ -43,6 +47,14 @@ impl ScriptedCodexRoute {
 }
 
 impl CodexHostTextRoute for ScriptedCodexRoute {
+    fn before_resume<'a>(
+        &'a self,
+        _: &'a MailSessionRef,
+        _: &'a SessionRef,
+        _: DeliveryKind,
+    ) -> futures_util::future::BoxFuture<'a, ResumeGate> {
+        Box::pin(std::future::ready(self.gate))
+    }
     fn presence<'call>(
         &'call self,
         target: &'call SessionRef,
@@ -253,7 +265,6 @@ async fn a_lost_or_refused_codex_answer_settles_the_notice_without_claiming_a_wr
 #[tokio::test]
 async fn a_thread_codex_is_not_running_is_not_open_and_is_never_written() {
     for presence in [
-        RoutePresence::Wakeable,
         RoutePresence::NotRunning,
         RoutePresence::NotMine,
         RoutePresence::NotFound {
@@ -311,13 +322,10 @@ async fn an_expired_or_retired_claim_is_never_handed_to_codex() {
 }
 
 fn wake_adapter(route: Arc<ScriptedCodexRoute>) -> CodexAppServerWakeAdapter {
-    CodexAppServerWakeAdapter::new(
-        route,
-        codex_endpoint(),
-        MACHINE.parse().expect("machine"),
-        "Build Mac".to_owned().try_into().expect("machine label"),
-        manual_clock(),
-    )
+    CodexAppServerWakeAdapter {
+        codex: notice_adapter(route, manual_clock()),
+        label: "Build Mac".to_owned().try_into().expect("machine label"),
+    }
 }
 
 #[tokio::test]
@@ -396,7 +404,7 @@ async fn codex_refusals_and_lost_answers_settle_the_wake_by_mode() {
 
 #[tokio::test]
 async fn a_wake_for_a_thread_codex_is_not_running_is_left_to_the_next_harness() {
-    let route = ScriptedCodexRoute::new(RoutePresence::Wakeable, turn_started);
+    let route = ScriptedCodexRoute::new(RoutePresence::NotRunning, turn_started);
     assert_eq!(
         wake_adapter(route.clone())
             .offer_wake(&wake_request(MessageDelivery::Auto, false))
@@ -532,7 +540,6 @@ async fn approval_answers_not_here_for_not_found_and_failed_for_unreachable() {
         ),
         (RoutePresence::NotMine, Answer::NotHere),
         (RoutePresence::NotRunning, Answer::NotHere),
-        (RoutePresence::Wakeable, Answer::NotHere),
         (
             RoutePresence::Unreachable {
                 reason: "Codex down".to_owned(),
@@ -555,3 +562,284 @@ async fn approval_answers_not_here_for_not_found_and_failed_for_unreachable() {
         assert!(route.writes().is_empty());
     }
 }
+
+#[tokio::test]
+async fn sleeping_codex_checks_all_three_surfaces_before_writing() {
+    use WakeHandoverOutcome::{Deferred, Refused};
+    use WakeTierOutcome::{Handled, NotMine};
+    use switchboard_message_system::approval_notice_driver::ApprovalNoticeDelivery as Answer;
+    let target = mail_target(MACHINE);
+    let mut route = ScriptedCodexRoute::new(RoutePresence::Wakeable, turn_started);
+    for (gate, notice, wake, approval) in [
+        (
+            ResumeGate::Closed,
+            NoticeDeferred::NotOpen,
+            Handled(Ok(Refused(MessageRefusal::SessionClosed))),
+            Answer::NotHere,
+        ),
+        (
+            ResumeGate::Fallback,
+            NoticeDeferred::NotOpen,
+            NotMine,
+            Answer::NotHere,
+        ),
+        (
+            ResumeGate::Defer,
+            NoticeDeferred::WaitingForSession,
+            Handled(Ok(Deferred)),
+            Answer::Failed,
+        ),
+    ] {
+        Arc::get_mut(&mut route).unwrap().gate = gate;
+        let adapter = notice_adapter(route.clone(), manual_clock());
+        assert_eq!(adapter.ready(&target).await.err(), Some(notice));
+        assert_eq!(adapter.approval(&target, "id".into()).await, approval);
+        assert_eq!(
+            wake_adapter(route.clone())
+                .offer_wake(&wake_request(MessageDelivery::Queue, false))
+                .await,
+            wake
+        );
+        assert!(route.writes().is_empty());
+    }
+    Arc::get_mut(&mut route).unwrap().gate = ResumeGate::Allow;
+    let wakes = wake_adapter(route.clone());
+    assert_eq!(
+        wakes
+            .offer_wake(&wake_request(MessageDelivery::Steer, false))
+            .await,
+        Handled(Ok(Refused(MessageRefusal::CannotSteer)))
+    );
+    assert!(route.writes().is_empty());
+    assert!(matches!(
+        wakes
+            .offer_wake(&wake_request(MessageDelivery::Queue, false))
+            .await,
+        Handled(Ok(WakeHandoverOutcome::Accepted { .. }))
+    ));
+    assert!(matches!(
+        notice_outcome(route.clone()).await,
+        NoticeWriteOutcome::Written { .. }
+    ));
+    assert_eq!(
+        notice_adapter(route.clone(), manual_clock())
+            .approval(&target, "id".into())
+            .await,
+        Answer::Received
+    );
+    assert_eq!(route.writes().len(), 3);
+}
+
+#[tokio::test]
+async fn writer_conflict_is_a_proved_non_write_and_unsupported_queue_waits() {
+    use collaboration_protocol::DeliveryRejectionReason as Reason;
+    use switchboard_message_system::approval_notice_driver::ApprovalNoticeDelivery as Answer;
+    let route = ScriptedCodexRoute::new(RoutePresence::Wakeable, || {
+        Ok(NativeDeliveryResult::not_submitted(
+            "writer",
+            false,
+            UnsentCause::for_rejection(Reason::LiveElsewhere),
+        ))
+    });
+    let request = wake_request(MessageDelivery::Queue, false);
+    assert_eq!(
+        wake_adapter(route.clone()).offer_wake(&request).await,
+        WakeTierOutcome::NotMine
+    );
+    assert_eq!(
+        notice_outcome(route.clone()).await,
+        NoticeWriteOutcome::DefinitelyNotWritten(NoticePreTakeRefusal::RejectedBeforeTake)
+    );
+    assert_eq!(
+        notice_adapter(route, manual_clock())
+            .approval(&request.target, "id".into())
+            .await,
+        Answer::NotHere
+    );
+    let busy = ScriptedCodexRoute::running(|| {
+        Ok(NativeDeliveryResult::not_submitted(
+            "queue",
+            false,
+            UnsentCause::for_rejection(Reason::QueueUnsupported),
+        ))
+    });
+    assert_eq!(
+        wake_adapter(busy).offer_wake(&request).await,
+        WakeTierOutcome::Handled(Ok(WakeHandoverOutcome::Deferred))
+    );
+}
+
+#[path = "sleeping_codex_test.rs"]
+mod sleeping_codex;
+
+// Assemble the shipping Host ports with an isolated Codex inventory and
+// credentials. Both admission and fallback must refer to the same chat.
+mod codex_host_fixture {
+    use super::*;
+    use crate::{
+        external_provider_supervisor::NoticeCredentials,
+        host_push_delivery::{HostPushDelivery, HostTextRoutes},
+        push_delivery_test_support::ScriptedProof,
+        recipient_session_inventory::CodexSessionInventory,
+    };
+    use claude_code_peer_messaging::{ClaudeCodePeerSocket, ClaudeCodeSessionRegistry};
+    use codex_native_integration::NativePayloadSchemas;
+    use collaboration_runtime::{
+        EndpointDirectory, NativeControlBackend, NativeGenerationGate, UnmaterializedThreadHolder,
+    };
+    use router_clock::ManualClock;
+    use serde_json::json;
+    use std::path::Path;
+    use switchboard_credentials_store::{
+        CredentialsStore, SessionCredentialWrite, StoredCredentialHarness,
+    };
+    use switchboard_message_custody::{
+        fallback_nudge::{FallbackNudgePort, WaitingFallbackBatch},
+        handover_notice::{AdmittedEndpoint, HarnessKind},
+        recipient_sessions::{
+            CombinedRecipientSessionDirectory, RecipientSessionSources, UnavailableSessionInventory,
+        },
+    };
+    use switchboard_rex_delivery::{binding_registry::RexBindingRegistry, test_support::FakeRex};
+    use workspace_ids::{ApprovalRequestId, MessageId};
+    pub(super) const CENTRAL: &str = "019f0000-0000-7000-8000-00000000b001";
+
+    #[derive(Default)]
+    pub(super) struct RexFallback(pub(super) Mutex<Vec<WaitingFallbackBatch>>);
+
+    impl FallbackNudgePort for RexFallback {
+        fn enqueue_waiting(&self, batch: WaitingFallbackBatch) {
+            self.0.lock().unwrap().push(batch);
+        }
+        fn notify_inbox_read(&self, _: &MailSessionRef, _: &[MessageId]) {}
+        fn notify_approvals_observed(&self, _: &MailSessionRef, _: &[ApprovalRequestId]) {}
+    }
+
+    struct CodexEndpoint;
+    impl AdmittedEndpoint for CodexEndpoint {
+        fn endpoint<'a>(
+            &'a self,
+            target: &'a MailSessionRef,
+        ) -> NoticeFuture<'a, Result<Option<HarnessKind>, ()>> {
+            assert_eq!(target, &mail_target(MACHINE));
+            Box::pin(std::future::ready(Ok(Some(HarnessKind::Codex))))
+        }
+    }
+
+    async fn credentials(root: &Path, clock: &ManualClock) -> NoticeCredentials {
+        let mut store = CredentialsStore::open_in_directory_with_clock(root, clock)
+            .await
+            .unwrap();
+        let write = SessionCredentialWrite::new(
+            CENTRAL.parse().unwrap(),
+            MACHINE.parse().unwrap(),
+            "019f0000-0000-7000-8000-000000002951".into(),
+            "019f0000-0000-7000-8000-000000002952".into(),
+            "019f0000-0000-7000-8000-000000002953".parse().unwrap(),
+            StoredCredentialHarness::Codex,
+            String::from(codex_endpoint().service_id),
+            "codex-local".into(),
+            SESSION.parse().unwrap(),
+            vec![0x33; 32],
+        )
+        .unwrap();
+        store
+            .save_session_credential(&write, clock.utc_now().timestamp_millis())
+            .await
+            .unwrap();
+        let slot: NoticeCredentials = Arc::default();
+        slot.set(Arc::new(tokio::sync::Mutex::new(store)))
+            .ok()
+            .unwrap();
+        let resolved = crate::saved_session_program::lookup_by_central_id(slot.clone())(
+            CENTRAL.parse().unwrap(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(resolved.target, mail_target(MACHINE));
+        assert!(matches!(
+            resolved.program,
+            Some(StoredCredentialHarness::Codex)
+        ));
+        slot
+    }
+
+    pub(super) async fn assemble(
+        home: &Path,
+        schemas: Arc<NativePayloadSchemas>,
+        clock: Arc<ManualClock>,
+        rex: Arc<FakeRex>,
+        fallback: Arc<RexFallback>,
+    ) -> Arc<HostPushDelivery> {
+        let endpoint = codex_endpoint();
+        let generation = json!({"serviceEpoch":endpoint.service_id,"generation":1});
+        let socket = home.join("rpc.sock");
+        let endpoints = EndpointDirectory::new(endpoint.service_id.clone());
+        endpoints.publish(serde_json::from_value(json!({
+            "endpoint":endpoint,"label":"scripted","availability":{"state":"available","observedAt":"2026-09-06T00:00:00Z"},
+            "channels":[{"kind":"nativeCodex","transport":"unixWebSocket","path":"rpc.sock",
+                "schemaDigest":schemas.schema_digest(),"generation":generation}]
+        })).unwrap()).unwrap();
+        let gate = NativeGenerationGate::default();
+        gate.activate(
+            serde_json::from_value(generation).unwrap(),
+            socket,
+            Some(schemas),
+        )
+        .unwrap();
+        let holder = Arc::new(UnmaterializedThreadHolder::new());
+        let inventory = CodexSessionInventory::new(home.to_owned(), holder.clone(), gate.clone());
+        let route = CodexAppServerDeliveryRoute::new(
+            endpoint.service_id.clone(),
+            endpoints,
+            NativeControlBackend {
+                endpoint: endpoint.clone(),
+                gate,
+                codex_home: home.to_owned(),
+            },
+            holder,
+        );
+        let absent = Arc::new(UnavailableSessionInventory);
+        let directory = CombinedRecipientSessionDirectory::new(RecipientSessionSources {
+            codex: Arc::new(inventory),
+            managed_providers: absent.clone(),
+            claude_terminal: absent.clone(),
+            antigravity_cli: absent,
+        });
+
+        let services = RexServices {
+            registry: RexBindingRegistry::new(rex.clone()),
+            delivery: rex.clone(),
+            process: rex.clone(),
+            admission: rex.clone(),
+            open_chat: rex,
+            clock: clock.clone(),
+        };
+
+        let peers = home.join("peers");
+        Arc::new(HostPushDelivery {
+            credentials: credentials(home, &clock).await,
+            directory: Arc::new(directory),
+            clock,
+            rex: Some(services),
+            fallback: Some(fallback),
+            provider_supervisor: None,
+            provider_store: None,
+            ownership: None,
+            helper_turn_notifier: None,
+            endpoints: Arc::new(CodexEndpoint),
+            routes: HostTextRoutes {
+                codex_route: Arc::new(route),
+                codex_endpoint: endpoint,
+                claude_peer_socket: Arc::new(ClaudeCodePeerSocket::new(peers.clone())),
+            },
+            claude_sessions: Arc::new(ClaudeCodeSessionRegistry::new(peers)),
+            machine_label: "Fixture".to_owned().try_into().unwrap(),
+            proof_provider: Arc::new(ScriptedProof::None),
+        })
+    }
+}
+
+#[path = "sleeping_codex_scripted_test.rs"]
+mod sleeping_codex_scripted;

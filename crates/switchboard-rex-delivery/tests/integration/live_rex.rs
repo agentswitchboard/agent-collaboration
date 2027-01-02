@@ -2,6 +2,7 @@
 //! everything between a waiting message and the bytes that program receives. Never touches the
 //! server of the person who runs it. See tests/README.md.
 use crate::worker::{direct, notice, session};
+use router_clock::ClockNow as _;
 use router_clock::{RuntimeClock, SystemRuntimeClock, timeout};
 use serde_json::Value;
 use std::{
@@ -196,6 +197,19 @@ impl StandIn {
             .rex(&["block", "call", "-b", &self.block, "process", "{}"])
             .await;
         i32::try_from(process["foreground"]["pid"].as_i64().unwrap()).unwrap()
+    }
+    async fn vt_screen(&self, rex: &OwnRex) -> String {
+        let params = serde_json::json!({
+            "format": "vt",
+            "area": {"from": {"tag": "active", "x": 0, "y": 0}},
+            "trim": true,
+            "extra_cursor": true
+        })
+        .to_string();
+        let reply = rex
+            .rex(&["block", "call", "-b", &self.block, "format", &params])
+            .await;
+        reply["content"].as_str().unwrap().to_owned()
     }
 }
 fn recorded(screen: &str) -> String {
@@ -712,4 +726,72 @@ async fn a_program_that_updates_itself_keeps_its_binding() {
     assert_eq!(router.tell(&rex, 1, direct(4)).await, sent);
     assert_eq!(bound(&router), binding);
     assert_eq!(pane.received(), submitted(REX_INBOX_NUDGE_TEXT).repeat(4));
+}
+
+#[tokio::test]
+#[ignore = "needs Rex 1.0.2 or later on this Mac; starts a server of its own"]
+async fn idle_antigravity_with_split_osc52_rule_overlay_is_nudged_and_guards_hold() {
+    let rex = OwnRex::start().await;
+    let pane = rex.open_stand_in("agy", "antigravity").await;
+    let router = Router::start(&rex, Arc::new(FakeRex::default()));
+    router
+        .bind(&rex, 1, Harness::Antigravity, &pane)
+        .await
+        .unwrap();
+    pane.ask("write \u{1b}]7501;state=done\u{1b}\\".as_bytes());
+
+    let mut expected = Vec::new();
+    for (number, (raw_tail, visible_tail)) in (1..).zip([
+        ("XhhbXBsZSB0YWlsZQ==\u{07}", "XhhbXBsZSB0YWlsZQ=="),
+        ("]52;c;Y29uY2VwdHVhbA==\u{1b}\\", "]52;c;Y29uY2VwdHVhbA=="),
+        ("Y29uY2VwdHVhbA\u{07}", "Y29uY2VwdHVhbA"),
+    ]) {
+        pane.show("antigravity", "empty");
+        pane.ask(format!("write \u{1b}[10;1H{raw_tail}\u{1b}[9;3H").as_bytes());
+        let vt = pane.vt_screen(&rex).await;
+        assert!(
+            vt.contains(visible_tail),
+            "expected Rex vt screen to carry overlay {visible_tail:?}, got:\n{vt}"
+        );
+        assert_eq!(
+            router.tell(&rex, 1, direct(number)).await,
+            Outcome::Nudged(RexNudgeKind::Inbox),
+            "idle Antigravity with split OSC 52 tail {visible_tail:?}"
+        );
+        expected.extend(submitted(REX_INBOX_NUDGE_TEXT));
+        assert_eq!(pane.received(), expected, "{visible_tail:?}");
+    }
+
+    // Draft + split OSC 52 overlay stays blocked as ComposerNonEmpty.
+    pane.show("antigravity", "draft");
+    pane.ask("write \u{1b}[10;1HXhhbXBsZSB0YWlsZQ==\u{07}\u{1b}[9;14H".as_bytes());
+    let draft_vt = pane.vt_screen(&rex).await;
+    assert!(draft_vt.contains("XhhbXBsZSB0YWlsZQ=="));
+    assert_eq!(
+        router.tell(&rex, 1, direct(10)).await,
+        Skip::ComposerNonEmpty.into()
+    );
+    assert_eq!(pane.received(), expected);
+
+    // Working + split OSC 52 overlay stays blocked by the turn guard (ProgramWorking).
+    pane.show("antigravity", "empty");
+    pane.ask("write \u{1b}[10;1HXhhbXBsZSB0YWlsZQ==\u{07}\u{1b}[9;3H".as_bytes());
+    pane.ask("write \u{1b}]7501;state=working\u{1b}\\".as_bytes());
+    assert_eq!(
+        router.tell(&rex, 1, direct(11)).await,
+        Skip::ProgramWorking.into()
+    );
+    assert_eq!(pane.received(), expected);
+    pane.ask("write \u{1b}]7501;state=done\u{1b}\\".as_bytes());
+
+    // Non-OSC52 text with spaces on the lower rule stays blocked as ComposerUnrecognized.
+    pane.show("antigravity", "empty");
+    pane.ask("write \u{1b}[10;1Hnot osc52 text\u{1b}[9;3H".as_bytes());
+    let bad_vt = pane.vt_screen(&rex).await;
+    assert!(bad_vt.contains("not osc52 text"));
+    assert_eq!(
+        router.tell(&rex, 1, direct(12)).await,
+        Skip::ComposerUnrecognized.into()
+    );
+    assert_eq!(pane.received(), expected);
 }

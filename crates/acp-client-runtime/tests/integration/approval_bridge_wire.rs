@@ -13,7 +13,8 @@ use switchboard_approval_ports::{
 use crate::approval_bridge_support::{ConnectedWireFixture, SESSION, setup_connected_client};
 
 #[tokio::test]
-async fn real_acp_client_roundtrips_permission_question_optional_form_and_refuses_plan() {
+async fn real_acp_client_roundtrips_permission_question_optional_form_and_refuses_undeclared_methods()
+ {
     let ConnectedWireFixture {
         client,
         mut peer,
@@ -83,11 +84,11 @@ async fn real_acp_client_roundtrips_permission_question_optional_form_and_refuse
         json!({"jsonrpc":"2.0","id":10,"result":{"outcome":{"outcome":"selected","optionId":"allow-once-exact"}}})
     );
 
-    // 2. Cursor question -> custody -> answered -> exact JSON.
+    // 2. Extension question -> custody -> answered -> exact JSON.
     peer.send(json!({
         "jsonrpc": "2.0",
         "id": 11,
-        "method": "cursor/ask_question",
+        "method": "test/ask_question",
         "params": {
             "toolCallId": "tool-1",
             "title": "Choose",
@@ -124,7 +125,7 @@ async fn real_acp_client_roundtrips_permission_question_optional_form_and_refuse
     );
     assert_eq!(
         peer.read().await,
-        json!({"jsonrpc":"2.0","id":11,"result":{"outcome":{"outcome":"answered","answers":[{"questionId":"q1","selectedOptionIds":["opt-a"]}]}}})
+        json!({"jsonrpc":"2.0","id":11,"result":[["q1",["opt-a"]]]})
     );
 
     // 3. All-optional session form answered with empty fields -> {"action":"accept","content":{}}.
@@ -162,25 +163,17 @@ async fn real_acp_client_roundtrips_permission_question_optional_form_and_refuse
         json!({"jsonrpc":"2.0","id":12,"result":{"action":"accept","content":{}}})
     );
 
-    // 4. Cursor plan approval NEVER crosses to custody (keeps today's refusal).
-    peer.send(json!({
-        "jsonrpc": "2.0",
-        "id": 13,
-        "method": "cursor/create_plan",
-        "params": {
-            "toolCallId": "tool-1",
-            "name": "Plan",
-            "overview": "Steps",
-            "plan": "# Plan",
-            "todos": []
-        }
-    }))
-    .await;
-    assert_eq!(
-        peer.read().await,
-        json!({"jsonrpc":"2.0","id":13,"result":{"outcome":"cancelled"}})
-    );
-    assert_eq!(custody.admitted.lock().expect("lock").len(), 3);
+    // Retired callbacks reach the fallback without opening another custody wait.
+    for (id, method) in [(13, "cursor/create_plan"), (14, "cursor/update_todos")] {
+        peer.send(json!({"jsonrpc":"2.0","id":id,"method":method,"params":{
+            "toolCallId":"tool-1","name":"Plan","overview":"Steps","plan":"# Plan","todos":[],"merge":false
+        }})).await;
+        assert_eq!(
+            peer.read().await,
+            json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"Method not found"}})
+        );
+        assert_eq!(custody.admitted.lock().expect("lock").len(), 3);
+    }
 
     client.shutdown().await;
 }
@@ -293,7 +286,7 @@ async fn real_acp_client_batch_silent_release_ended_events_and_cancel_renumberin
     peer.send(json!({
         "jsonrpc": "2.0",
         "id": 77,
-        "method": "cursor/ask_question",
+        "method": "test/ask_question",
         "params": {
             "toolCallId": "tool-b",
             "title": "Shared id q",
@@ -342,7 +335,7 @@ async fn real_acp_client_batch_silent_release_ended_events_and_cancel_renumberin
     peer.send(json!({
         "jsonrpc": "2.0",
         "id": 88,
-        "method": "cursor/ask_question",
+        "method": "test/ask_question",
         "params": {
             "toolCallId": "tool-b",
             "title": "Unique id q",
@@ -366,11 +359,11 @@ async fn real_acp_client_batch_silent_release_ended_events_and_cancel_renumberin
         harness.release_unstarted_wait(custody_values.release_unstarted_wait(withdrawn_id));
     assert_eq!(single_release.kind(), WaitReleaseKind::ReleasedWithoutReply);
 
-    // Re-sending (id: 88, cursor/ask_question) after silent release MUST be admitted!
+    // Re-sending (id: 88, test/ask_question) after silent release MUST be admitted!
     peer.send(json!({
         "jsonrpc": "2.0",
         "id": 88,
-        "method": "cursor/ask_question",
+        "method": "test/ask_question",
         "params": {
             "toolCallId": "tool-b",
             "title": "Re-admitted after silent release",

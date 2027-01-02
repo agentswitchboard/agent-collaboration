@@ -32,6 +32,7 @@ switchboard-ticket-authority.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
+tracing.workspace = true
 uuid = { workspace = true, features = ["serde"] }
 workspace-capability-ticket.workspace = true
 workspace-ids.workspace = true
@@ -42,6 +43,7 @@ central-person-link-client = { workspace = true, features = ["test-support"] }
 chrono.workspace = true
 collaboration-protocol = { path = "../collaboration-protocol", version = "0.1.14" }
 hegel = { package = "hegeltest", version = "=0.52.6", features = ["static-engine"] }
+log-capture-test-support.workspace = true
 router-clock = { workspace = true, features = ["test-support"] }
 switchboard-central-link.workspace = true
 switchboard-credentials-store.workspace = true

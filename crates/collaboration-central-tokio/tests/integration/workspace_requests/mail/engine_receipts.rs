@@ -6,7 +6,7 @@ use central_storage::{CorruptReason, SqlValue, StoreFailure};
 use collaboration_central_core::engine_probe::{
     EngineReceipt, EngineRefusal, EngineRequestOutcome, ProbeEvent, ProbeRefusal, ProbeState,
 };
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 
 /// Every row a request could write: items, the group counter, receipts, records.
 async fn row_counts(runtime: &Runtime) -> Vec<Vec<SqlValue>> {

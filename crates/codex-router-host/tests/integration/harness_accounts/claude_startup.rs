@@ -5,7 +5,7 @@
 use super::*;
 use codex_router_host::{ExternalProviderLaunchBinding, ExternalProviderStartup};
 use collaboration_protocol::{EndpointAvailability, ObservationTimestamp};
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 use std::path::Path;
 use switchboard_account_store::AccountStore;
 
@@ -177,7 +177,7 @@ pub(super) async fn boot_in(
         },
         clock.clone(),
         accounts.then(|| root.clone()),
-        vec![ExternalProviderStartup::Launch(binding)],
+        vec![ExternalProviderStartup::Launch(Box::new(binding))],
     )
     .await
     .unwrap();

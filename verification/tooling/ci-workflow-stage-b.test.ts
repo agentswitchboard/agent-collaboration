@@ -15,13 +15,14 @@ import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import verificationPackage from "../package.json" with { type: "json" };
-
-const workflow = readFileSync(new URL("../../.github/workflows/ci.yml", import.meta.url), "utf8");
-function job(name: string) {
-  const body = workflow.split("\n  " + name + ":\n")[1]?.split(/\n  [\w-]+:\n/u)[0];
-  assert.ok(body, name);
-  return body;
-}
+import {
+  gate,
+  gatePlans,
+  job,
+  runSchemaControls,
+  step,
+  workflow,
+} from "./ci-workflow-stage-b.fixtures.ts";
 
 test("merge groups cancel obsolete runs on the same queue ref and both planner phases read the opt-in", () => {
   assert.ok(workflow.includes("  merge_group:\n    types: [checks_requested]"));
@@ -63,93 +64,10 @@ test("merge groups cancel obsolete runs on the same queue ref and both planner p
   );
 });
 
-const empty = {
-  PLAN_RESULT: "success",
-  GITHUB_EVENT_NAME: "pull_request",
-  MODE: "docs",
-  RUN_TS: "false",
-  RUN_RUST: "false",
-  RUN_VARIANTS: "false",
-  RUN_WIRE: "false",
-  TEST_BUILDER_RUNNER: "",
-  RUN_TESTS: "false",
-  RUN_WORKER: "false",
-  RUN_QUOTA: "false",
-  RUN_E2E: "false",
-  HAS_RUNNABLE_TESTS: "",
-  CLIPPY_RESULT: "skipped",
-  SQLX_RESULT: "skipped",
-  E2E_RESULT: "skipped",
-  CYCLES_RESULT: "skipped",
-  BINS_RESULT: "skipped",
-  DEPLOY_RESULT: "skipped",
-  TEST_BUILDER_RESULT: "skipped",
-  WIRE_CONTRACTS_RESULT: "skipped",
-  TEST_SHARDS_RESULT: "skipped",
-  WASM_BUILDER_RESULT: "skipped",
-  WORKER_SHARDS_RESULT: "skipped",
-  WORKER_TS_RESULT: "skipped",
-};
-const ts = { ...empty, MODE: "ts_only", RUN_TS: "true", CLIPPY_RESULT: "success" };
-const scoped = {
-  ...ts,
-  MODE: "scoped",
-  RUN_RUST: "true",
-  RUN_TESTS: "true",
-  HAS_RUNNABLE_TESTS: "true",
-  SQLX_RESULT: "success",
-  TEST_BUILDER_RESULT: "success",
-  TEST_SHARDS_RESULT: "success",
-};
-const variants = {
-  ...scoped,
-  RUN_VARIANTS: "true",
-  CYCLES_RESULT: "success",
-  BINS_RESULT: "success",
-};
-const warm = {
-  ...scoped,
-  MODE: "cache_warm",
-  GITHUB_EVENT_NAME: "push",
-  HAS_RUNNABLE_TESTS: "",
-  TEST_SHARDS_RESULT: "skipped",
-  RUN_WORKER: "true",
-  DEPLOY_RESULT: "success",
-  WASM_BUILDER_RESULT: "success",
-};
-const full = {
-  ...variants,
-  MODE: "full",
-  RUN_WIRE: "true",
-  RUN_WORKER: "true",
-  RUN_QUOTA: "true",
-  RUN_E2E: "true",
-  E2E_RESULT: "success",
-  DEPLOY_RESULT: "success",
-  WIRE_CONTRACTS_RESULT: "success",
-  WASM_BUILDER_RESULT: "success",
-  WORKER_SHARDS_RESULT: "success",
-  WORKER_TS_RESULT: "success",
-};
-
-function gate(env: typeof empty, expected: 0 | 1) {
-  const script = job("ci-gate").split("        run: |\n")[1];
-  assert.ok(script);
-  const result = spawnSync("bash", ["-c", script], { env, encoding: "utf8" });
-  assert.equal(result.status, expected, JSON.stringify(env) + " " + result.stderr);
-  if (expected === 0) assert.match(result.stdout, /CI Gate passed/u);
-}
-test("real gate accepts all selected job sets and requires full validation on merge groups", () => {
-  for (const env of [
-    empty,
-    ts,
-    scoped,
-    variants,
-    warm,
-    full,
-    { ...full, GITHUB_EVENT_NAME: "merge_group" },
-  ])
-    gate(env, 0);
+const { empty, ts, scoped, variants, warm, full } = gatePlans;
+test("real gate accepts all selected job sets and restricts merge groups to full, ts_only, or docs", () => {
+  for (const env of [empty, ts, scoped, variants, warm, full]) gate(env, 0);
+  gate({ ...full, GITHUB_EVENT_NAME: "merge_group" }, 0);
   for (const env of [empty, ts, scoped, variants, warm])
     gate({ ...env, GITHUB_EVENT_NAME: "merge_group" }, 1);
   gate({ ...warm, GITHUB_EVENT_NAME: "pull_request" }, 1);
@@ -158,6 +76,10 @@ test("real gate accepts all selected job sets and requires full validation on me
   gate({ ...variants, BINS_RESULT: "skipped" }, 1);
   gate({ ...variants, CYCLES_RESULT: "skipped" }, 1);
   gate({ ...scoped, RUN_VARIANTS: "" }, 1);
+  const noTests = { ...ts, MODE: "scoped", RUN_RUST: "true", SQLX_RESULT: "success" };
+  gate(noTests, 0);
+  for (const env of [noTests, scoped, variants, warm, full])
+    gate({ ...env, SQLX_RESULT: "failure" }, 1);
 });
 test("cache warming requires the five common jobs, exact flags and no consumers", () => {
   for (const key of ["RUN_TS", "RUN_RUST", "RUN_WORKER", "RUN_TESTS"])
@@ -203,14 +125,6 @@ test("cache warming requires the exact wire flag and job result for the selected
       gate({ ...ubicloud, RUN_WIRE: "true", WIRE_CONTRACTS_RESULT: result }, 1);
   }
 });
-
-function step(body: string, marker: string): string {
-  const matches = body.split("\n      - ").filter((part) => part.startsWith(marker));
-  assert.equal(matches.length, 1, marker);
-  const [selected] = matches;
-  assert.ok(selected);
-  return `${selected.trimEnd()}\n`;
-}
 
 const clippyJob = job("checks-clippy-ts");
 const guidanceCheck = "Check agent skills and CLI guidance drift";
@@ -341,7 +255,12 @@ test("Clippy starts TUI before Rust setup and the unconditional harness before m
   for (const name of earlyScripts)
     assert.ok(clippyJob.indexOf(clippyStep(name)) < clippyJob.indexOf(rust), name);
   const harness = clippyStep(harnessCheck);
-  assert.ok(clippyJob.indexOf(rust) < clippyJob.indexOf(harness));
+  const fetch = clippyStep("Fetch locked dependencies for release metadata");
+  assert.ok(clippyJob.indexOf(rust) < clippyJob.indexOf(fetch));
+  assert.ok(clippyJob.indexOf(fetch) < clippyJob.indexOf(harness));
+  assert.match(fetch, /^        run: cargo fetch --locked$/mu);
+  assert.doesNotMatch(fetch, /background: true/u);
+  assert.match(harness, /^          CARGO_NET_OFFLINE: "true"$/mu);
   assert.ok(clippyJob.indexOf(harness) < clippyJob.indexOf(mbx));
   assert.match(harness, /^        id: verification_tests$/mu);
   assert.doesNotMatch(harness, /^        if:/mu);
@@ -629,6 +548,20 @@ for (const tool of [
   });
 }
 
+const schemaStep = "name: Check SQLx schema compile-fail controls";
+const schemaFilter = "test(/^schema_controls::/)";
+const schemaPackages = ["fleet-signin", "fleet-workspace-service"];
+
+test("workspace shards leave only the SQLx integration controls to checks-sqlx", (): void => {
+  const exclusions = [
+    "package(=agent-collaboration) & binary(=e2e)",
+    "package(=workspace-architecture-check)",
+    ...schemaPackages.map((pkg) => `package(=${pkg}) & binary(=integration) & ${schemaFilter}`),
+  ];
+  const filter = workflow.match(/^  WORKSPACE_TEST_FILTER: '(.+)'$/mu)?.[1];
+  assert.equal(filter, exclusions.map((expression) => `not(${expression})`).join(" & "));
+});
+
 test("SQLx checks metadata without saving tools or preparing the shard shell", (): void => {
   const sqlx = job("checks-sqlx");
   assert.doesNotMatch(
@@ -640,6 +573,72 @@ test("SQLx checks metadata without saving tools or preparing the shard shell", (
     metadata,
     /^          scripts\/tooling\/bootstrap-tools\.sh sqlx\n          node verification\/tooling\/prepare-sqlx\.ts --check$/mu,
   );
+});
+
+test("SQLx installs test tools before cleanup and runs controls after metadata", (): void => {
+  const sqlx = job("checks-sqlx");
+  assert.match(sqlx, /^    timeout-minutes: 30$/mu);
+  const guard =
+    "        if: needs.plan.outputs.run_tests == 'true' && needs.plan.outputs.mode != 'cache_warm'\n";
+  for (const name of ["Restore pinned Rust tools", "Verify and install pinned Rust tools"]) {
+    const marker = `name: ${name}`;
+    const tool = step(sqlx, marker);
+    assert.ok(tool.includes(guard));
+    assert.equal(tool.replace(guard, ""), step(job("checks-local-e2e"), marker));
+    assert.ok(sqlx.indexOf(tool) < sqlx.indexOf("name: Wait for runner disk cleanup"));
+  }
+  const controls = step(sqlx, schemaStep);
+  assert.ok(controls.includes(guard));
+  assert.match(controls, /^        id: sqlite_schema_controls$/mu);
+  assert.match(controls, /^        shell: bash$/mu);
+  for (const key of ["CI_MODE", "TEST_PACKAGES_ARGS", "QUARANTINE_EXCLUDE_FILTER"]) {
+    const output = key === "CI_MODE" ? "mode" : key.toLowerCase();
+    assert.ok(controls.includes(key + ": ${{ needs.plan.outputs." + output + " }}"));
+  }
+  const metadata = step(sqlx, "name: Check SQLx query metadata");
+  assert.ok(sqlx.includes(`${metadata}      - ${schemaStep}`));
+  assert.doesNotMatch(metadata + controls, /^        (background|continue-on-error):/mu);
+  const comment = metadata.split("\n      #").slice(1).join(" ");
+  assert.match(comment, /after prepare-sqlx.*replaceQueryMetadata/u);
+  assert.match(comment, /\.sqlx\/.*target\/\.cargo-lock/u);
+  assert.match(comment, /critical path.*target\/tests\/trybuild/u);
+});
+
+test("SQLx selects exact packages and refuses missing controls before quarantine", (): void => {
+  const body = step(job("checks-sqlx"), schemaStep).split("run: |\n")[1];
+  assert.ok(body);
+  assert.match(body, /has_package "\$pkg"/u);
+  const skip = runSchemaControls(body, {
+    mode: "scoped",
+    packages: "-p fleet-signin-extra -p vendor-protocol",
+  });
+  assert.equal(skip.status, 0);
+  assert.equal(skip.stderr, "");
+  assert.match(skip.stdout, /skip/iu);
+  const fullRun = runSchemaControls(body, { mode: "full" });
+  assert.equal(fullRun.status, 0);
+  const command = "nextest run --locked --profile ci --no-tests=";
+  const target = (pkg: string): string => `-p ${pkg} --test integration -E`;
+  const levels = "--status-level all --final-status-level all";
+  assert.deepEqual(
+    fullRun.stderr.trim().split("\n"),
+    schemaPackages.map((pkg) => `${command}fail ${levels} ${target(pkg)} ${schemaFilter}`),
+  );
+  for (const pkg of schemaPackages) {
+    const exclude = "not(package(=other))";
+    const list = `nextest list --locked --profile ci ${target(pkg)} ${schemaFilter}`;
+    const plan = { mode: "scoped", packages: `-p ${pkg}`, quarantine: exclude } as const;
+    const selected = runSchemaControls(body, plan);
+    assert.equal(selected.status, 0);
+    assert.deepEqual(selected.stderr.trim().split("\n"), [
+      list,
+      `${command}pass ${levels} ${target(pkg)} (${schemaFilter}) & (${exclude})`,
+    ]);
+    const missing = runSchemaControls(body, { ...plan, listing: "other::case" });
+    assert.equal(missing.status, 1);
+    assert.ok(missing.stderr.startsWith(list));
+    assert.doesNotMatch(missing.stderr, /nextest run/u);
+  }
 });
 
 test("shards build the SQLite shell on misses without saving it", (): void => {
@@ -856,7 +855,7 @@ test("nine pinned mbx steps isolate writers and wrap compilation only", () => {
   );
   for (const [name, generation, access, commands] of [
     ["checks-clippy-ts", "v2-static", "writer", { clippy: 5 }],
-    ["checks-sqlx", "v2-static", "read", {}],
+    ["checks-sqlx", "v2-static", "read", { "nextest run": 2 }],
     ["checks-local-e2e", "v2-static", "read", { build: 3, "nextest run": 3 }],
     ["variants-cycles", "v2-static", "read", { check: 1, "nextest run": 3 }],
     ["variants-bins-guard", "v2-static", "read", { build: 3, "nextest run": 2 }],

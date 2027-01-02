@@ -1,6 +1,7 @@
 //! Observation and deterministic advancement of the fixture Mac's receipt marks.
 use central_link_client::WelcomeClockAnchor;
 use collaboration_central_tokio::test_support::MachineLinkFixture;
+use router_clock::ClockNow as _;
 use router_clock::{ClockInstant, ManualClock, RuntimeClock};
 use runtime_primitives::{Clock, SyncTime};
 use std::{future::Future, pin::Pin, sync::Arc};
@@ -79,7 +80,7 @@ impl Clock for MarkClock {
     }
 }
 
-impl RuntimeClock for MarkClock {
+impl router_clock::ClockNow for MarkClock {
     fn utc_now(&self) -> workspace_model::Timestamp {
         self.clock.utc_now()
     }
@@ -87,7 +88,9 @@ impl RuntimeClock for MarkClock {
     fn monotonic_now(&self) -> ClockInstant {
         self.clock.monotonic_now()
     }
+}
 
+impl RuntimeClock for MarkClock {
     fn wall_deadline(&self, mark: SyncTime) -> ClockInstant {
         self.wall_marks.send_replace(Some(mark));
         self.clock.wall_deadline(mark)

@@ -10,8 +10,12 @@ use crate::{
 pub enum CredentialStoreError {
     #[error("the enrollment credential could not be read")]
     Read,
+    #[error("the saved enrollment credential could not be decoded")]
+    Decode,
     #[error("the enrollment credential could not be replaced")]
     Replace,
+    #[error("the new enrollment credential could not be encoded")]
+    Encode,
     #[error(
         "this machine is enrolled for another organization or sign-in deployment; remove the machine first"
     )]

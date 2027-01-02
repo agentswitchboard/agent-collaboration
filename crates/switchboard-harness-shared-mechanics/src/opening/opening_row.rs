@@ -415,7 +415,7 @@ pub enum Command<A: OpeningAdapter> {
     Configure(CancellationToken),
     Configured(Box<A::OpenedSession>),
     ConfigureClosed,
-    AcceptSettings(AcceptedRunSettings),
+    AcceptSettings(AcceptedRunSettings, Vec<String>),
     PutSettingBack {
         attempt: Box<SettingAttempt>,
         session: String,
@@ -741,7 +741,7 @@ impl<A: OpeningAdapter> OpeningRow<A> {
             | Command::Configure(_)
             | Command::Configured(_)
             | Command::ConfigureClosed
-            | Command::AcceptSettings(_)
+            | Command::AcceptSettings(..)
             | Command::PutSettingBack { .. }
             | Command::SetterReserved(..)
             | Command::SetterDone(_)

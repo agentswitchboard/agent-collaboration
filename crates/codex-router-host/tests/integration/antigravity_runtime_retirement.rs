@@ -1,8 +1,8 @@
 //! Observe retirement in the pool before issuing the next public request.
 use super::{
-    AntigravityAccountId, AsyncSqliteStateStore, OperationId, ReauthResult, Rig, Running,
-    RuntimeClock, SessionRef, fs, new_identity, provider_proxy_database_path,
-    submit_provider_create, submit_provider_prompt,
+    AntigravityAccountId, AsyncSqliteStateStore, ClockNow, OperationId, ReauthResult, Rig, Running,
+    SessionRef, fs, new_identity, provider_proxy_database_path, submit_provider_create,
+    submit_provider_prompt,
 };
 use collaboration_client::{ClientError, ConversationClientError};
 use collaboration_contracts::ProviderConversationBackend;

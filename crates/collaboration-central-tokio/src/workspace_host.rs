@@ -23,6 +23,8 @@ pub(crate) mod workspace_approval_delivery;
 #[cfg(feature = "test-support")]
 #[path = "workspace_host_fixtures.rs"]
 mod workspace_host_fixtures;
+#[path = "machine_change_push/mod.rs"]
+mod workspace_machine_change_push;
 #[path = "workspace_remote_create.rs"]
 mod workspace_remote_create;
 #[path = "workspace_signin_port.rs"]
@@ -446,6 +448,8 @@ impl TokioWorkspaceHost {
         let revocation_registry = self.push_registry.clone();
         let revocation_org = organization.clone();
         let deadline_tasks = self.approval_deadline_tasks.clone();
+        let change_observer =
+            deadline_tasks.machine_change_observer(self.push_registry.clone(), self.clock.clone());
         let admission_observer = deadline_tasks
             .session_admission_approval_observer(self.push_registry.clone(), self.clock.clone());
         let person_sockets = self.person_sockets.clone();
@@ -454,6 +458,7 @@ impl TokioWorkspaceHost {
                 .with_approval_delivery_completion(Arc::new(move |work| {
                     deadline_tasks.schedule(work)
                 }))
+                .with_machine_change_notice_observer(change_observer)
                 .with_session_admission_approved_observer(admission_observer)
                 .with_mail_delivery_observer(Arc::new(move |delivery| {
                     registry.offer(&organization_key, &delivery.machine_id, delivery.message_id);
@@ -561,6 +566,7 @@ impl TokioWorkspaceHost {
         if matches!(
             call,
             central_link_protocol::MacCall::SessionAdmissionApproved(_)
+                | central_link_protocol::MacCall::MachineChangeNotice(_)
         ) {
             return Err(CallFailure::NeverReached);
         }

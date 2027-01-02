@@ -50,11 +50,11 @@ async fn host_router_selects_peer_and_provider_without_cross_loading() {
             owner_human_id: None,
         },
         vec![
-            ExternalProviderStartup::Launch(crate::provider_fixture_launch::host_sdk(
+            ExternalProviderStartup::Launch(Box::new(crate::provider_fixture_launch::host_sdk(
                 &claude_loads,
                 "routing",
-            )),
-            ExternalProviderStartup::Launch(
+            ))),
+            ExternalProviderStartup::Launch(Box::new(
                 ExternalProviderLaunchBinding::cursor(
                     executable,
                     vec![
@@ -65,7 +65,7 @@ async fn host_router_selects_peer_and_provider_without_cross_loading() {
                     ],
                 )
                 .expect("Cursor binding"),
-            ),
+            )),
         ],
     )
     .await
@@ -120,7 +120,7 @@ async fn host_router_selects_peer_and_provider_without_cross_loading() {
     .await;
     assert!(
         matches!(not_loaded.outcome, DeliveryOutcome::NotSubmitted { reason, retryable: false }
-        if reason == collaboration_contracts::NOT_LOADED_REASON)
+        if reason == "Saved Codex permissions could not be verified")
     );
     let unloaded = SessionRef {
         endpoint: claude_endpoint.clone(),

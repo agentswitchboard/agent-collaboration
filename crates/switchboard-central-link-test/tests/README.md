@@ -50,13 +50,15 @@ status the driver publishes through a witness the status channel wakes inside
 each send, so a fault overwritten within one driver turn is still seen.
 
 The `simulated_link::transient_status_cases` cases run the same rig against
-Sign-in answering 429, 500, 502, 503 or 504 with an empty, HTML or 70 KiB page
-(R46). The dial loop waits the named `Retry-After` (at least one second) or 30
-seconds and never faults. A rotation whose answer was lost converges on the same
-successor when the backed-off retry lands exactly on the inclusive edge of a
-300-second replay window and retires the enrollment one second past it.
-`400 invalid_client` retires the enrollment; `501`, a malformed `200` and an
-oversized `200` fault the link without another request.
+Sign-in answering 429, 500, 501, 502, 503 or 504 with an empty, HTML or 70 KiB
+page (R46): 429 and every 5xx are transient. The dial loop waits the named
+`Retry-After` (at least one second) or 30 seconds and never faults. A rotation
+whose answer was lost converges on the same successor when the backed-off retry
+lands exactly on the inclusive edge of a 300-second replay window and retires the
+enrollment one second past it.
+`400 invalid_client` retires the enrollment; a `403` whose body claims
+`temporarily_unavailable`, a malformed `200` and an oversized `200` fault the
+link without another request.
 
 The `simulated_link::welcomed_renewal_cases` cases run the same histories on an
 already welcomed socket. A renewal meeting 503 or 429, with a short, long or
@@ -76,6 +78,8 @@ A 16-seed sweep combines partitions, repair, held frames and evictions mid-call,
 mid-write and mid-offer.
 
 The enrolled lease journey drives the real refresh owner, lease adapter, Mac enrollment SQLite store and Central's signed revocation route. Its sign-in grant and loopback address are supplied at the fixture boundary. The adjacent enrollment cases run lease mapping and settings publication against the same real store with an injected Keychain.
+
+The rotation restart cases hold credential writes across a driver panic, the five-second lease stop and the restart delay. They check that the replacement driver joins one refresh, persists its result and connects, and that final close stops a pending rotation.
 
 The message-system journey starts unenrolled, writes enrollment through a second store on the same SQLite database, connects to real Central and sends through the outbox and inbox. It uses one manual clock to drive polling, autonomous driver recovery and enrollment ending. It holds the driver's join to prove the drain order. Two close cases check that retiring the initial read or retry leaves the database unopened.
 

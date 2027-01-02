@@ -5,7 +5,7 @@ use super::super::{Statement, support::*};
 use central_storage::{
     AlarmUpdate, BatchOutcome, GuardedStatement, RowExpectation, SqlValue, StatementBatch,
 };
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 use workspace_model as m;
 use workspace_model::central_mail::{
     CentralMailAnswer as Answer, CentralMailOperation as Op, CentralMailRequest,

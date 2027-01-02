@@ -286,17 +286,15 @@ async fn cancelling_or_timing_out_native_inventory_settles_only_its_owned_child(
         let configuration =
             json!({"kind":"socket","socketPath":socket_path,"diagnosticPath":diagnostic});
         let (_root, mut reader) = executable_fixture(configuration);
-        // Process startup is inside the read budget; concurrent cold Node startup exceeded 500ms.
-        reader.timeout = Duration::from_secs(2);
-        let task = tokio::spawn(async move { reader.read_background_jobs().await });
-        let accepted = tokio::time::timeout(Duration::from_secs(3), listener.accept()).await;
-        let (stream, _) = match accepted {
-            Ok(accepted) => accepted.unwrap(),
-            Err(error) => panic!(
-                "fixture did not reach owned socket: {error}; read={:?}; diagnostic={:?}",
-                task.await,
-                std::fs::read_to_string(diagnostic)
-            ),
+        let clock =
+            std::sync::Arc::new(router_clock::ManualClock::new(chrono::DateTime::UNIX_EPOCH));
+        let budget = Duration::from_secs(2);
+        reader.timeout = budget;
+        let read_clock = clock.clone();
+        let mut task = tokio::spawn(async move { reader.read_on_clock(read_clock.as_ref()).await });
+        let (stream, _) = tokio::select! {
+            accepted = listener.accept() => accepted.unwrap(),
+            read = &mut task => panic!("child exited before readiness: {read:?}; diagnostic={:?}", std::fs::read_to_string(diagnostic)),
         };
         let mut stream = BufReader::new(stream);
         let mut process_id = String::new();
@@ -310,6 +308,7 @@ async fn cancelling_or_timing_out_native_inventory_settles_only_its_owned_child(
             task.abort();
             assert!(task.await.unwrap_err().is_cancelled());
         } else {
+            clock.advance(budget).unwrap();
             assert_eq!(
                 tokio::time::timeout(Duration::from_secs(3), task)
                     .await
@@ -337,4 +336,109 @@ async fn cancelling_or_timing_out_native_inventory_settles_only_its_owned_child(
         .await
         .expect("only the reader's child must be killed and reaped");
     }
+}
+
+const JOB_READER_REX_CHILD_ENV: &str = "CLAUDE_JOB_READER_REX_STRIP_CHILD";
+const JOB_READER_REX_SENTINEL: &str = "REX_STRIP_CLAUDE_JOB_READER_VERIFIED";
+
+fn job_reader_child_selector(test_name: &str) -> String {
+    let module = module_path!();
+    let relative = module.split_once("::").map_or(module, |(_, rest)| rest);
+    format!("{relative}::{test_name}")
+}
+
+#[test]
+fn read_background_jobs_strips_inherited_rex_vars() {
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .arg("--exact")
+        .arg(job_reader_child_selector(
+            "rex_strip_native_job_reader_child_entrypoint",
+        ))
+        .arg("--nocapture")
+        .env(JOB_READER_REX_CHILD_ENV, "1")
+        .env("REX_BLOCK", "block:019f0000-0000-7000-8000-000000000001")
+        .env("REX_SERVER", "unix:///tmp/rex.sock")
+        .env("REX_SESSION", "session:parent")
+        .env("REX_APP", "rex")
+        .env("REX_CUSTOM_LEAK", "custom")
+        .env("KEEP_NON_REX_MARKER", "ok")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "child failed: status={:?}\nstdout:\n{stdout}\nstderr:\n{stderr}",
+        output.status
+    );
+    assert!(
+        stdout.contains("test result: ok. 1 passed;"),
+        "child selector must execute exactly one test:\n{stdout}"
+    );
+    assert!(
+        stdout.contains(JOB_READER_REX_SENTINEL),
+        "child entrypoint did not emit verification sentinel:\n{stdout}"
+    );
+}
+
+#[tokio::test]
+async fn rex_strip_native_job_reader_child_entrypoint() {
+    use std::collections::BTreeMap;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    if std::env::var_os(JOB_READER_REX_CHILD_ENV).is_none() {
+        return;
+    }
+    for key in [
+        "REX_BLOCK",
+        "REX_SERVER",
+        "REX_SESSION",
+        "REX_APP",
+        "REX_CUSTOM_LEAK",
+    ] {
+        assert!(
+            std::env::var_os(key).is_some(),
+            "parent harness must inherit {key}"
+        );
+    }
+    assert_eq!(std::env::var("KEEP_NON_REX_MARKER").as_deref(), Ok("ok"));
+
+    let dir = tempfile::tempdir().unwrap();
+    let dump_path = dir.path().join("env.txt");
+    let script_path = dir.path().join("claude-env-probe.sh");
+    std::fs::write(
+        &script_path,
+        format!(
+            "#!/bin/sh\n/usr/bin/env > '{}'\nprintf '[]\\n'\n",
+            dump_path.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script_path, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    let inventory = NativeClaudeJobReader::for_executable(script_path)
+        .read_background_jobs()
+        .await
+        .unwrap();
+    assert!(inventory.jobs.is_empty());
+
+    let raw = std::fs::read_to_string(&dump_path).unwrap();
+    let env: BTreeMap<String, String> = raw
+        .lines()
+        .filter_map(|line| {
+            line.split_once('=')
+                .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        })
+        .collect();
+    let leaked: Vec<_> = env.keys().filter(|k| k.starts_with("REX_")).collect();
+    assert!(
+        leaked.is_empty(),
+        "NativeClaudeJobReader leaked REX_* env vars: {leaked:?}"
+    );
+    assert_eq!(
+        env.get("KEEP_NON_REX_MARKER").map(String::as_str),
+        Some("ok"),
+        "NativeClaudeJobReader must preserve non-REX inherited env vars"
+    );
+    println!("{JOB_READER_REX_SENTINEL}");
 }

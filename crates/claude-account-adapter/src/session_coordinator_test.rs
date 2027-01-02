@@ -3,6 +3,7 @@ use crate::{
     ClaudeAuthStatus, ClaudeCliFuture, ClaudeHomeManager,
     test_fixtures::{commercial, manual_clock, person, personal, private_root},
 };
+use router_clock::ClockNow as _;
 use std::path::Path;
 use switchboard_account_contracts::{EpochBoundAppServerLiveness, ProjectionReport};
 use switchboard_credential_custody::{

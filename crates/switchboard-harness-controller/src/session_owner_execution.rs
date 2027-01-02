@@ -356,7 +356,19 @@ impl SessionOwnerPorts for SessionOwnerExecution {
             OwnerEffect::Wire(SessionWireRequest::Restore { run, via }) => {
                 self.restore(owner, run, via, completions)
             }
-            OwnerEffect::Wire(SessionWireRequest::RestoreMode {
+            OwnerEffect::Wire(SessionWireRequest::RestoreModel {
+                run,
+                setting,
+                value,
+                catalogue,
+            })
+            | OwnerEffect::Wire(SessionWireRequest::RestoreEffort {
+                run,
+                setting,
+                value,
+                catalogue,
+            })
+            | OwnerEffect::Wire(SessionWireRequest::RestoreMode {
                 run,
                 setting,
                 value,
@@ -406,8 +418,12 @@ impl SessionOwnerPorts for SessionOwnerExecution {
                     }
                 },
             ))),
-            OwnerEffect::PrepareHost { run, catalogue } => {
-                self.prepare_harness_settings(owner, run, catalogue, completions)
+            OwnerEffect::PrepareHost {
+                run,
+                catalogue,
+                restore_notices,
+            } => {
+                self.prepare_harness_settings(owner, run, catalogue, &restore_notices, completions)
             }
             OwnerEffect::Authorize {
                 authorization,

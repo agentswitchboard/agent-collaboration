@@ -157,10 +157,13 @@ async fn behind_after_the_mark(trouble: Trouble) {
     // Whoever reads the Router's log hears once that it waits, after 60 s. A full disk is tried
     // again long before.
     if trouble == Trouble::Locked {
+        let notice_at =
+            router_clock::ClockNow::monotonic_now(clock.as_ref()).after(Duration::from_secs(60));
+        // Admitted is visible as soon as the store undoes the mark. The owner
+        // still has to consume that answer and park the next dispatch.
+        clock.not_due_check_now(notice_at).await;
         clock.advance(Duration::from_millis(59_999)).unwrap();
-        for _ in 0..200 {
-            tokio::task::yield_now().await;
-        }
+        clock.not_due_check_now(notice_at).await;
         assert_eq!(waits_told(&mut lines), Vec::<String>::new());
         clock.advance(Duration::from_millis(1)).unwrap();
         let mut told = Vec::new();

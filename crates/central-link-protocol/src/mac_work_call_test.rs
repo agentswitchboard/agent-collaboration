@@ -40,9 +40,11 @@ fn the_work_entry_exposes_the_mac_markers() {
     admitted::<RegisterFleetSessionRpc>();
     admitted::<super::CloseSessionRpc>();
     admitted::<super::ReopenSessionRpc>();
-    admitted::<super::ListClosedMachineSessionsRpc>();
+    fn recovery<Marker: super::ReconnectCatchUpRpc>() {}
+    recovery::<super::ListClosedMachineSessionsRpc>();
+    recovery::<super::ReadMachineSessionControlStateRpc>();
     admitted::<EndFleetSessionRpc>();
-    admitted::<EndedSessionsSinceRpc>();
+    recovery::<EndedSessionsSinceRpc>();
 }
 
 #[test]

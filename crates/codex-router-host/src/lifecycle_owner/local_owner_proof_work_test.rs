@@ -6,6 +6,7 @@
 //! nothing. Every request goes through the Host's own `handle_operator_work`, on one
 //! injected clock; the whole-process run has only the system clock (Lead decision G13).
 
+use router_clock::ClockNow as _;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -153,6 +154,7 @@ impl OperatorDispatch {
                 reexecuting_ack,
             },
             OperatorRuntimeContext {
+                host_clock: self.clock.clone(),
                 rex_binding: None,
                 state: &mut self.state,
                 app_server: &mut app_server,
@@ -240,6 +242,7 @@ impl OperatorDispatch {
                 reexecuting_ack,
             },
             OperatorRuntimeContext {
+                host_clock: self.clock.clone(),
                 rex_binding: None,
                 state: &mut self.state,
                 app_server: &mut app_server,

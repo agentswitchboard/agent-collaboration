@@ -58,7 +58,15 @@ pub(super) fn restore_setting_frame(
                 completion,
             }
         }
-        _ => SettingCorrelation::RestoreMode {
+        provider_session_machines::ProviderSettingKind::Model
+        | provider_session_machines::ProviderSettingKind::Effort => {
+            SettingCorrelation::RestoreSetting {
+                run,
+                setting,
+                completion,
+            }
+        }
+        provider_session_machines::ProviderSettingKind::Mode => SettingCorrelation::RestoreMode {
             run,
             setting,
             completion,

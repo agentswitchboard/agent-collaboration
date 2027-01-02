@@ -10,8 +10,11 @@ pub(super) struct SessionWarmCell {
     pub(super) run: WarmRun,
     pub(super) standalone: CacheWarm,
     pub(super) managed: CacheWarmPolicyCell,
+    pub(super) resolved_model: Option<super::WarmModelFence>,
     pub(super) ever_confirmed: bool,
     pub(super) scope: Option<WarmSessionScope>,
+    #[cfg(test)]
+    pub(super) timer_task: Option<tokio::task::Id>,
     pub(super) timer: Option<CancellationToken>,
     pub(super) resolve_cancel: Option<CancellationToken>,
     pub(super) history_requested: bool,
@@ -27,8 +30,11 @@ impl SessionWarmCell {
                 last_real_end: None,
             },
             managed: CacheWarmPolicyCell::new(fallback),
+            resolved_model: None,
             ever_confirmed: false,
             scope: None,
+            #[cfg(test)]
+            timer_task: None,
             timer: None,
             resolve_cancel: None,
             next_attempt_id: 0,
@@ -38,6 +44,10 @@ impl SessionWarmCell {
     }
 
     pub(super) fn disarm(&mut self) {
+        #[cfg(test)]
+        {
+            self.timer_task = None;
+        }
         if let Some(timer) = self.timer.take() {
             timer.cancel();
         }
@@ -82,6 +92,7 @@ impl SessionWarmCell {
         self.cancel_submit_fence();
         self.run = run;
         self.history_requested = false;
+        self.resolved_model = None;
         self.ever_confirmed = false;
         self.scope = None;
         self.standalone = CacheWarm::Cold {

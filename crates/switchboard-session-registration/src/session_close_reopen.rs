@@ -143,6 +143,7 @@ impl ProviderSessionRegistration {
         if let Some(state) = self.session_desired_state(target).await? {
             refuse_unless_open(state)?;
         }
+        self.ensure_header_if_registered(target).await;
         Ok(())
     }
 
@@ -480,6 +481,7 @@ impl ProviderSessionRegistration {
         };
         self.mirror_session_state(&link, &binding, SessionDesiredState::Open)
             .await?;
+        self.ensure_header_if_registered(target).await;
         self.session_controls.committed(target);
         Ok(saved)
     }

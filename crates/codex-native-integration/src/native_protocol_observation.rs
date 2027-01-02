@@ -83,14 +83,34 @@ pub async fn observe_app_server(
     native_readiness_wait: Duration,
     remote_control_wait: Duration,
 ) -> Result<AppServerObservation, CodexProtocolError> {
-    let mut exchange =
-        tokio::time::timeout(native_readiness_wait, initialize_app_server(socket_path))
-            .await
-            .map_err(|_elapsed| CodexProtocolError::Timeout {
-                stage: "native readiness",
-            })??;
+    observe_app_server_on_clock(
+        socket_path,
+        native_readiness_wait,
+        remote_control_wait,
+        &router_clock::SystemRuntimeClock::new(),
+    )
+    .await
+}
 
-    let remote_control = match tokio::time::timeout(
+/// Uses the caller's clock for both stages and every nested protocol operation.
+pub async fn observe_app_server_on_clock(
+    socket_path: &Path,
+    native_readiness_wait: Duration,
+    remote_control_wait: Duration,
+    clock: &dyn router_clock::RuntimeClock,
+) -> Result<AppServerObservation, CodexProtocolError> {
+    let mut exchange = router_clock::timeout(
+        clock,
+        native_readiness_wait,
+        initialize_app_server(socket_path, clock),
+    )
+    .await
+    .map_err(|_elapsed| CodexProtocolError::Timeout {
+        stage: "native readiness",
+    })??;
+
+    let remote_control = match router_clock::timeout(
+        clock,
         remote_control_wait,
         remote_control_observation::observe(&mut exchange, remote_control_wait),
     )
@@ -111,12 +131,13 @@ pub async fn observe_app_server(
 }
 
 /// One initialized native protocol exchange handed to Remote Control observation.
-pub(crate) struct InitializedControlExchange {
+pub(crate) struct InitializedControlExchange<'clock> {
+    pub(crate) clock: &'clock dyn router_clock::RuntimeClock,
     websocket: WebSocketStream<UnixStream>,
     running_version: String,
 }
 
-impl InitializedControlExchange {
+impl InitializedControlExchange<'_> {
     fn running_version(&self) -> &str {
         &self.running_version
     }
@@ -155,7 +176,7 @@ impl InitializedControlExchange {
         stage: &'static str,
     ) -> Result<Value, CodexProtocolError> {
         loop {
-            let frame = tokio::time::timeout(deadline, self.websocket.next())
+            let frame = router_clock::timeout(self.clock, deadline, self.websocket.next())
                 .await
                 .map_err(|_elapsed| CodexProtocolError::Timeout { stage })?
                 .ok_or(CodexProtocolError::Closed { stage })??;
@@ -166,18 +187,24 @@ impl InitializedControlExchange {
     }
 }
 
-async fn initialize_app_server(
+async fn initialize_app_server<'clock>(
     socket_path: &Path,
-) -> Result<InitializedControlExchange, CodexProtocolError> {
-    let stream = tokio::time::timeout(CONTROL_RESPONSE_TIMEOUT, UnixStream::connect(socket_path))
-        .await
-        .map_err(|_elapsed| CodexProtocolError::Timeout { stage: "connect" })?
-        .map_err(CodexProtocolError::Connect)?;
+    clock: &'clock dyn router_clock::RuntimeClock,
+) -> Result<InitializedControlExchange<'clock>, CodexProtocolError> {
+    let stream = router_clock::timeout(
+        clock,
+        CONTROL_RESPONSE_TIMEOUT,
+        UnixStream::connect(socket_path),
+    )
+    .await
+    .map_err(|_elapsed| CodexProtocolError::Timeout { stage: "connect" })?
+    .map_err(CodexProtocolError::Connect)?;
     let websocket_config = WebSocketConfig::default()
         .read_buffer_size(MAX_PROTOCOL_MESSAGE_BYTES)
         .max_message_size(Some(MAX_PROTOCOL_MESSAGE_BYTES))
         .max_frame_size(Some(MAX_PROTOCOL_MESSAGE_BYTES));
-    let (websocket, _response) = tokio::time::timeout(
+    let (websocket, _response) = router_clock::timeout(
+        clock,
         CONTROL_RESPONSE_TIMEOUT,
         client_async_with_config("ws://localhost/", stream, Some(websocket_config)),
     )
@@ -186,6 +213,7 @@ async fn initialize_app_server(
         stage: "websocket upgrade",
     })??;
     let mut exchange = InitializedControlExchange {
+        clock,
         websocket,
         running_version: String::new(),
     };

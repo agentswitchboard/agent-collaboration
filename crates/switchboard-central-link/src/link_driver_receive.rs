@@ -76,11 +76,15 @@ where
                         reason,
                     },
                     MacCallArrival::HandedOver | MacCallArrival::CloseConnection => {
+                        tracing::warn!(reason = "unknown_call_intake", "Closing Central link");
                         SocketReceive::Close
                     }
                 }
             }
-            Err(_) => SocketReceive::Close,
+            Err(_) => {
+                tracing::warn!(reason = "frame_decode", "Closing Central link");
+                SocketReceive::Close
+            }
         }
     }
 
@@ -156,7 +160,9 @@ where
         writes: &WireWriteFence,
     ) -> Result<bool, Interrupted> {
         let frame = DataFrame::MacCapabilities(MacCapabilities {
-            handled_calls: admitted_lane.handled_mac_calls().clone(),
+            handled_calls: admitted_lane
+                .handled_mac_calls()
+                .for_central(self.client.central_vocabulary()),
         });
         let flushed = self
             .write_socket_control(frame, socket, control, admitted_lane, writes)
@@ -265,9 +271,13 @@ where
                 let event = match self.client.receive(attempt, other) {
                     Ok(event) => event,
                     Err(ClientError::WelcomeForAnotherMachine { actual, .. }) => {
+                        tracing::warn!(reason = "welcome_mismatch", "Closing Central link");
                         return self.refuse_welcome_for_another_machine(attempt, actual);
                     }
-                    Err(_) => return SocketReceive::Close,
+                    Err(error) => {
+                        tracing::warn!(%error,"Central link rejected incoming frame");
+                        return SocketReceive::Close;
+                    }
                 };
                 return self.receive_event(
                     attempt,
@@ -288,6 +298,9 @@ where
             .renewal_deadline()
             .is_some_and(|deadline| now < deadline)
         {
+            if admitted_lane.is_registered(attempt) {
+                admitted_lane.calls.record_link_healthy(attempt, now);
+            }
             admitted_lane.reply(attempt, reply, now, self.clock.as_ref());
         }
         SocketReceive::Continue
@@ -386,12 +399,15 @@ where
                             now: self.clock.monotonic_now(),
                         }
                     }
-                    TokenRenewalResult::Refused { reason } => LinkInput::RenewalRefused {
-                        attempt: attempt.clone(),
-                        correlation_id,
-                        reason,
-                        now: self.clock.monotonic_now(),
-                    },
+                    TokenRenewalResult::Refused { reason } => {
+                        tracing::warn!(?reason, "Central link renewal refused");
+                        LinkInput::RenewalRefused {
+                            attempt: attempt.clone(),
+                            correlation_id,
+                            reason,
+                            now: self.clock.monotonic_now(),
+                        }
+                    }
                 };
                 let _ = self.apply(event);
                 SocketReceive::Continue
@@ -403,7 +419,18 @@ where
                     SocketReceive::Close
                 }
             }
-            ClientEvent::Pong => SocketReceive::Continue,
+            ClientEvent::Pong => {
+                let now = self.clock.monotonic_now();
+                if admitted_lane.is_registered(attempt)
+                    && self
+                        .state
+                        .renewal_deadline()
+                        .is_some_and(|deadline| now < deadline)
+                {
+                    admitted_lane.calls.record_link_healthy(attempt, now);
+                }
+                SocketReceive::Continue
+            }
             ClientEvent::CentralCallReply {
                 correlation_id,
                 result,
@@ -432,7 +459,10 @@ where
                         correlation_id,
                         reason,
                     },
-                    MacCallArrival::CloseConnection => SocketReceive::Close,
+                    MacCallArrival::CloseConnection => {
+                        tracing::warn!(reason = "mac_call_intake", "Closing Central link");
+                        SocketReceive::Close
+                    }
                 }
             }
             ClientEvent::CentralCallReply { .. }

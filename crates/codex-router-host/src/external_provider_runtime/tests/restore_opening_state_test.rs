@@ -142,7 +142,7 @@ async fn a_pending_restore_waits_and_a_held_restore_needs_its_owner_to_continue(
         router_auto_requested: readback.router_auto_requested,
     };
     binding
-        .accept_settings(OpenAttempt::Restore(run), &accepted)
+        .accept_settings(OpenAttempt::Restore(run), &accepted, &[])
         .expect("continue the held restore's exact setup");
     binding
         .activate(
@@ -295,6 +295,7 @@ async fn a_retired_connection_overrides_a_still_held_restore() {
             catalogue: readback.catalogue,
             router_auto_requested: false,
         },
+        &[],
     ) else {
         panic!("the owner must stop with this dead binding");
     };
@@ -338,7 +339,7 @@ async fn a_settled_close_releases_the_bound_slot_before_host_retirement() {
         router_auto_requested: readback.router_auto_requested,
     };
     binding
-        .accept_settings(OpenAttempt::Restore(run), &settings)
+        .accept_settings(OpenAttempt::Restore(run), &settings, &[])
         .expect("prepare the exact restore");
     binding
         .activate(
@@ -420,7 +421,7 @@ async fn a_refused_live_close_reopens_only_for_its_exact_attempt() {
         router_auto_requested: readback.router_auto_requested,
     };
     binding
-        .accept_settings(OpenAttempt::Restore(run), &settings)
+        .accept_settings(OpenAttempt::Restore(run), &settings, &[])
         .expect("prepare the exact restore");
     binding
         .activate(

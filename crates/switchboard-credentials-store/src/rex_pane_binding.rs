@@ -26,6 +26,7 @@ pub struct StoredRexPanes {
     pub unreadable: usize,
 }
 
+#[derive(sqlx::FromRow)]
 pub(crate) struct RexPaneRow {
     pub(crate) binding_id: String,
     pub(crate) agent_session_id: String,

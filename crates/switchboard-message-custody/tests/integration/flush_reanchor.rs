@@ -1,4 +1,5 @@
-use router_clock::{ClockInstant, RuntimeClock};
+use router_clock::ClockInstant;
+use router_clock::ClockNow as _;
 use std::time::Duration;
 use switchboard_machine_core_store::OutboxStorage;
 use workspace_model::{Caller, Timestamp};

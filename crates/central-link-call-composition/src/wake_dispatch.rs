@@ -79,7 +79,10 @@ where
 #[derive(Debug)]
 pub(crate) enum WakeApplied {
     Refused(LinkCallRefusal),
-    Answered(Box<CentralCallReply>),
+    Answered(
+        Box<CentralCallReply>,
+        Vec<collaboration_central_core::CommittedMachineChangeNotice>,
+    ),
 }
 
 pub(crate) async fn dispatch_wake_call<Transactions, Db>(
@@ -117,7 +120,8 @@ where
     match committed {
         Ok(committed) => match committed.output {
             WakeApplied::Refused(reason) => Ok(TypedCallResult::Refused { reason }.into()),
-            WakeApplied::Answered(reply) => Ok(CentralCallWork {
+            WakeApplied::Answered(reply, machine_change_notices) => Ok(CentralCallWork {
+                machine_change_notices,
                 result: match committed.publication_failure {
                     None => Ok(TypedCallResult::Answered { reply: *reply }),
                     Some(reason) => Err(StoreFailure::AlarmUnpublishable { reason }),
@@ -169,10 +173,11 @@ where
         // Admitted: only now may a write's commit publish the alarm. A failed apply rolls the
         // whole transaction back, publication included.
         let is_write = call.is_write();
+        let mut notices = Vec::new();
         let reply = match call {
             WakeLinkCall::Command(call) => {
                 let expected = WakeCommandRpc::reply_context(&call);
-                let (reply, refused_recipient) = apply_session_wake_command(
+                let (reply, refused_recipient, changes) = apply_session_wake_command(
                     loan,
                     session,
                     call.input,
@@ -187,6 +192,10 @@ where
                     },
                 )
                 .await?;
+                notices = collaboration_central_core::CommittedMachineChangeNotice::for_wakes(
+                    &organization,
+                    changes,
+                );
                 if is_write && !refused_recipient {
                     loan.mark_engine_alarm_dirty();
                 }
@@ -217,7 +226,7 @@ where
                 })
             }
         };
-        Ok(WakeApplied::Answered(Box::new(reply)))
+        Ok(WakeApplied::Answered(Box::new(reply), notices))
     })
 }
 

@@ -10,14 +10,57 @@ use crate::MonotonicInstant;
 use session_event_model::InputId;
 use std::time::Duration;
 
-/// How often an idle Central-managed session refreshes policy from Central so
-/// cross-machine overrides (for example enabling Cursor or shortening Claude
-/// cadence from another Mac) take effect without waiting for another turn.
-pub const REMOTE_POLICY_POLL_INTERVAL: Duration = Duration::from_secs(5 * 60);
+/// Maximum lateness past a scheduled warm deadline tolerated when scheduling
+/// (on session load, policy refresh, or terminal scan) before dropping the missed
+/// ping as cold.
+pub const SCHEDULE_MISSED_WARM_GRACE: Duration = Duration::from_secs(30);
 
-/// Maximum idle duration during which a disabled Central-managed session polls
-/// for remote overrides (matches the 168-hour maximum keep-warm window).
-pub const MAX_REMOTE_POLL_WINDOW: Duration = Duration::from_secs(168 * 3600);
+/// Maximum lateness past an already-armed warm deadline tolerated at fire time
+/// (e.g. after host sleep or staggered clock advance) before dropping the missed
+/// ping as cold.
+#[must_use]
+pub fn missed_fire_grace(every: Duration) -> Duration {
+    Duration::from_secs(120).min(every / 4)
+}
+
+/// One instant observed on both the process's monotonic clock and UTC wall clock.
+///
+/// On macOS, `std::time::Instant` (`CLOCK_UPTIME_RAW`) pauses during host sleep while
+/// UTC advances across sleep. Taking `max(mono_elapsed, utc_elapsed)` catches real
+/// host sleep while staying immune to backward NTP jumps (which clamp the UTC delta to
+/// zero and fall back to monotonic elapsed time).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct WarmInstant {
+    pub mono: MonotonicInstant,
+    pub utc_ms: i64,
+}
+
+impl WarmInstant {
+    #[must_use]
+    pub const fn new(mono: MonotonicInstant, utc_ms: i64) -> Self {
+        Self { mono, utc_ms }
+    }
+
+    /// Elapsed duration from `earlier` to `self`, taking the larger of monotonic
+    /// elapsed time and non-negative UTC elapsed time.
+    #[must_use]
+    pub fn elapsed_since(self, earlier: Self) -> Duration {
+        let mono_elapsed = self.mono.saturating_duration_since(earlier.mono);
+        let utc_delta_ms = self.utc_ms.saturating_sub(earlier.utc_ms).max(0);
+        let utc_elapsed = Duration::from_millis(utc_delta_ms.unsigned_abs());
+        mono_elapsed.max(utc_elapsed)
+    }
+
+    /// Shifts both clocks back by `age`, saturating `mono` at zero.
+    #[must_use]
+    pub fn before(self, age: Duration) -> Self {
+        let age_ms = i64::try_from(age.as_millis()).unwrap_or(i64::MAX);
+        Self {
+            mono: MonotonicInstant::from_elapsed(self.mono.elapsed().saturating_sub(age)),
+            utc_ms: self.utc_ms.saturating_sub(age_ms),
+        }
+    }
+}
 
 /// One enabled prompt-cache keep-warm cadence.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -32,7 +75,7 @@ pub struct PolicyWarmCadence {
 /// - A confirmed `Disabled` decision is never undone by a transient Central outage (`None`).
 /// - A `Stale` decision (set immediately when a local mutation is acknowledged or its reply
 ///   is lost) never falls back to a pre-mutation `Enabled` policy or compiled default; it
-///   suppresses warming and retries on `PollPolicy` until Central confirms the new policy.
+///   suppresses warming  until Central confirms the new policy.
 /// - Only `Unresolved` (no Central decision or local mutation yet) falls back to the
 ///   compiled/local fallback cadence.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -75,31 +118,29 @@ impl ResolvedWarmPolicy {
 /// Why the Host's single per-session timer is armed.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum WarmTimerKind {
-    /// The next warm prompt is due at this deadline; re-verify policy before submitting.
+    /// The next warm prompt is due at this deadline under the cached policy.
     FireWarm,
-    /// Re-query Central policy at this deadline to detect remote cross-machine overrides.
-    PollPolicy,
 }
 
 /// Pure per-session lifecycle phase for Central-managed prompt-cache warming.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ManagedWarmPhase {
     Cold {
-        last_real_end: Option<MonotonicInstant>,
+        last_real_end: Option<WarmInstant>,
     },
     Busy {
         real: bool,
-        last_real_end: Option<MonotonicInstant>,
+        last_real_end: Option<WarmInstant>,
         warm: Option<InputId>,
     },
     Armed {
-        last_real_end: MonotonicInstant,
+        last_real_end: WarmInstant,
         deadline: MonotonicInstant,
         kind: WarmTimerKind,
     },
     Warming {
         input: InputId,
-        last_real_end: MonotonicInstant,
+        last_real_end: WarmInstant,
     },
 }
 
@@ -115,14 +156,11 @@ pub enum WarmScheduleDecision {
     },
 }
 
-/// What the Host adapter must do when a `FireWarm` timer wakes and finishes its
-/// pre-submit policy re-verification.
+/// The local decision at a warm deadline.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum WarmFireDecision {
     IgnoreStale,
-    Suppressed {
-        next_poll: Option<(MonotonicInstant, u64)>,
-    },
+    Suppressed,
     Rearm {
         at: MonotonicInstant,
         kind: WarmTimerKind,
@@ -149,7 +187,7 @@ pub struct CacheWarmPolicyCell {
     fallback: Option<PolicyWarmCadence>,
     phase: ManagedWarmPhase,
     policy: ResolvedWarmPolicy,
-    last_turn_ended_at: Option<MonotonicInstant>,
+    last_turn_ended_at: Option<WarmInstant>,
     /// Warm prompt input IDs whose admission outcome is still pending. Retained across
     /// policy refreshes so an already-admitted warm prompt never gets reclassified as real work.
     pending_warm_inputs: Vec<InputId>,
@@ -260,7 +298,7 @@ impl CacheWarmPolicyCell {
 
     /// A turn ended. Returns `Some(epoch)` when the Host should spawn an async
     /// Central policy lookup (coalesced), or `None` if no real turn has completed.
-    pub fn turn_ended(&mut self, at: MonotonicInstant) -> Option<u64> {
+    pub fn turn_ended(&mut self, at: WarmInstant) -> Option<u64> {
         let last_real_end = match &self.phase {
             ManagedWarmPhase::Busy {
                 real,
@@ -357,9 +395,8 @@ impl CacheWarmPolicyCell {
     pub fn apply_resolved_policy(
         &mut self,
         epoch: u64,
-        now: MonotonicInstant,
+        now: WarmInstant,
         resolved: Option<Option<PolicyWarmCadence>>,
-        enable_remote_poll: bool,
     ) -> (WarmScheduleDecision, Option<u64>) {
         self.in_flight_resolve = false;
         let follow_up = if self.pending_refresh && self.is_refreshable() {
@@ -383,18 +420,16 @@ impl CacheWarmPolicyCell {
             return (WarmScheduleDecision::IgnoreStale, None);
         };
         self.policy.record_lookup(resolved);
-        let decision = self.schedule_from_policy(now, ended_at, last_real_end, enable_remote_poll);
+        let decision = self.schedule_from_policy(now, ended_at, last_real_end);
         (decision, None)
     }
 
-    /// Evaluates a `FireWarm` timer wake after re-verifying policy from Central.
+    /// Evaluates a `FireWarm` timer wake using only the cached policy.
     pub fn evaluate_fire_timer(
         &mut self,
         epoch: u64,
-        now: MonotonicInstant,
-        resolved: Option<Option<PolicyWarmCadence>>,
+        now: WarmInstant,
         input: InputId,
-        enable_remote_poll: bool,
     ) -> WarmFireDecision {
         if self.epoch != epoch {
             return WarmFireDecision::IgnoreStale;
@@ -411,24 +446,22 @@ impl CacheWarmPolicyCell {
             return WarmFireDecision::IgnoreStale;
         };
         let last_real_end = *last_real_end;
-        self.policy.record_lookup(resolved);
         let Some(cadence) = self.policy.effective_cadence(self.fallback) else {
             self.phase = ManagedWarmPhase::Cold {
                 last_real_end: Some(last_real_end),
             };
-            let next_poll = self.schedule_remote_poll(now, last_real_end, enable_remote_poll);
-            return WarmFireDecision::Suppressed { next_poll };
+            return WarmFireDecision::Suppressed;
         };
-        if now.saturating_duration_since(last_real_end) >= cadence.keep_warm_for {
+        if now.elapsed_since(last_real_end) >= cadence.keep_warm_for {
             self.phase = ManagedWarmPhase::Cold {
                 last_real_end: Some(last_real_end),
             };
-            let next_poll = self.schedule_remote_poll(now, last_real_end, enable_remote_poll);
-            return WarmFireDecision::Suppressed { next_poll };
+            return WarmFireDecision::Suppressed;
         }
-        let next_allowed = ended_at.after(cadence.every);
-        if now.elapsed() < next_allowed.elapsed() {
-            let (deadline, kind) = capped_deadline(now, next_allowed, enable_remote_poll);
+        let elapsed = now.elapsed_since(ended_at);
+        if elapsed < cadence.every {
+            let deadline = now.mono.after(cadence.every.saturating_sub(elapsed));
+            let kind = WarmTimerKind::FireWarm;
             self.phase = ManagedWarmPhase::Armed {
                 last_real_end,
                 deadline,
@@ -440,6 +473,12 @@ impl CacheWarmPolicyCell {
                 epoch: self.epoch,
             };
         }
+        if elapsed.saturating_sub(cadence.every) > missed_fire_grace(cadence.every) {
+            self.phase = ManagedWarmPhase::Cold {
+                last_real_end: Some(last_real_end),
+            };
+            return WarmFireDecision::Suppressed;
+        }
         self.pending_warm_inputs.push(input.clone());
         self.phase = ManagedWarmPhase::Warming {
             input: input.clone(),
@@ -448,34 +487,6 @@ impl CacheWarmPolicyCell {
         WarmFireDecision::SubmitWarm { input }
     }
 
-    /// Evaluates a `PollPolicy` timer wake after re-querying Central policy.
-    pub fn evaluate_poll_timer(
-        &mut self,
-        epoch: u64,
-        now: MonotonicInstant,
-        resolved: Option<Option<PolicyWarmCadence>>,
-        enable_remote_poll: bool,
-    ) -> WarmScheduleDecision {
-        if self.epoch != epoch {
-            return WarmScheduleDecision::IgnoreStale;
-        }
-        let (
-            ManagedWarmPhase::Armed {
-                last_real_end,
-                kind: WarmTimerKind::PollPolicy,
-                ..
-            },
-            Some(ended_at),
-        ) = (&self.phase, self.last_turn_ended_at)
-        else {
-            return WarmScheduleDecision::IgnoreStale;
-        };
-        let last_real_end = *last_real_end;
-        self.policy.record_lookup(resolved);
-        self.schedule_from_policy(now, ended_at, last_real_end, enable_remote_poll)
-    }
-
-    /// Clears a warm prompt input ID once its submission is confirmed refused or fenced.
     pub fn forget_pending_warm_input(&mut self, input: &InputId) {
         self.pending_warm_inputs.retain(|pending| pending != input);
     }
@@ -497,65 +508,34 @@ impl CacheWarmPolicyCell {
 
     fn schedule_from_policy(
         &mut self,
-        now: MonotonicInstant,
-        ended_at: MonotonicInstant,
-        last_real_end: MonotonicInstant,
-        enable_remote_poll: bool,
+        now: WarmInstant,
+        ended_at: WarmInstant,
+        last_real_end: WarmInstant,
     ) -> WarmScheduleDecision {
         if let Some(cadence) = self.policy.effective_cadence(self.fallback)
-            && now.saturating_duration_since(last_real_end) < cadence.keep_warm_for
+            && now.elapsed_since(last_real_end) < cadence.keep_warm_for
         {
-            let target_fire = ended_at.after(cadence.every);
-            let due_at = if target_fire.elapsed() < now.elapsed() {
-                now
-            } else {
-                target_fire
-            };
-            let (deadline, kind) = capped_deadline(now, due_at, enable_remote_poll);
-            self.phase = ManagedWarmPhase::Armed {
-                last_real_end,
-                deadline,
-                kind,
-            };
-            return WarmScheduleDecision::Arm {
-                at: deadline,
-                kind,
-                epoch: self.epoch,
-            };
-        }
-        if let Some((poll_at, epoch)) =
-            self.schedule_remote_poll(now, last_real_end, enable_remote_poll)
-        {
-            return WarmScheduleDecision::Arm {
-                at: poll_at,
-                kind: WarmTimerKind::PollPolicy,
-                epoch,
-            };
+            let elapsed = now.elapsed_since(ended_at);
+            if elapsed <= cadence.every.saturating_add(SCHEDULE_MISSED_WARM_GRACE) {
+                let remaining = cadence.every.saturating_sub(elapsed);
+                let deadline = now.mono.after(remaining);
+                let kind = WarmTimerKind::FireWarm;
+                self.phase = ManagedWarmPhase::Armed {
+                    last_real_end,
+                    deadline,
+                    kind,
+                };
+                return WarmScheduleDecision::Arm {
+                    at: deadline,
+                    kind,
+                    epoch: self.epoch,
+                };
+            }
         }
         self.phase = ManagedWarmPhase::Cold {
             last_real_end: Some(last_real_end),
         };
         WarmScheduleDecision::Disarm
-    }
-
-    fn schedule_remote_poll(
-        &mut self,
-        now: MonotonicInstant,
-        last_real_end: MonotonicInstant,
-        enable_remote_poll: bool,
-    ) -> Option<(MonotonicInstant, u64)> {
-        if !enable_remote_poll
-            || now.saturating_duration_since(last_real_end) >= MAX_REMOTE_POLL_WINDOW
-        {
-            return None;
-        }
-        let poll_at = now.after(REMOTE_POLICY_POLL_INTERVAL);
-        self.phase = ManagedWarmPhase::Armed {
-            last_real_end,
-            deadline: poll_at,
-            kind: WarmTimerKind::PollPolicy,
-        };
-        Some((poll_at, self.epoch))
     }
 
     fn is_refreshable(&self) -> bool {
@@ -568,7 +548,7 @@ impl CacheWarmPolicyCell {
             )
     }
 
-    fn idle_last_real_end(&self) -> Option<MonotonicInstant> {
+    fn idle_last_real_end(&self) -> Option<WarmInstant> {
         match self.phase {
             ManagedWarmPhase::Cold { last_real_end } => last_real_end,
             ManagedWarmPhase::Armed { last_real_end, .. } => Some(last_real_end),
@@ -576,7 +556,7 @@ impl CacheWarmPolicyCell {
         }
     }
 
-    fn last_real_end(&self) -> Option<MonotonicInstant> {
+    fn last_real_end(&self) -> Option<WarmInstant> {
         match self.phase {
             ManagedWarmPhase::Cold { last_real_end }
             | ManagedWarmPhase::Busy { last_real_end, .. } => last_real_end,
@@ -584,20 +564,6 @@ impl CacheWarmPolicyCell {
             | ManagedWarmPhase::Warming { last_real_end, .. } => Some(last_real_end),
         }
     }
-}
-
-fn capped_deadline(
-    now: MonotonicInstant,
-    fire_at: MonotonicInstant,
-    enable_remote_poll: bool,
-) -> (MonotonicInstant, WarmTimerKind) {
-    if enable_remote_poll {
-        let next_poll = now.after(REMOTE_POLICY_POLL_INTERVAL);
-        if fire_at.elapsed() > next_poll.elapsed() {
-            return (next_poll, WarmTimerKind::PollPolicy);
-        }
-    }
-    (fire_at, WarmTimerKind::FireWarm)
 }
 
 #[cfg(test)]

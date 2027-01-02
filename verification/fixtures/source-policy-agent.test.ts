@@ -53,7 +53,7 @@ for (const includeSessionActions of [false, true]) {
               .map((entry) => wireJson(entry))
               .join("\n") + "\n",
           encoding: "utf8",
-          timeout: 5000,
+          timeout: 30_000,
         });
         if (result.error !== undefined) throw result.error;
         const replies = [

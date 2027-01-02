@@ -20,7 +20,9 @@ pub(super) enum RefreshCoordinatorState {
         blocking_op: Option<u64>,
         late_blocking_op: Option<u64>,
     },
-    /// The flight has written to the Keychain at least once, or is writing now.
+    /// The flight has written to the Keychain at least once, or is writing now. A write that
+    /// was refused because the item changed is followed by a load of the newer item, which
+    /// `save_op_id` then names.
     Saving {
         flight_id: u64,
         save_op_id: Option<u64>,
@@ -137,6 +139,7 @@ const TRANSITIONS: &[Transition] = &[
     edge("refreshing", "flightSettled", "idle"),
     edge("refreshing", "beginDrain", "draining"),
     edge("saving", "admitOrJoinFlight", "saving"),
+    edge("saving", "enterBlockingLoad", "saving"),
     edge("saving", "enterSaving", "saving"),
     edge("saving", "blockingOpFinished", "saving"),
     edge("saving", "blockingOpTimedOut", "saving"),
@@ -355,9 +358,9 @@ impl StateMachine for RefreshCoordinatorMachine {
                             flight_id: *flight_id,
                         }],
                     )),
-                    Event::EnterBlockingLoad { .. } => Err(not_allowed),
-                    Event::EnterSaving { save_op_id } => {
-                        let calls = calls.started(save_op_id).ok_or(not_allowed)?;
+                    Event::EnterBlockingLoad { op_id }
+                    | Event::EnterSaving { save_op_id: op_id } => {
+                        let calls = calls.started(op_id).ok_or(not_allowed)?;
                         Ok((saving(calls), vec![]))
                     }
                     Event::BlockingOpFinished { op_id } => {

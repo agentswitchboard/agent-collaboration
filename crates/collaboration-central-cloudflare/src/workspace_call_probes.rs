@@ -59,3 +59,30 @@ fn fixture_response<Reply: Serialize>(
         }
     }
 }
+
+#[cfg(feature = "test-support")]
+pub(in super::super) async fn probe_change(
+    env: &Env,
+    organization: OrganizationId,
+    mut request: Request,
+) -> worker::Result<Response> {
+    use central_link_protocol::{
+        MachineChangeNoticeRequest, MachineChangeNoticeRpc, MachineChangeNoticeTarget,
+    };
+    let envelope = request
+        .json::<Envelope<MachineChangeNoticeTarget, MachineChangeNoticeRequest>>()
+        .await?;
+    let target = envelope.target.clone();
+    let result = invoke_mac_call(
+        env,
+        organization,
+        target.machine_id.clone(),
+        MachineChangeNoticeRpc::request(envelope),
+        super::MACHINE_CALL_PATH,
+    )
+    .await;
+    fixture_response(
+        result
+            .and_then(|answer| project_mac_call_answer::<MachineChangeNoticeRpc>(&target, answer)),
+    )
+}

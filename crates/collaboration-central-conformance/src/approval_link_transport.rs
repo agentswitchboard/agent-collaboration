@@ -203,6 +203,7 @@ pub(crate) fn ending_frame(
         | MacCall::ReadPromptPart(_)
         | MacCall::DeliverRemotePromptOutcome(_)
         | MacCall::CreateSession(_)
+        | MacCall::MachineChangeNotice(_)
         | MacCall::SessionAdmissionApproved(_) => {
             Err("received an unrelated call while expecting a holder ending".into())
         }

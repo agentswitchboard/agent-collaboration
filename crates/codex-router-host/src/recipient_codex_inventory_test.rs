@@ -40,6 +40,17 @@ async fn large_catalog_lookup_needs_only_the_active_thread_key() {
             .parse()
             .unwrap();
         assert_eq!(inventory.lookup_session(&id).await, expected, "{number}");
+        use super::{DeliveryKind, SavedDelivery};
+        for kind in [DeliveryKind::Wake, DeliveryKind::Message] {
+            assert_eq!(
+                inventory.saved_delivery(&id, kind).await,
+                if number == 2 {
+                    SavedDelivery::Closed
+                } else {
+                    SavedDelivery::Unrestricted
+                }
+            );
+        }
         let plan = sqlx::query(
             "EXPLAIN QUERY PLAN SELECT 1 FROM threads WHERE id = ? AND archived = 0 LIMIT 1",
         )
@@ -162,7 +173,7 @@ async fn dead_app_server_alternating_known_and_unknown_sessions_logs_only_once()
 async fn hung_codex_app_server_timed_out_by_directory_logs_no_answer_in_time_once_and_recovers() {
     use codex_native_integration::{NativePayloadSchemas, NativeSchemaBundle};
     use futures_util::{SinkExt as _, StreamExt as _};
-    use router_clock::{ManualClock, RuntimeClock as _};
+    use router_clock::{ClockNow as _, ManualClock};
     use serde_json::{Value, json};
     use std::time::Duration;
     use switchboard_message_custody::recipient_sessions::{
@@ -346,5 +357,73 @@ async fn hung_codex_app_server_timed_out_by_directory_logs_no_answer_in_time_onc
             .contains("previous_failure=\"no_answer_in_time\""),
         "{}",
         events[1].1
+    );
+}
+
+#[tokio::test]
+async fn codex_archive_closes_custody_even_beside_an_unavailable_provider() {
+    use switchboard_message_custody::recipient_sessions::{
+        CombinedRecipientSessionDirectory, DeliveryKind, InventoryRead, RecipientSessionAnswer,
+        RecipientSessionDirectory, RecipientSessionSources, SavedDelivery, SavedDeliveryRead,
+    };
+    struct State(SavedDelivery);
+    impl SessionInventory for State {
+        fn lookup_session<'a>(&'a self, _: &'a SessionId) -> InventoryRead<'a> {
+            Box::pin(std::future::ready(SessionInventoryAnswer::Complete(0)))
+        }
+        fn saved_delivery<'a>(
+            &'a self,
+            _: &'a SessionId,
+            _: DeliveryKind,
+        ) -> SavedDeliveryRead<'a> {
+            Box::pin(std::future::ready(self.0))
+        }
+    }
+    let home = tempfile::tempdir().unwrap();
+    let id: SessionId = "019f0000-0000-7000-8000-000000000001".parse().unwrap();
+    let catalog = Arc::new(CodexSessionInventory::new(
+        home.path().into(),
+        Arc::default(),
+        NativeGenerationGate::default(),
+    ));
+    let empty = Arc::new(State(SavedDelivery::Unrestricted));
+    let combined = CombinedRecipientSessionDirectory::new(RecipientSessionSources {
+        codex: catalog.clone(),
+        managed_providers: Arc::new(State(SavedDelivery::Unavailable)),
+        claude_terminal: empty.clone(),
+        antigravity_cli: empty.clone(),
+    })
+    .with_admitted_interactive_sessions(empty);
+    let mut writer = SqliteConnection::connect_with(
+        &SqliteConnectOptions::new()
+            .filename(home.path().join("state_5.sqlite"))
+            .create_if_missing(true),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        catalog.saved_delivery(&id, DeliveryKind::Message).await,
+        SavedDelivery::Unrestricted
+    );
+    assert_eq!(
+        combined.saved_delivery(&id, DeliveryKind::Wake).await,
+        SavedDelivery::Unavailable
+    );
+    sqlx::raw_sql("CREATE TABLE threads(id TEXT PRIMARY KEY,archived INTEGER)")
+        .execute(&mut writer)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO threads VALUES (?,1)")
+        .bind(id.as_str())
+        .execute(&mut writer)
+        .await
+        .unwrap();
+    assert_eq!(
+        combined.query_recipient_session(&id).await,
+        RecipientSessionAnswer::SessionClosed
+    );
+    assert_eq!(
+        combined.saved_delivery(&id, DeliveryKind::Wake).await,
+        SavedDelivery::Closed
     );
 }

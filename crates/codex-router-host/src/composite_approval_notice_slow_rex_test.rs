@@ -8,7 +8,7 @@ use std::{
 
 use collaboration_contracts::DeliveryFuture;
 use futures_util::FutureExt as _;
-use router_clock::RuntimeClock as _;
+use router_clock::ClockNow as _;
 use switchboard_message_custody::wake_handover::{
     MessageDelivery, WakeDeliveryPort, WakeDeliveryRequest, WakeHandoverOutcome,
 };

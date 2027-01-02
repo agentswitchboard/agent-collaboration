@@ -346,6 +346,26 @@ impl SessionLogWriter {
         self.recording_health(session).into()
     }
 
+    /// Record a registration without publishing an event or replacing an existing history.
+    pub async fn ensure_registered_session(
+        &self,
+        input: &SessionLogSessionInput,
+        binding: &SessionRegistrationBinding,
+    ) -> Result<SessionLogHead, SessionLogReadError> {
+        self.check_ready()?;
+        let head = self
+            .store
+            .lock()
+            .await
+            .ensure_registered_session(input, binding, self.now_ms())
+            .await?;
+        self.known_sessions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(input.session_key.clone(), head.history_id.clone());
+        Ok(head)
+    }
+
     /// Gives a session its log if it has none; idempotent.
     pub async fn ensure_session(
         &self,
@@ -540,9 +560,17 @@ pub struct SessionLogDurableCut {
 mod session_log_group;
 
 /// Preserve the start of file trouble and the recovery wake across publication.
-struct CompletedForce {
+struct CompletedForce<'writer> {
+    active: Option<&'writer SessionLogWriter>,
     started: ClockInstant,
-    stalled: bool,
+}
+
+impl Drop for CompletedForce<'_> {
+    fn drop(&mut self) {
+        if let Some(writer) = self.active.take() {
+            writer.health_state().force_finished();
+        }
+    }
 }
 
 impl SessionLogWriter {
@@ -550,14 +578,18 @@ impl SessionLogWriter {
     /// any answer is sent: a caller woken by its answer never reads its own work as waiting.
     fn record_health(
         &self,
-        force: CompletedForce,
+        mut force: CompletedForce<'_>,
         trouble: Option<RecordingBehindReason>,
         group: &[WriterRequest],
         outcomes: &[Option<SessionLogMemberOutcome>],
     ) {
         let mut health = self.health_state();
-        let was_blocked = health.store_trouble().is_some() || force.stalled;
+        let was_blocked =
+            health.store_trouble().is_some() || health.force_is_stalled(self.clock.monotonic_now());
         let cause = health.record_force_outcome(force.started, trouble);
+        // Admission must see either the stalled force or its published failure.
+        health.force_finished();
+        force.active = None;
         for (index, request) in group.iter().enumerate() {
             let unresolved = outcomes.get(index).is_none_or(Option::is_none);
             for queued_at in std::iter::once(request.queued_at())

@@ -3,7 +3,7 @@ use super::{
     personal,
 };
 use claude_account_adapter::{ClaudeAdapterError, ClaudeSessionCoordinator};
-use router_clock::RuntimeClock;
+use router_clock::ClockNow as _;
 use std::{
     pin::pin,
     sync::Arc,

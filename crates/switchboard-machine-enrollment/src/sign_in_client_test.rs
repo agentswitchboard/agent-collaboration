@@ -8,6 +8,7 @@
 //! withheld body would never answer; the runner bounds these cases instead of a
 //! Tokio timer (`.config/nextest.toml`, AGENTS.md "Time").
 
+use router_clock::ClockNow as _;
 use std::{
     sync::Arc,
     time::{Duration, SystemTime},
@@ -27,12 +28,15 @@ use crate::{
     SecretValue, SignInFailure,
 };
 
-const TRANSIENT: [(u16, &str); 5] = [
+const TRANSIENT: [(u16, &str); 8] = [
     (429, "Too Many Requests"),
     (500, "Internal Server Error"),
+    (501, "Not Implemented"),
     (502, "Bad Gateway"),
     (503, "Service Unavailable"),
     (504, "Gateway Timeout"),
+    (505, "HTTP Version Not Supported"),
+    (511, "Network Authentication Required"),
 ];
 /// 70 KiB: above the 64 KiB answer cap.
 const OVERSIZED_BODY: usize = 70 * 1024;
@@ -335,7 +339,7 @@ async fn non_transient_seventy_kib_answers_still_hit_the_answer_cap() {
         BodyPlan::DeclaredHtml(OVERSIZED_BODY),
         BodyPlan::ChunkedHtml(OVERSIZED_BODY),
     ] {
-        for status in [(200, "OK"), (501, "Not Implemented"), (400, "Bad Request")] {
+        for status in [(200, "OK"), (404, "Not Found"), (400, "Bad Request")] {
             for caller in CALLERS {
                 let exchange = Exchange::start(status, Some("23"), body).await;
                 let (classified, _) = exchange.call(caller).await;

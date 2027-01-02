@@ -5,6 +5,7 @@ use super::engine_probe_support::*;
 use collaboration_central_core::engine_probe::{
     EngineReceipt, EngineRequestOutcome, ProbeEvent, ProbeState,
 };
+use router_clock::ClockNow as _;
 use router_clock::RuntimeClock;
 
 type Time = chrono::DateTime<chrono::Utc>;

@@ -1,20 +1,23 @@
 use std::{
     future::{Future, poll_fn},
-    sync::atomic::Ordering,
+    sync::{Arc, atomic::Ordering},
     time::Duration,
 };
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use central_person_link_client::{
     DeviceLoginProgress as Progress, FleetCredentialError, FleetCredentialStore, FleetLoginError,
-    PersonLinkError, RefreshUncertainty, TokenExchangeError,
-    test_support::fixture_authority::{FixtureCredential, INITIAL_SECONDS, decode_segment},
+    PersonLinkError, TokenExchangeError,
+    test_support::{
+        fixture_authority::{FixtureCredential, INITIAL_SECONDS, decode_segment},
+        fixture_signin::TestSignIn,
+    },
 };
 use ring::{
     rand::SystemRandom,
     signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair},
 };
-use router_clock::{ManualClock, RuntimeClock};
+use router_clock::{ClockNow, ManualClock};
 use serde_json::json;
 
 use super::{PERSON, test_issuer::TestIssuer};
@@ -278,74 +281,63 @@ async fn lost_poll_answer_then_invalid_grant_reports_uncertainty() {
 }
 
 #[tokio::test]
-async fn wrong_organization_or_key_on_refresh_keeps_the_login_required_marker() {
+async fn wrong_organization_or_key_on_refresh_keeps_the_saved_login() {
     for reply in [Reply::OtherOrganization, Reply::OtherKey] {
         let mut issuer = TestIssuer::new().await;
         let login = DeviceIssuer::start(&mut issuer, vec![reply]);
         let store = FixtureCredential::new();
-        let mut client = issuer.client(store.clone());
+        let saved = store.load().unwrap().unwrap();
 
-        let result = client.list_workspaces().await;
+        let result = issuer.client(store.clone()).list_workspaces().await;
 
         assert_eq!(
             result.unwrap_err(),
-            sign_in_again(RefreshUncertainty::Exchange(TokenExchangeError::Binding))
+            PersonLinkError::Credential(FleetCredentialError::Exchange(
+                TokenExchangeError::Binding
+            ))
         );
         assert_eq!(*login.polls.lock().unwrap(), [0]);
-        assert_eq!(store.document()["state"], "loginRequired");
-        assert_eq!(
-            issuer.client(store).list_workspaces().await.unwrap_err(),
-            no_saved_successor()
-        );
+        assert!(store.load().unwrap().unwrap().as_slice() == saved.as_slice());
     }
 }
 
 #[tokio::test]
-async fn deadline_after_issuer_rotation_cannot_replay_the_predecessor_after_reopen() {
+async fn a_refresh_answer_lost_at_the_deadline_is_asked_for_again_by_the_next_process() {
     let mut issuer = TestIssuer::new().await;
     let store = FixtureCredential::new();
+    let saved = store.load().unwrap().unwrap();
     let signin = issuer.refresh_routes(store.clone());
     let gate = signin.hold_next_refresh();
     let mut client = issuer.client(store.clone());
 
     let (result, ()) = tokio::join!(client.list_workspaces(), async {
         gate.committed.notified().await;
-        let item = store.document();
-        assert_eq!(item["state"], "loginRequired");
-        assert!(item.get("refresh_token").is_none());
+        assert!(store.load().unwrap().unwrap().as_slice() == saved.as_slice());
         issuer.clock.advance(Duration::from_secs(31)).unwrap();
     });
-    gate.release.notify_one();
 
-    assert_eq!(
-        result.unwrap_err(),
-        sign_in_again(RefreshUncertainty::Deadline)
-    );
-    let mut reopened = issuer.client(store);
-    assert_eq!(
-        reopened.list_workspaces().await.unwrap_err(),
-        no_saved_successor()
-    );
-    assert_eq!(signin.evidence.lock().unwrap().refresh_attempts, 1);
+    assert_eq!(result.unwrap_err(), PersonLinkError::Deadline);
+    assert!(store.load().unwrap().unwrap().as_slice() == saved.as_slice());
+    assert_next_process_gets_the_same_successor(&issuer, &signin, store).await;
 }
 
 #[tokio::test]
-async fn refused_successor_save_preserves_the_login_required_marker() {
+async fn a_successor_the_keychain_refuses_is_asked_for_again_by_the_next_process() {
     let mut issuer = TestIssuer::new().await;
     let store = FixtureCredential::new();
+    let saved = store.load().unwrap().unwrap();
     store.refuse_successor.store(true, Ordering::SeqCst);
     let signin = issuer.refresh_routes(store.clone());
-    let mut client = issuer.client(store.clone());
 
-    let result = client.list_workspaces().await;
+    let result = issuer.client(store.clone()).list_workspaces().await;
 
-    assert_eq!(result.unwrap_err(), sign_in_again(RefreshUncertainty::Save));
-    let mut reopened = issuer.client(store);
     assert_eq!(
-        reopened.list_workspaces().await.unwrap_err(),
-        no_saved_successor()
+        result.unwrap_err(),
+        PersonLinkError::Credential(FleetCredentialError::Save)
     );
-    assert_eq!(signin.evidence.lock().unwrap().refresh_attempts, 1);
+    assert!(store.load().unwrap().unwrap().as_slice() == saved.as_slice());
+    store.refuse_successor.store(false, Ordering::SeqCst);
+    assert_next_process_gets_the_same_successor(&issuer, &signin, store).await;
 }
 
 #[tokio::test]
@@ -372,10 +364,22 @@ async fn stale_refresh_successor_cannot_replace_a_newer_login() {
     assert_eq!(signin.evidence.lock().unwrap().refresh_attempts, 1);
 }
 
-fn sign_in_again(reason: RefreshUncertainty) -> PersonLinkError {
-    PersonLinkError::Credential(FleetCredentialError::SignInAgain(reason))
-}
-
-fn no_saved_successor() -> PersonLinkError {
-    sign_in_again(RefreshUncertainty::NoSavedSuccessor)
+/// Sign-in rotated once; this process sends the old token again, is given that rotation's
+/// successor, saves it and mints with it.
+async fn assert_next_process_gets_the_same_successor(
+    issuer: &TestIssuer,
+    signin: &TestSignIn,
+    store: Arc<FixtureCredential>,
+) {
+    let next = issuer.client(store).list_workspaces().await;
+    assert_eq!(
+        next.unwrap_err(),
+        PersonLinkError::MintRefused {
+            status: reqwest::StatusCode::SERVICE_UNAVAILABLE,
+            error: None,
+        }
+    );
+    assert!(signin.rotation_saved());
+    let evidence = signin.evidence.lock().unwrap();
+    assert_eq!((evidence.refreshes, evidence.replays), (1, 1));
 }

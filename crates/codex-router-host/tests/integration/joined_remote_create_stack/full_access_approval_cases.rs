@@ -23,7 +23,7 @@ use collaboration_protocol::{
     ProviderRequestedSettings, ProviderSettingName, ProviderSettingsFailureKind,
     ProviderSettingsSetRequest, ProviderWorkingDirectory, RouterAccess, SessionId, SessionRef,
 };
-use router_clock::RuntimeClock as _;
+use router_clock::ClockNow as _;
 use switchboard_message_system::CentralWorkOutcome;
 use switchboard_session_registration::{OperatorWorkspaceSelection, ProviderStartAuthority};
 use workspace_ids::SessionApprovalId;

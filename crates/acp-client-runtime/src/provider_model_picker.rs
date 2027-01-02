@@ -4,5 +4,5 @@
 pub enum ProviderModelPicker {
     #[default]
     Standard,
-    CursorParameterized,
+    Parameterized,
 }

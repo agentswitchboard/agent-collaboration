@@ -9,9 +9,11 @@ use std::{path::Path, sync::Arc, time::Duration};
 
 use central_link_client::{LinkLaneDisposition, ValidatedDeliveryOffer};
 use central_link_protocol::{DeliveryMessage, DirectOfferBody};
-use router_clock::{ManualClock, RuntimeClock};
+use router_clock::{ClockNow, ManualClock};
 use runtime_primitives::Clock;
-use switchboard_machine_core_store::{DirectHandoff, InboxDecision, InboxStore, MachineLocalStore};
+use switchboard_machine_core_store::{
+    DirectHandoff, HandoffReceiptState, InboxDecision, InboxStore, MachineLocalStore,
+};
 use switchboard_message_custody::inbox_read::{AdmittedLocalSession, InboxRead};
 use switchboard_message_custody::{
     flush_marks::next_mark_after, handover_notice::NoticeDeferred,
@@ -116,6 +118,9 @@ async fn five_direct_messages_in_one_minute_produce_one_batched_handover_and_ful
         ("alpha", vec![written(&clock)]),
         ("bravo", vec![written(&clock)]),
     ]);
+    // Open the second sender before custody starts. Deliver its canary
+    // only after observing the first batch, without reopening the live store.
+    let mut canary_inbox = inbox(&database, &clock).await;
     let mut store = open_inbox(&database).await;
     let running = start(custody_over(&database, &clock, port.clone()).await);
 
@@ -132,7 +137,16 @@ async fn five_direct_messages_in_one_minute_produce_one_batched_handover_and_ful
     }
     assert_alpha_inbox(&mut store, &BATCH).await;
 
-    keep(&database, &clock, vec![direct_offer(CANARY, "bravo")]).await;
+    assert_eq!(
+        canary_inbox
+            .receive_offer(direct_offer(CANARY, "bravo"), clock.utc_now())
+            .await
+            .unwrap(),
+        InboxOfferResult::Recorded {
+            decision: InboxDecision::Accepted
+        }
+    );
+    drop(canary_inbox);
     clock.advance(MINUTE).unwrap();
     until_seen(&mut store, CANARY).await;
     let failures = stop(running).await;
@@ -294,7 +308,8 @@ async fn a_message_nobody_could_tell_the_session_about_is_read_twenty_minutes_la
         vec![ScriptedSession::NotReady(NoticeDeferred::WaitingForSession); 20],
     )]);
     let mut store = open_inbox(&database).await;
-    let mut custody = custody_over(&database, &clock, port.clone()).await;
+    let (mut custody, lane) =
+        super::board_notice_fixtures::custody_with_lane(&database, &clock, port.clone()).await;
     let mut handover_marks = custody.observe_handover_marks();
     let running = start(custody);
     clock.advance(TO_FIRST_MARK).unwrap();
@@ -342,9 +357,41 @@ async fn a_message_nobody_could_tell_the_session_about_is_read_twenty_minutes_la
     assert!(port.offered().is_empty());
 
     // "inbox to session sent is seen" (owner): the sender is owed that receipt, late or not.
-    assert!(matches!(
-        handoff(&mut store, WAITING).await,
-        DirectHandoff::Seen { .. }
-    ));
-    assert!(store.has_handoff_receipt_owed().await.unwrap());
+    // With `ScriptedBatchLane` + `NoFlushJitter`, custody's receipt loop may already have
+    // flushed and recorded the `Seen` receipt before `stop(running)` completed.
+    let final_handoff = handoff(&mut store, WAITING).await;
+    let receipt = match final_handoff {
+        DirectHandoff::Seen {
+            completed_at,
+            receipt,
+        } => {
+            assert_eq!(completed_at, clock.utc_now());
+            receipt
+        }
+        other => panic!("expected Seen handoff at 20-minute mark, got {other:?}"),
+    };
+    match receipt {
+        HandoffReceiptState::Owed => assert!(store.has_handoff_receipt_owed().await.unwrap()),
+        HandoffReceiptState::Recorded => {
+            assert!(!store.has_handoff_receipt_owed().await.unwrap());
+            assert!(
+                lane.watch_receipt_commands()
+                    .borrow()
+                    .iter()
+                    .any(|(_, command)| {
+                        command.receipts.receipts().iter().any(|receipt| {
+                            receipt.message_id.as_str() == WAITING
+                                && matches!(
+                                    receipt.kind,
+                                    central_link_protocol::ReceiptKind::Seen { .. }
+                                )
+                        })
+                    }),
+                "the lane must have received Seen for the late read"
+            );
+        }
+        HandoffReceiptState::Rejected { reason } => {
+            panic!("expected Owed or Recorded Seen receipt, got Rejected({reason:?})");
+        }
+    }
 }

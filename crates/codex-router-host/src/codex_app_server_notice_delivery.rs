@@ -1,18 +1,23 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::wildcard_enum_match_arm)]
-//! Hands inbox notices and wakes to a Codex app-server thread that is running now.
+//! Hands inbox notices and wakes to a Codex app-server thread that can accept them.
 
 use std::sync::Arc;
 
 use collaboration_contracts::{
-    DeliveryContractError, DeliveryFuture, NativeDeliveryResult, NativeRefusalCode, RoutePresence,
-    SessionDeliveryRoute, UnsentCause,
+    DeliveryFuture, LoadPolicy, NativeDeliveryResult, RoutePresence, SessionDeliveryRoute,
 };
 use collaboration_protocol::{
-    DeliveryCorrelationId, DeliveryOutcome, EndpointRef, MachineLabel,
-    MessageDelivery as NativeMessageDelivery, MessageText, SessionId, SessionRef,
+    EndpointRef, MachineLabel, MessageDelivery as NativeMessageDelivery, MessageText, SessionId,
+    SessionRef,
+};
+use collaboration_runtime::{
+    CodexAppServerDeliveryRoute, CodexHostText, CodexWriteVerdict, codex_write_verdict,
 };
 use router_clock::RuntimeClock;
+use switchboard_message_custody::recipient_sessions::{
+    DeliveryKind, RecipientSessionDirectory, SavedDelivery,
+};
 use switchboard_message_custody::{
     handover::{NoticePreTakeRefusal, NoticeUncertainty, NoticeWriteOutcome},
     handover_notice::{
@@ -24,20 +29,12 @@ use switchboard_message_custody::{
         WakeHandoverUncertain,
     },
 };
+use switchboard_rex_delivery::registrar::{LiveTerminalPresence, RexServices};
 
 use crate::{
     composite_wake_delivery::{WakeDeliveryTier, WakeTierFuture, WakeTierOutcome},
     wake_notice::render_wake_notice,
 };
-
-/// One Host-composed text written into one Codex thread.
-pub(crate) struct CodexHostText {
-    pub(crate) target: SessionRef,
-    pub(crate) text: MessageText,
-    pub(crate) mode: NativeMessageDelivery,
-    /// Names the write on the native wire, so a lost answer can never be replayed as new.
-    pub(crate) attempt: NoticeAttemptId,
-}
 
 /// The Codex app-server route as notice and wake handover use it.
 pub(crate) trait CodexHostTextRoute: Send + Sync {
@@ -45,97 +42,80 @@ pub(crate) trait CodexHostTextRoute: Send + Sync {
         &'call self,
         target: &'call SessionRef,
     ) -> DeliveryFuture<'call, RoutePresence>;
+    fn before_resume<'a>(
+        &'a self,
+        mail: &'a MailSessionRef,
+        target: &'a SessionRef,
+        kind: DeliveryKind,
+    ) -> futures_util::future::BoxFuture<'a, ResumeGate>;
     fn write_host_text(&self, text: CodexHostText) -> DeliveryFuture<'_, NativeDeliveryResult>;
 }
 
-impl CodexHostTextRoute for collaboration_runtime::CodexAppServerDeliveryRoute {
-    fn presence<'call>(
-        &'call self,
-        target: &'call SessionRef,
-    ) -> DeliveryFuture<'call, RoutePresence> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ResumeGate {
+    Allow,
+    Fallback,
+    Closed,
+    Defer,
+}
+pub(crate) struct GuardedCodexRoute {
+    pub route: Arc<CodexAppServerDeliveryRoute>,
+    pub directory: Arc<dyn RecipientSessionDirectory>,
+    pub rex: Option<RexServices>,
+}
+// A bare route (account exhaustion) has no custody or terminal guard. It stays loaded-only.
+impl CodexHostTextRoute for CodexAppServerDeliveryRoute {
+    fn presence<'a>(&'a self, target: &'a SessionRef) -> DeliveryFuture<'a, RoutePresence> {
         SessionDeliveryRoute::presence(self, target)
     }
-
+    fn before_resume<'a>(
+        &'a self,
+        _: &'a MailSessionRef,
+        _: &'a SessionRef,
+        _: DeliveryKind,
+    ) -> futures_util::future::BoxFuture<'a, ResumeGate> {
+        Box::pin(std::future::ready(ResumeGate::Fallback))
+    }
     fn write_host_text(&self, text: CodexHostText) -> DeliveryFuture<'_, NativeDeliveryResult> {
+        Box::pin(CodexAppServerDeliveryRoute::write_host_text(self, text))
+    }
+}
+impl CodexHostTextRoute for GuardedCodexRoute {
+    fn presence<'a>(&'a self, target: &'a SessionRef) -> DeliveryFuture<'a, RoutePresence> {
+        SessionDeliveryRoute::presence(self.route.as_ref(), target)
+    }
+    fn before_resume<'a>(
+        &'a self,
+        mail: &'a MailSessionRef,
+        target: &'a SessionRef,
+        kind: DeliveryKind,
+    ) -> futures_util::future::BoxFuture<'a, ResumeGate> {
         Box::pin(async move {
-            let attempt = String::from(text.attempt);
-            let correlation = DeliveryCorrelationId::try_from(attempt.clone())
-                .map_err(|_| DeliveryContractError::InvalidEvidence)?;
-            let attempt = agent_automation::AttemptId::try_from(attempt)
-                .map_err(|_| DeliveryContractError::InvalidEvidence)?;
-            self.deliver_host_text(text.target, text.text, text.mode, correlation, attempt)
-                .await
+            match self.directory.saved_delivery(&mail.session_id, kind).await {
+                SavedDelivery::Closed => return ResumeGate::Closed,
+                SavedDelivery::Unavailable => return ResumeGate::Defer,
+                SavedDelivery::Unrestricted => {}
+            }
+            if let Some(rex) = &self.rex {
+                match rex.live_terminal_status(mail).await {
+                    LiveTerminalPresence::Live => return ResumeGate::Fallback,
+                    LiveTerminalPresence::Unknown => {
+                        tracing::warn!("Cannot establish Codex terminal ownership");
+                        return ResumeGate::Defer;
+                    }
+                    LiveTerminalPresence::Absent => {}
+                }
+            }
+            match self.route.can_resume(target).await {
+                Ok(true) => ResumeGate::Allow,
+                Ok(false) => ResumeGate::Closed,
+                Err(_) => ResumeGate::Defer,
+            }
         })
     }
-}
-
-/// What the Codex route did with Host text, read from its typed result alone.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum CodexWriteVerdict {
-    /// Codex started, steered or queued the text.
-    Accepted,
-    /// Codex refused to steer: there was no active turn to steer, or the steer failed.
-    SteerRefused,
-    /// Nothing reached the thread.
-    NotSubmitted,
-    /// The text may have reached the thread.
-    Unknown,
-}
-
-fn codex_write_verdict(
-    result: &Result<NativeDeliveryResult, DeliveryContractError>,
-) -> CodexWriteVerdict {
-    let Ok(result) = result else {
-        return CodexWriteVerdict::Unknown;
-    };
-    match result.unsent_cause() {
-        Some(UnsentCause::Refused(
-            NativeRefusalCode::NoActiveTurn | NativeRefusalCode::SteerFailed,
-        )) => return CodexWriteVerdict::SteerRefused,
-        Some(_) if codex_refused_the_steer(&result.receipt().outcome) => {
-            return CodexWriteVerdict::SteerRefused;
-        }
-        Some(
-            UnsentCause::RecipientUnknown
-            | UnsentCause::Refused(_)
-            | UnsentCause::Holdable { .. }
-            | UnsentCause::InvalidInput
-            | UnsentCause::ProcessingFailure,
-        ) => return CodexWriteVerdict::NotSubmitted,
-        None => {}
+    fn write_host_text(&self, text: CodexHostText) -> DeliveryFuture<'_, NativeDeliveryResult> {
+        Box::pin(self.route.write_host_text(text))
     }
-    match &result.receipt().outcome {
-        DeliveryOutcome::Started
-        | DeliveryOutcome::Steered
-        | DeliveryOutcome::StartedOrSteered
-        | DeliveryOutcome::Queued
-        | DeliveryOutcome::PeerMessageWritten => CodexWriteVerdict::Accepted,
-        // An observed result never carries a refusal; one that does is not trusted.
-        DeliveryOutcome::Unknown
-        | DeliveryOutcome::NotSubmitted { .. }
-        | DeliveryOutcome::Rejected(_) => CodexWriteVerdict::Unknown,
-    }
-}
-
-/// A proved non-write on the steer path: Codex answered `turn/steer` with a rejection, or
-/// `thread/turns/list` showed the active turn had already ended. Read from the typed
-/// native failure the route emits, never from its human-readable text. A steer request
-/// that could not be sent at all (the backend unavailable) is not a refusal.
-fn codex_refused_the_steer(outcome: &DeliveryOutcome) -> bool {
-    use collaboration_protocol::{NativeDeliveryFailureCause as Cause, NativeDeliveryOperation};
-    let DeliveryOutcome::Rejected(rejection) = outcome else {
-        return false;
-    };
-    rejection.native_failure.as_ref().is_some_and(|failure| {
-        matches!(
-            (failure.operation, failure.cause),
-            (NativeDeliveryOperation::TurnSteer, Cause::NativeRejected)
-                | (
-                    NativeDeliveryOperation::ThreadTurnsList,
-                    Cause::MissingActiveTurn
-                )
-        )
-    })
 }
 
 /// The Codex thread a mail address names on this machine, or `None` for another machine
@@ -153,10 +133,6 @@ fn local_codex_target(
         endpoint: codex_endpoint.clone(),
         session_id,
     })
-}
-
-async fn thread_is_running(route: &dyn CodexHostTextRoute, target: &SessionRef) -> bool {
-    matches!(route.presence(target).await, Ok(RoutePresence::Running))
 }
 
 /// The Codex app-server tier of notice handover.
@@ -177,19 +153,14 @@ impl CodexAppServerNoticeAdapter {
         let Some(target) = local_codex_target(&self.machine, &self.codex_endpoint, mail) else {
             return Answer::NotHere;
         };
-        match self.route.presence(&target).await {
-            Ok(RoutePresence::Running) => {}
-            Ok(
-                RoutePresence::NotMine
-                | RoutePresence::NotFound { .. }
-                | RoutePresence::NotRunning
-                | RoutePresence::Wakeable,
-            ) => {
-                return Answer::NotHere;
-            }
-            Ok(RoutePresence::LiveElsewhere { .. } | RoutePresence::Unreachable { .. })
-            | Err(_) => return Answer::Failed,
-        }
+        let load_policy = match self
+            .admission(mail, &target, NoticeDeferred::UnprovedRecipient)
+            .await
+        {
+            Ok(policy) => policy,
+            Err(NoticeDeferred::NotOpen) => return Answer::NotHere,
+            Err(_) => return Answer::Failed,
+        };
         let Ok(text) = MessageText::try_from(prompt) else {
             return Answer::Failed;
         };
@@ -197,18 +168,44 @@ impl CodexAppServerNoticeAdapter {
             .route
             .write_host_text(CodexHostText {
                 target,
+                load_policy,
                 text,
                 mode: NativeMessageDelivery::Auto,
-                attempt: NoticeAttemptId::mint(self.clock.utc_now()),
+                attempt: NoticeAttemptId::mint(self.clock.utc_now()).into(),
             })
             .await;
         match codex_write_verdict(&result) {
+            CodexWriteVerdict::LiveElsewhere | CodexWriteVerdict::Archived => Answer::NotHere,
             CodexWriteVerdict::Accepted => Answer::Received,
             CodexWriteVerdict::SteerRefused | CodexWriteVerdict::NotSubmitted => Answer::Failed,
             CodexWriteVerdict::Unknown => Answer::NotKnown,
         }
     }
 
+    async fn admission(
+        &self,
+        mail: &MailSessionRef,
+        target: &SessionRef,
+        unavailable: NoticeDeferred,
+    ) -> Result<LoadPolicy, NoticeDeferred> {
+        match self.route.presence(target).await {
+            Ok(RoutePresence::Running) => Ok(LoadPolicy::LoadedOnly),
+            Ok(RoutePresence::Wakeable) => match self
+                .route
+                .before_resume(mail, target, DeliveryKind::Message)
+                .await
+            {
+                ResumeGate::Allow => Ok(LoadPolicy::MayLoad),
+                ResumeGate::Fallback | ResumeGate::Closed => Err(NoticeDeferred::NotOpen),
+                ResumeGate::Defer => Err(NoticeDeferred::WaitingForSession),
+            },
+            Ok(
+                RoutePresence::NotMine | RoutePresence::NotFound { .. } | RoutePresence::NotRunning,
+            ) => Err(NoticeDeferred::NotOpen),
+            Ok(RoutePresence::Unreachable { .. } | RoutePresence::LiveElsewhere { .. })
+            | Err(_) => Err(unavailable),
+        }
+    }
     pub(crate) fn new(
         route: Arc<dyn CodexHostTextRoute>,
         codex_endpoint: EndpointRef,
@@ -230,16 +227,13 @@ impl ManagedNoticePort for CodexAppServerNoticeAdapter {
         target: &'a MailSessionRef,
     ) -> NoticeFuture<'a, Result<Box<dyn ManagedNoticeRun>, NoticeDeferred>> {
         Box::pin(async move {
-            if target.machine_id != self.machine {
-                return Err(NoticeDeferred::UnprovedRecipient);
-            }
             let local_target = local_codex_target(&self.machine, &self.codex_endpoint, target)
                 .ok_or(NoticeDeferred::UnprovedRecipient)?;
-            // A thread Codex has not loaded is not open: a notice never loads one.
-            if !thread_is_running(self.route.as_ref(), &local_target).await {
-                return Err(NoticeDeferred::NotOpen);
-            }
+            let load_policy = self
+                .admission(target, &local_target, NoticeDeferred::NotOpen)
+                .await?;
             Ok(Box::new(CodexAppServerNoticeRun {
+                load_policy,
                 route: self.route.clone(),
                 target: target.clone(),
                 local_target,
@@ -250,6 +244,7 @@ impl ManagedNoticePort for CodexAppServerNoticeAdapter {
 }
 
 struct CodexAppServerNoticeRun {
+    load_policy: LoadPolicy,
     route: Arc<dyn CodexHostTextRoute>,
     target: MailSessionRef,
     local_target: SessionRef,
@@ -276,10 +271,11 @@ impl ManagedNoticeRun for CodexAppServerNoticeRun {
             let written = self
                 .route
                 .write_host_text(CodexHostText {
+                    load_policy: self.load_policy,
                     target: self.local_target,
                     text,
                     mode: NativeMessageDelivery::Auto,
-                    attempt: notice.attempt(),
+                    attempt: notice.attempt().into(),
                 })
                 .await;
             match codex_write_verdict(&written) {
@@ -287,7 +283,9 @@ impl ManagedNoticeRun for CodexAppServerNoticeRun {
                 CodexWriteVerdict::SteerRefused => {
                     NoticeWriteOutcome::DefinitelyNotWritten(CannotSteer)
                 }
-                CodexWriteVerdict::NotSubmitted => {
+                CodexWriteVerdict::LiveElsewhere
+                | CodexWriteVerdict::Archived
+                | CodexWriteVerdict::NotSubmitted => {
                     NoticeWriteOutcome::DefinitelyNotWritten(RejectedBeforeTake)
                 }
                 CodexWriteVerdict::Unknown => {
@@ -298,55 +296,44 @@ impl ManagedNoticeRun for CodexAppServerNoticeRun {
     }
 }
 
-/// The Codex app-server tier of wake handover. It answers only for a running thread.
+/// The Codex app-server tier of wake handover.
 pub(crate) struct CodexAppServerWakeAdapter {
-    route: Arc<dyn CodexHostTextRoute>,
-    codex_endpoint: EndpointRef,
-    machine: MachineId,
-    machine_label: MachineLabel,
-    clock: Arc<dyn RuntimeClock>,
+    pub(crate) codex: CodexAppServerNoticeAdapter,
+    pub(crate) label: MachineLabel,
 }
 
 impl CodexAppServerWakeAdapter {
-    pub(crate) fn new(
-        route: Arc<dyn CodexHostTextRoute>,
-        codex_endpoint: EndpointRef,
-        machine: MachineId,
-        machine_label: MachineLabel,
-        clock: Arc<dyn RuntimeClock>,
-    ) -> Self {
-        Self {
-            route,
-            codex_endpoint,
-            machine,
-            machine_label,
-            clock,
-        }
-    }
-
     async fn write_wake(
         &self,
         request: &WakeDeliveryRequest,
         local_target: SessionRef,
-    ) -> Result<WakeHandoverOutcome, WakeHandoverUncertain> {
-        let Some(text) = render_wake_notice(&self.machine, &self.machine_label, request)
+        load_policy: LoadPolicy,
+    ) -> WakeTierOutcome {
+        use WakeTierOutcome::Handled;
+        let Some(text) = render_wake_notice(&self.codex.machine, &self.label, request)
             .and_then(|rendered| MessageText::try_from(rendered).ok())
         else {
-            return Ok(WakeHandoverOutcome::Deferred);
+            return Handled(Ok(WakeHandoverOutcome::Deferred));
         };
         // A proved non-write is offered again on a later mark under a fresh attempt.
         let written = self
+            .codex
             .route
             .write_host_text(CodexHostText {
+                load_policy,
                 target: local_target,
                 text,
                 mode: native_delivery(request.delivery),
-                attempt: NoticeAttemptId::mint(self.clock.utc_now()),
+                attempt: NoticeAttemptId::mint(self.codex.clock.utc_now()).into(),
             })
             .await;
-        match codex_write_verdict(&written) {
+        Handled(match codex_write_verdict(&written) {
+            CodexWriteVerdict::LiveElsewhere => return WakeTierOutcome::NotMine,
+            CodexWriteVerdict::Archived => {
+                Ok(WakeHandoverOutcome::Refused(MessageRefusal::SessionClosed))
+            }
             CodexWriteVerdict::Accepted => Ok(WakeHandoverOutcome::Accepted {
-                accepted_at: self.clock.utc_now(),
+                accepted_at: self.codex.clock.utc_now(),
             }),
             CodexWriteVerdict::SteerRefused if request.delivery == MessageDelivery::Steer => {
                 Ok(WakeHandoverOutcome::Refused(MessageRefusal::CannotSteer))
@@ -355,7 +342,7 @@ impl CodexAppServerWakeAdapter {
                 Ok(WakeHandoverOutcome::Deferred)
             }
             CodexWriteVerdict::Unknown => Err(WakeHandoverUncertain),
-        }
+        })
     }
 }
 
@@ -365,15 +352,36 @@ impl WakeDeliveryTier for CodexAppServerWakeAdapter {
         request: &'call WakeDeliveryRequest,
     ) -> WakeTierFuture<'call> {
         Box::pin(async move {
-            let Some(local_target) =
-                local_codex_target(&self.machine, &self.codex_endpoint, &request.target)
-            else {
+            let Some(local_target) = local_codex_target(
+                &self.codex.machine,
+                &self.codex.codex_endpoint,
+                &request.target,
+            ) else {
                 return WakeTierOutcome::NotMine;
             };
-            if !thread_is_running(self.route.as_ref(), &local_target).await {
-                return WakeTierOutcome::NotMine;
-            }
-            WakeTierOutcome::Handled(self.write_wake(request, local_target).await)
+            use WakeHandoverOutcome::{Deferred, Refused};
+            use WakeTierOutcome::{Handled, NotMine};
+            let policy = match self.codex.route.presence(&local_target).await {
+                Ok(RoutePresence::Running) => LoadPolicy::LoadedOnly,
+                Ok(RoutePresence::Wakeable) if request.delivery == MessageDelivery::Steer => {
+                    return Handled(Ok(Refused(MessageRefusal::CannotSteer)));
+                }
+                Ok(RoutePresence::Wakeable) => match self
+                    .codex
+                    .route
+                    .before_resume(&request.target, &local_target, DeliveryKind::Wake)
+                    .await
+                {
+                    ResumeGate::Fallback => return NotMine,
+                    ResumeGate::Closed => {
+                        return Handled(Ok(Refused(MessageRefusal::SessionClosed)));
+                    }
+                    ResumeGate::Defer => return Handled(Ok(Deferred)),
+                    ResumeGate::Allow => LoadPolicy::MayLoad,
+                },
+                _ => return NotMine,
+            };
+            self.write_wake(request, local_target, policy).await
         })
     }
 }

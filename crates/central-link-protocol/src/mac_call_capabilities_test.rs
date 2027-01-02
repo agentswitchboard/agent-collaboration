@@ -77,3 +77,13 @@ fn capability_codec_and_schema_reject_invalid_announcements() {
         assert!(!validator.is_valid(&invalid), "{invalid}");
     }
 }
+
+#[test]
+fn both_approval_capabilities_can_be_announced_together() {
+    let encoded = r#"{"kind":"macCapabilities","handledCalls":["sessionAdmissionApproved","machineChangeNotice"]}"#;
+    let frame = decode_text(encoded, FrameDirection::ToCentral).unwrap();
+    assert_eq!(
+        encode_text(&frame, FrameDirection::ToCentral).unwrap(),
+        encoded
+    );
+}

@@ -1,7 +1,7 @@
 use central_link_client::ReadyLinkLane;
 use central_link_protocol::{DeliveryMessage, DirectOfferBody, LinkRequestBatch};
 use central_storage::SqlValue;
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 use switchboard_machine_core_store::OutboxCancellation;
 
 use super::{

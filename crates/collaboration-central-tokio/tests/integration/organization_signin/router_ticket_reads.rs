@@ -18,6 +18,7 @@ use collaboration_central_conformance::signin_fixtures::person_link::{
     RouterTicketScene, TicketAuthorityHost, open_router_ticket_scene,
 };
 use fleet_signin::ticket_authority::FeedBinding;
+use router_clock::ClockNow as _;
 use router_clock::{ManualClock, RuntimeClock};
 use std::sync::Arc;
 use std::time::Duration;

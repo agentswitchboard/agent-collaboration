@@ -16,7 +16,7 @@ use collaboration_protocol::{
     ConversationOperationQueueState, ConversationOperationWaitOutput, OperationId,
     ProviderIdentity, ProviderOperationEffect, ProviderPromptStopReason, QueueWait, SessionRef,
 };
-use router_clock::{ManualClock, RuntimeClock as _};
+use router_clock::{ClockNow as _, ManualClock};
 use sqlx::{Connection as _, SqliteConnection, sqlite::SqliteConnectOptions};
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
@@ -80,7 +80,13 @@ async fn three_prompts_while_the_log_is_locked(staging: &std::path::Path) -> Beh
     );
     until_recorded(&receipt, "session/prompt", 1).await;
     let texts = texts("queued", 3);
-    let waiting = host.queue_in_order(&target, &owner, &texts).await;
+    let waiting = while_time_passes(
+        &host,
+        &clock,
+        Duration::from_millis(50),
+        host.queue_in_order(&target, &owner, &texts),
+    )
+    .await;
 
     let log = host
         .root
@@ -133,6 +139,38 @@ async fn three_prompts_while_the_log_is_locked(staging: &std::path::Path) -> Beh
 }
 
 impl Behind {
+    async fn wait_for_close(&self, close: &OperationId) {
+        // A save that already reported Busy needs its recovery probe after unlock.
+        // Only advance registered short waits, never the 30 s close deadline.
+        let clock = &self.clock;
+        let drive_recovery = async {
+            let interval = switchboard_session_events::BUSY_RECOVERY_PROBE_INTERVAL;
+            let limit = clock.monotonic_now().after(SHORT_WAIT);
+            while clock.monotonic_now() < limit {
+                let now = clock.monotonic_now();
+                if let Some(wait) = clock.active_waits().into_iter().find(|wait| {
+                    wait.deadline > now
+                        && wait.deadline <= now.after(interval)
+                        && wait.deadline <= limit
+                }) {
+                    clock
+                        .advance(wait.deadline.saturating_duration_since(now))
+                        .expect("recovery probe");
+                    clock.wait_until_dropped(wait.id).await;
+                } else {
+                    tokio::task::yield_now().await;
+                }
+            }
+        };
+        let closed = self.host.wait(close);
+        tokio::pin!(closed);
+        tokio::select! {
+            result = &mut closed => result,
+            () = drive_recovery => closed.await,
+        }
+        .expect("the session is closed");
+    }
+
     async fn until_shown_waiting(&self, prompt: &OperationId) -> QueueWait {
         loop {
             let shown = self
@@ -274,10 +312,7 @@ async fn a_close_ends_the_prompts_that_wait_for_the_log() {
         );
     }
     behind.unlock().await;
-    behind
-        .while_time_passes(Duration::from_millis(50), behind.host.wait(&close))
-        .await
-        .expect("the session is closed");
+    behind.wait_for_close(&close).await;
     assert_eq!(behind.sent(), ["first"]);
     let (_root, stopped) = behind.host.stop().await;
     stopped.expect("Host shutdown");

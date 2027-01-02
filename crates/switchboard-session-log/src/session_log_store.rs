@@ -177,6 +177,36 @@ impl SessionLogStore {
             .ok_or(SessionLogStoreError::InvalidRow("session header"))
     }
 
+    /// Commit the registration and initial history together, even before the first event.
+    pub async fn ensure_registered_session(
+        &mut self,
+        input: &SessionLogSessionInput,
+        binding: &SessionRegistrationBinding,
+        at_ms: i64,
+    ) -> Result<SessionLogHead, SessionLogStoreError> {
+        if let Some(head) = self.head(&input.session_key).await?
+            && head.workspace_id == binding.workspace_id
+            && head.central_session_id.as_ref() == Some(&binding.central_session_id)
+        {
+            return Ok(head);
+        }
+        let mut transaction =
+            sqlx::Connection::begin_with(self.connection.get().await?, "BEGIN IMMEDIATE")
+                .await
+                .map_err(SessionLogStoreError::from_sqlx)?;
+        ensure_session_in(&mut transaction, &self.ids, input, at_ms).await?;
+        if !bind_registration_in(&mut transaction, &input.session_key, binding, at_ms).await? {
+            return Err(SessionLogStoreError::InvalidRow("session header"));
+        }
+        transaction
+            .commit()
+            .await
+            .map_err(SessionLogStoreError::from_sqlx)?;
+        self.head(&input.session_key)
+            .await?
+            .ok_or(SessionLogStoreError::InvalidRow("session header"))
+    }
+
     /// Binds Central's registration to the session's header (D43). `workspace_id` is `None`
     /// for a local-only session, which no remote ticket can read.
     pub async fn bind_registration(

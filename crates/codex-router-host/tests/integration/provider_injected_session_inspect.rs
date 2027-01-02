@@ -268,7 +268,7 @@ async fn launched_provider_inspects_native_thread_only_through_injected_session_
     // The isolated fixture admits the seed create but cannot validate any HTTP bearer.
     let seed = CollaborationRuntime::start_isolated_fixture_without_central_auth(
         inputs(),
-        vec![ExternalProviderStartup::Launch(binding.clone())],
+        vec![ExternalProviderStartup::Launch(Box::new(binding.clone()))],
     )
     .await
     .expect("seed runtime");
@@ -344,7 +344,7 @@ async fn launched_provider_inspects_native_thread_only_through_injected_session_
     let backend = tokio::spawn(native_calls(listener, shutdown.clone()));
     let mut runtime = CollaborationRuntime::start_with_external_providers(
         inputs(),
-        vec![ExternalProviderStartup::Launch(binding)],
+        vec![ExternalProviderStartup::Launch(Box::new(binding))],
     )
     .await
     .expect("authenticated Host");

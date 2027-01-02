@@ -1,3 +1,4 @@
+use router_clock::ClockNow as _;
 use std::{path::Path, sync::Arc, time::Duration};
 
 use central_link_client::WelcomeClockAnchor;
@@ -482,7 +483,7 @@ fn scripted_provider(load_wire: &Path, wire: &Path) -> ExternalProviderStartup {
         ExternalProviderLaunchBinding::cursor(launch.executable.clone(), launch.arguments.clone())
             .unwrap();
     binding.launch = launch;
-    ExternalProviderStartup::Launch(binding)
+    ExternalProviderStartup::Launch(Box::new(binding))
 }
 
 async fn load_registered_provider(runtime: &CollaborationRuntime, session: &ProviderSessionRecord) {

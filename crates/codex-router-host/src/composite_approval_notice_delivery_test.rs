@@ -6,6 +6,7 @@ use super::{
     WakeStartMode,
 };
 use crate::push_delivery_test_support::{MACHINE, OTHER_MACHINE, mail_target, manual_clock};
+use router_clock::ClockNow as _;
 use router_clock::{RuntimeClock, timeout};
 use std::{
     sync::{
@@ -470,3 +471,62 @@ async fn each_program_asks_only_its_own_step_and_lookup_unavailable_keeps_for_cl
 
 #[path = "saved_load_races_test.rs"]
 mod saved_load_races;
+
+#[tokio::test]
+async fn sleeping_codex_closed_or_unavailable_approval_never_nudges_rex() {
+    use switchboard_message_custody::recipient_sessions::{
+        DeliveryKind, RecipientSessionAnswer, RecipientSessionDirectory, SavedDelivery,
+        SavedDeliveryRead,
+    };
+    struct Directory(SavedDelivery);
+    impl RecipientSessionDirectory for Directory {
+        fn query_recipient_session<'a>(
+            &'a self,
+            _: &'a workspace_ids::SessionId,
+        ) -> BoxFuture<'a, RecipientSessionAnswer> {
+            panic!("only a saved decision is needed")
+        }
+        fn saved_delivery<'a>(
+            &'a self,
+            id: &'a workspace_ids::SessionId,
+            kind: DeliveryKind,
+        ) -> SavedDeliveryRead<'a> {
+            assert_eq!(id, &mail_target(MACHINE).session_id);
+            assert_eq!(kind, DeliveryKind::Message);
+            Box::pin(std::future::ready(self.0))
+        }
+    }
+    for (state, expected) in [
+        (SavedDelivery::Closed, Answer::NotHere),
+        (SavedDelivery::Unavailable, Answer::Failed),
+    ] {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let hints = Arc::new(Hints::default());
+        let port = CompositeApprovalNoticeDeliveryPort {
+            book: Default::default(),
+            machine: Some(MACHINE.parse().unwrap()),
+            managed: None,
+            lookup: Arc::new(|_| {
+                Box::pin(std::future::ready(Ok(Some(resolved(
+                    MACHINE,
+                    Some(StoredCredentialHarness::Codex),
+                )))))
+            }),
+            claude: MockTerminal::answering(Answer::Failed, log.clone(), 1),
+            codex: codex_tier(Answer::NotHere, log.clone(), 2),
+            fallback: Some(hints.clone()),
+            clock: manual_clock(),
+        }
+        .with_codex_directory(Arc::new(Directory(state)));
+        assert_eq!(
+            port.deliver_notice(
+                "01934a50-1000-7000-8000-000000000020".parse().unwrap(),
+                "01934a50-1000-7000-8000-000000000030".parse().unwrap()
+            )
+            .await,
+            expected
+        );
+        assert!(log.lock().unwrap().is_empty());
+        assert!(hints.0.lock().unwrap().is_empty());
+    }
+}

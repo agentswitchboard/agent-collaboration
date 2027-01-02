@@ -193,6 +193,9 @@ pub trait MessageUnitPort: Send + Sync {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum MessageSubmitRefusal {
+    LinkBusy,
+    SendWindowElapsed,
+    RunNotRegistered,
     CentralUnavailable,
     SessionNotAdmitted,
     OutboxUnavailable,

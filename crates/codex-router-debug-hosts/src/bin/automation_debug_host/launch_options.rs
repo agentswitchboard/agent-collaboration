@@ -259,16 +259,16 @@ impl DebugHostOptions {
                 .launch
                 .environment
                 .push(("CLAUDE_CODE_EXECUTABLE".to_owned(), executable));
-            config =
-                config.with_external_provider_startup(ExternalProviderStartup::Launch(binding));
+            config = config
+                .with_external_provider_startup(ExternalProviderStartup::Launch(Box::new(binding)));
         }
         if let Some(provider) = &self.cursor_provider {
             let binding = ExternalProviderLaunchBinding::cursor(
                 provider.executable.clone(),
                 provider.arguments.clone(),
             )?;
-            config =
-                config.with_external_provider_startup(ExternalProviderStartup::Launch(binding));
+            config = config
+                .with_external_provider_startup(ExternalProviderStartup::Launch(Box::new(binding)));
         }
         Ok(config)
     }

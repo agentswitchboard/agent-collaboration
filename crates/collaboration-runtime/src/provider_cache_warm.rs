@@ -11,7 +11,9 @@ use collaboration_protocol::{EndpointRef, SessionId, SessionRef};
 use provider_session_machines::{
     MonotonicInstant, ProviderSettingKind,
     cache_warm_machine::{CacheWarmEffect, CacheWarmEvent, CacheWarmMachine, WarmCadence},
-    cache_warm_policy::{PolicyWarmCadence, WarmFireDecision, WarmScheduleDecision, WarmTimerKind},
+    cache_warm_policy::{
+        PolicyWarmCadence, WarmFireDecision, WarmInstant, WarmScheduleDecision, WarmTimerKind,
+    },
     session_owner::SettingEvidence,
     session_setting_machine::SettingValueId,
 };
@@ -28,6 +30,8 @@ use std::{
 use tokio::{sync::Semaphore, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
 
+const POLICY_RETRIES: [Duration; 2] = [Duration::from_secs(5), Duration::from_secs(30)];
+
 /// The text of every warm prompt.
 pub const WARM_PROMPT_TEXT: &str = "Cache warm: reply ok";
 
@@ -35,15 +39,13 @@ pub const WARM_PROMPT_TEXT: &str = "Cache warm: reply ok";
 /// cannot saturate the shared 8-slot machine-link Central call lane.
 const MAX_CONCURRENT_POLICY_RESOLVES: usize = 2;
 
-/// Default Claude keep-warm cadence when Central is unreachable before first
-/// confirmation: Central's compiled 55m / 3h.
+/// Claude fallback until Central first confirms a policy.
 pub const CLAUDE_DEFAULT_POLICY_CADENCE: PolicyWarmCadence = PolicyWarmCadence {
     every: Duration::from_secs(55 * 60),
     keep_warm_for: Duration::from_secs(3 * 3600),
 };
 
-/// Default Antigravity keep-warm cadence when Central is unreachable before
-/// first confirmation: Central's compiled 25m / 3h.
+/// Antigravity fallback until Central first confirms a policy.
 pub const ANTIGRAVITY_DEFAULT_POLICY_CADENCE: PolicyWarmCadence = PolicyWarmCadence {
     every: Duration::from_secs(25 * 60),
     keep_warm_for: Duration::from_secs(3 * 3600),
@@ -55,7 +57,7 @@ mod session_warm_cell;
 mod terminal_claude_warm;
 pub use terminal_claude_warm::{
     TerminalClaudePeerPort, TerminalClaudeWarmCoordinator, TerminalKeepWarmPolicyPort,
-    TerminalPeerSnapshot, TerminalPeerStatus, TerminalWarmWriteOutcome,
+    TerminalPeerSnapshot, TerminalPeerStatus, TerminalWarmPolicyLookup, TerminalWarmWriteOutcome,
 };
 mod warm_history;
 mod warm_ports;
@@ -193,7 +195,23 @@ impl ProviderCacheWarmRuntime {
 
     /// Installs the Central policy resolver once the Central message link starts.
     pub fn install_policy_resolver(&self, resolver: Arc<dyn WarmPolicyResolver>) {
-        if self.inner.policy_resolver.set(resolver).is_ok() {
+        if self.inner.policy_resolver.set(resolver.clone()).is_ok() {
+            if let Some(mut changes) = resolver.changes() {
+                let weak = Arc::downgrade(&self.inner);
+                let stop = self.inner.shutdown.clone();
+                self.inner.record_task(tokio::spawn(async move {
+                    use futures_util::StreamExt as _;
+                    loop {
+                        tokio::select! {
+                            () = stop.cancelled() => return,
+                            change = changes.next() => {
+                                let (Some(inner), Some(scope)) = (weak.upgrade(), change) else { return; };
+                                Self { inner }.invalidate_scope(scope.as_ref());
+                            }
+                        }
+                    }
+                }));
+            }
             let pending = lock(&self.inner.sessions)
                 .sessions
                 .iter()
@@ -215,12 +233,19 @@ impl ProviderCacheWarmRuntime {
         {
             return;
         }
+        self.invalidate_scope(Some(&notice.scope));
+    }
+
+    fn invalidate_scope(&self, scope: Option<&WarmChangeScope>) {
+        let inner = &self.inner;
         // Record the mutated scope under the same mutex as `sessions` so a concurrent first-turn
         // cell creation cannot miss this notice, while preserving scope precision for unrelated
         // future sessions on this endpoint.
         let entries: Vec<(String, Arc<StdMutex<SessionWarmCell>>)> = {
             let mut state = lock(&inner.sessions);
-            state.invalidated_scopes.record(notice.scope.clone());
+            if let Some(scope) = scope {
+                state.invalidated_scopes.record(scope.clone());
+            }
             state
                 .sessions
                 .iter()
@@ -229,7 +254,7 @@ impl ProviderCacheWarmRuntime {
         };
         for (session_id, cell_ref) in entries {
             let mut cell = lock(&cell_ref);
-            if !cell.matches_notice(&notice.scope) {
+            if scope.is_some_and(|scope| !cell.matches_notice(scope)) {
                 continue;
             }
             if let Some((run, epoch, cancel)) = inner.invalidate_cached_policy(&mut cell) {
@@ -340,12 +365,16 @@ impl ProviderCacheWarmRuntime {
                 });
             }
             SessionEvent::TurnEnded { .. } => {
-                let at = machine_instant(inner.clock.as_ref());
+                let at = warm_instant(inner.clock.as_ref());
                 let lookup = inner.cell_for_run(session_id, run, |cell| {
                     inner.save_real_end(session_id, cell, managed_mode);
                     if managed_mode {
                         cell.disarm();
                         let epoch = cell.managed.turn_ended(at)?;
+                        if cell.resolved_model.is_some() {
+                            inner.schedule_cached(cell, session_id, epoch, at);
+                            return None;
+                        }
                         return Some((epoch, inner.replace_resolve_cancel(cell)));
                     }
                     if let Some(cadence) = inner.standalone_cadence {
@@ -353,7 +382,11 @@ impl ProviderCacheWarmRuntime {
                         let _ = inner.apply_standalone(
                             cell,
                             session_id,
-                            CacheWarmEvent::TurnEnded { at, cadence },
+                            CacheWarmEvent::TurnEnded {
+                                at,
+                                now: at,
+                                cadence,
+                            },
                         );
                     }
                     None
@@ -481,6 +514,7 @@ impl WarmInner {
         cell: &mut SessionWarmCell,
     ) -> Option<(WarmRun, u64, CancellationToken)> {
         cell.disarm();
+        cell.resolved_model = None;
         let outcome = cell.managed.request_policy_refresh();
         if outcome.cancel_submit_fence {
             cell.cancel_submit_fence();
@@ -525,6 +559,10 @@ fn machine_instant(clock: &dyn RuntimeClock) -> MonotonicInstant {
             .saturating_duration_since(ClockInstant::ZERO)
             .saturating_add(warm_history::HISTORY_WINDOW),
     )
+}
+
+fn warm_instant(clock: &dyn RuntimeClock) -> WarmInstant {
+    WarmInstant::new(machine_instant(clock), clock.utc_now().timestamp_millis())
 }
 
 #[cfg(test)]

@@ -2,7 +2,7 @@ use super::super::engine_evidence::{
     assert_fixture_attempt_ids_are_uuid_v7, witness_fixture_attempt_ids,
 };
 use super::super::{Statement, support::*};
-use router_clock::RuntimeClock;
+use router_clock::ClockNow;
 use workspace_model::central_mail::{
     AutomationState, CentralMailAnswer as Answer, CentralMailOperation as Operation,
     CentralMailRefusal as Refusal, CentralMailRequest, CentralMailResult as Result,
