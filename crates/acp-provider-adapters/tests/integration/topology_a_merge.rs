@@ -14,7 +14,7 @@ fn request(root: &Path) -> MergeRequest {
         profile_home: root.join("profile"),
         shared_app_data_dir: root.join("shared"),
         backup_dir: root.join("backup"),
-        operation_id: CHAT.parse().unwrap(),
+        operation_id: uuid::Uuid::from_u128(0x01890f2e7b4c7cc098c4000000000022),
         mode: MergeMode::Apply,
     }
 }
