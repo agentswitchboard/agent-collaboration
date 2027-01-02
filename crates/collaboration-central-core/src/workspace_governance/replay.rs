@@ -33,7 +33,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
     /// Commit one governance write and its retained answer in one batch.
     #[expect(
         clippy::too_many_arguments,
-        reason = "each caller declares its post-commit topic"
+        reason = "each caller declares its post-commit topics"
     )]
     pub(super) async fn commit_governance(
         &self,
@@ -43,10 +43,10 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
         answer: &impl Serialize,
         now: Timestamp,
         mut statements: Vec<GuardedStatement>,
-        topic: Option<central_link_protocol::LiveTopic>,
+        topics: central_link_protocol::LiveTopicSet,
     ) -> Result<(), StoreFailure> {
         statements.extend(retention_statements(operation, actor, digest, answer, now)?);
-        self.run_governance_batch(statements, topic).await?;
+        self.run_governance_batch(statements, topics).await?;
         #[cfg(feature = "test-support")]
         if self.execution.take_lost_reply(operation) {
             return Err(StoreFailure::AnswerLost);
@@ -59,7 +59,7 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
     pub(super) async fn run_governance_batch(
         &self,
         statements: Vec<GuardedStatement>,
-        topic: Option<central_link_protocol::LiveTopic>,
+        topics: central_link_protocol::LiveTopicSet,
     ) -> Result<(), StoreFailure> {
         match self
             .execution
@@ -68,19 +68,28 @@ impl<Host: CentralStore, Stores: WorkspaceStores> WorkspaceRuntime<Host, Stores>
                 statements,
                 alarm: AlarmUpdate::Unchanged,
             })
-            .await?
+            .await
         {
-            BatchOutcome::Applied { .. } => {
-                if let Some(topic) = topic {
+            Ok(BatchOutcome::Applied { .. }) => {
+                for topic in topics.topics() {
                     self.live_changes.mark_committed(topic);
                 }
                 Ok(())
             }
+            Err(StoreFailure::AnswerLost) => {
+                for topic in topics.topics() {
+                    self.live_changes.mark_committed(topic);
+                }
+                Err(StoreFailure::AnswerLost)
+            }
             // The organization turn serializes governance writes, so a moved
             // floor or a duplicate key means the snapshot is stale: no answer.
-            BatchOutcome::GuardFailed { .. }
-            | BatchOutcome::ConstraintViolated { .. }
-            | BatchOutcome::StatementRejected { .. } => Err(StoreFailure::Unavailable),
+            Ok(
+                BatchOutcome::GuardFailed { .. }
+                | BatchOutcome::ConstraintViolated { .. }
+                | BatchOutcome::StatementRejected { .. },
+            ) => Err(StoreFailure::Unavailable),
+            Err(error) => Err(error),
         }
     }
 }
