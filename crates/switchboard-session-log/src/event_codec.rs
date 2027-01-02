@@ -72,6 +72,9 @@ pub enum SessionLogEventPayload {
     Command { command: CommandEvent },
     /// The Router's own title for the session (R75): its one lasting owner.
     TitleChanged { title: String },
+    AccountStateChanged {
+        payload: Box<switchboard_session_payloads::session_account::AccountStateChangedPayload>,
+    },
     /// A new session forked from this one (R76): its Router-made key and history, and the
     /// user message it was cut at, if any.
     Forked {
@@ -104,6 +107,7 @@ impl SessionLogEventPayload {
             Self::Refilled { .. } => "refilled",
             Self::Command { .. } => "command",
             Self::TitleChanged { .. } => "titleChanged",
+            Self::AccountStateChanged { .. } => "accountStateChanged",
             Self::Forked { .. } => "forked",
         }
     }
@@ -151,7 +155,10 @@ impl SessionLogEventPayload {
                         ..
                     },
             } => Some(turn_id),
-            Self::Command { .. } | Self::TitleChanged { .. } | Self::Forked { .. } => None,
+            Self::Command { .. }
+            | Self::AccountStateChanged { .. }
+            | Self::TitleChanged { .. }
+            | Self::Forked { .. } => None,
         }
     }
 

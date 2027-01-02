@@ -156,6 +156,7 @@ impl MemberWriter<'_> {
                     .map_err(SessionLogStoreError::from_sqlx)?;
                 self.hit(SessionLogFaultPoint::ViewUpdated);
             }
+            Payload::AccountStateChanged { .. } => {}
             Payload::Command { .. } | Payload::TitleChanged { .. } | Payload::Forked { .. } => {
                 crate::command_projection::apply_command_indexes(
                     self.connection,

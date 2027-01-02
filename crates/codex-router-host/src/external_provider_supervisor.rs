@@ -67,7 +67,6 @@ use crate::provider_operation_settlement::{ProviderOperationCompletion, provider
 #[cfg(test)]
 use collaboration_contracts::ProviderConversationBackend;
 use collaboration_contracts::ProviderConversationFuture;
-#[cfg(any(test, feature = "test-support", feature = "runtime-test-support"))]
 use collaboration_protocol::EndpointRef;
 #[cfg(test)]
 use collaboration_protocol::{
@@ -84,7 +83,6 @@ use collaboration_protocol::{
 };
 #[cfg(test)]
 pub(crate) use provider_settings_control::{failure as settings_failure, setting_outcome_unknown};
-#[cfg(any(test, feature = "test-support", feature = "runtime-test-support"))]
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -126,10 +124,15 @@ struct HostServices {
     approvals: harness_connection::ApprovalInstaller,
     #[cfg(test)]
     fixture_store: Arc<Mutex<switchboard_session_store::ProviderOperationStore>>,
-    #[cfg(any(test, feature = "test-support", feature = "runtime-test-support"))]
     pools: HashMap<EndpointRef, Arc<std::sync::OnceLock<Arc<account_doors::ManagedDoors>>>>,
 }
 impl HostSupervisor {
+    pub(crate) fn session_pool(
+        &self,
+        endpoint: &EndpointRef,
+    ) -> Option<&Arc<codex_router_antigravity_pool::AntigravityAccountPool>> {
+        Some(self.services.pools.get(endpoint)?.get()?.pool())
+    }
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn enable_unregistered_create_for_test(&self) {
         self.allow_unregistered_create_for_test

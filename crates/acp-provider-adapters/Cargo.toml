@@ -25,6 +25,9 @@ workspace = true
 test-support = []
 
 [dependencies]
+sha2.workspace = true
+router-clock.workspace = true
+switchboard-session-account-switch.workspace = true
 chrono = { workspace = true, features = ["serde"] }
 prost = "0.14.4"
 sqlx = { workspace = true, features = ["sqlite"] }
@@ -37,12 +40,13 @@ serde_json.workspace = true
 serde.workspace = true
 url = "2.5.8"
 tokio.workspace = true
+tokio-util.workspace = true
 tracing.workspace = true
 vendor-protocol.workspace = true
 
 [dev-dependencies]
+router-clock = { workspace = true, features = ["test-support"] }
 hex = "0.4.3"
 acp-client-runtime = { path = "../acp-client-runtime", version = "0.1.114", features = ["test-support"] }
 codex-router-test-support = { path = "../codex-router-test-support", version = "0.1.4", default-features = false }
 tempfile = "3.27.0"
-tokio-util.workspace = true

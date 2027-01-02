@@ -432,6 +432,7 @@ async fn shutdown_releases_the_live_attachment_and_agent_output_watch() {
         assert!(runtime.session_commands.is_none());
         let commands = compose_session_commands(CommandInputs {
             providers: CommandProviders {
+                accounts: None,
                 supervisor: runtime.external_provider_supervisor.clone().unwrap(),
                 hub: hub.clone(),
                 delivery: runtime.provider_delivery_route.clone().unwrap(),

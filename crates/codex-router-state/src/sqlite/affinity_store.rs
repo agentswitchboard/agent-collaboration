@@ -74,7 +74,11 @@ impl AsyncSqliteStateStore {
              ON CONFLICT(provider, session_id) DO UPDATE SET
                account_id = excluded.account_id,
                last_seen_unix_seconds = excluded.last_seen_unix_seconds,
-               pin_version = excluded.pin_version",
+               pin_version = excluded.pin_version
+             WHERE session_account_affinities.pin_version <= excluded.pin_version
+               AND (session_account_affinities.manual_pin = 0 OR
+                    (session_account_affinities.account_id = excluded.account_id
+                     AND session_account_affinities.pin_version = excluded.pin_version))",
         )
         .bind(affinity.provider().as_str())
         .bind(affinity.session_id())
@@ -85,6 +89,52 @@ impl AsyncSqliteStateStore {
         .await
         .map_err(sqlx_error)?;
         Ok(())
+    }
+
+    /// Replace the pin and advance its generation even if an older write is still queued.
+    pub async fn force_rebind_session_account_affinity(
+        &self,
+        provider: Provider,
+        session_id: &str,
+        account: &AccountId,
+        picked_at: u64,
+    ) -> Result<Option<SessionAccountAffinity>, StateStoreError> {
+        let version = sqlx::query_scalar::<_, i64>(
+            "INSERT INTO session_account_affinities
+             (provider, session_id, account_id, last_seen_unix_seconds, pin_version,
+              manual_pin, manual_pin_set_at_unix_seconds)
+             SELECT ?1, ?2, ?3, ?4, 1, 1, ?4 FROM accounts
+             WHERE account_id = ?3 AND provider = ?1
+             ON CONFLICT(provider, session_id) DO UPDATE SET
+                 account_id = excluded.account_id,
+                 last_seen_unix_seconds = excluded.last_seen_unix_seconds,
+                 pin_version = session_account_affinities.pin_version + 1,
+                 manual_pin = 1,
+                 manual_pin_set_at_unix_seconds = excluded.manual_pin_set_at_unix_seconds
+             WHERE session_account_affinities.pin_version BETWEEN 0 AND 9223372036854775806
+             RETURNING pin_version",
+        )
+        .bind(provider.as_str())
+        .bind(session_id)
+        .bind(account.as_str())
+        .bind(u64_to_i64(picked_at)?)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(sqlx_error)?;
+        let Some(version) = version else {
+            return Ok(None);
+        };
+        Ok(SessionAccountAffinity::with_pin_state(
+            provider,
+            session_id,
+            Some(account.clone()),
+            u64::try_from(version).map_err(|_| StateStoreError::CorruptSessionAccountAffinity {
+                session_id: session_id.to_owned(),
+                field: "pin_version",
+            })?,
+            picked_at,
+        )
+        .mark_manual(picked_at))
     }
 
     /// Compare-and-sets one session pin from its observed account and version.
@@ -155,10 +205,10 @@ impl AsyncSqliteStateStore {
                            AND (
                                (?7 IS NULL AND (
                                    observed.account_id IS NULL
-                                   OR (?4 >= ?8 AND observed.last_seen_unix_seconds <= ?4 - ?8)
+                                   OR (observed.manual_pin = 0 AND ?4 >= ?8 AND observed.last_seen_unix_seconds <= ?4 - ?8)
                                ))
                                OR (?7 IS NOT NULL AND observed.account_id = ?7
-                                   AND (?4 < ?8 OR observed.last_seen_unix_seconds > ?4 - ?8))
+                                   AND (observed.manual_pin = 1 OR ?4 < ?8 OR observed.last_seen_unix_seconds > ?4 - ?8))
                            )
                     )
               )
@@ -168,17 +218,19 @@ impl AsyncSqliteStateStore {
                      session_account_affinities.last_seen_unix_seconds,
                      excluded.last_seen_unix_seconds
                  ),
-                 pin_version = excluded.pin_version
+                 pin_version = excluded.pin_version,
+                 manual_pin = CASE WHEN ?3 IS NULL THEN 0 ELSE manual_pin END,
+                 manual_pin_set_at_unix_seconds = CASE WHEN ?3 IS NULL THEN NULL ELSE manual_pin_set_at_unix_seconds END
              WHERE session_account_affinities.pin_version = ?6
                AND (
                    (?7 IS NULL AND (
                        session_account_affinities.account_id IS NULL
-                       OR (?4 >= ?8
+                       OR (session_account_affinities.manual_pin = 0 AND ?4 >= ?8
                            AND session_account_affinities.last_seen_unix_seconds <= ?4 - ?8)
                    ))
                    OR (?7 IS NOT NULL
                        AND session_account_affinities.account_id = ?7
-                       AND (?4 < ?8
+                       AND (session_account_affinities.manual_pin = 1 OR ?4 < ?8
                            OR session_account_affinities.last_seen_unix_seconds > ?4 - ?8))
                )",
             affinity.provider().as_str(),
@@ -204,7 +256,8 @@ impl AsyncSqliteStateStore {
         session_id: &str,
     ) -> Result<Option<SessionAccountAffinity>, StateStoreError> {
         let row = sqlx::query(
-            "SELECT provider, session_id, account_id, last_seen_unix_seconds, pin_version
+            "SELECT provider, session_id, account_id, last_seen_unix_seconds, pin_version,
+                    manual_pin, manual_pin_set_at_unix_seconds
                FROM session_account_affinities
               WHERE provider = ?1 AND session_id = ?2",
         )
@@ -215,13 +268,27 @@ impl AsyncSqliteStateStore {
         .map_err(sqlx_error)?;
 
         row.map(|row| {
-            parse_session_account_affinity_row(
+            let affinity = parse_session_account_affinity_row(
                 row.get::<String, _>(0),
                 row.get::<String, _>(1),
                 row.get::<Option<String>, _>(2),
                 row.get::<i64, _>(3),
                 row.get::<i64, _>(4),
-            )
+            )?;
+            let corrupt = || StateStoreError::CorruptSessionAccountAffinity {
+                session_id: session_id.to_owned(),
+                field: "manual_pin",
+            };
+            match (
+                row.try_get::<i64, _>(5).map_err(|_| corrupt())?,
+                row.try_get::<Option<i64>, _>(6).map_err(|_| corrupt())?,
+            ) {
+                (0, None) => Ok(affinity),
+                (1, Some(at)) => affinity
+                    .mark_manual(u64::try_from(at).map_err(|_| corrupt())?)
+                    .ok_or_else(corrupt),
+                _ => Err(corrupt()),
+            }
         })
         .transpose()
     }
@@ -233,7 +300,7 @@ impl AsyncSqliteStateStore {
     ) -> Result<(), StateStoreError> {
         sqlx::query(
             "DELETE FROM session_account_affinities
-              WHERE last_seen_unix_seconds < ?1",
+              WHERE manual_pin = 0 AND last_seen_unix_seconds < ?1",
         )
         .bind(u64_to_i64(cutoff_unix_seconds)?)
         .execute(&self.pool)

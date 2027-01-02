@@ -102,6 +102,19 @@ impl CollaborationRuntime {
         );
         #[cfg(test)]
         operator_stop::hold_save_if_requested(&session_log_lifecycle, &session_log, &shutdown);
+        let proxy_claude = router_proxy_endpoint.is_some_and(|endpoint| {
+            provider_launches.iter().any(|startup| {
+                matches!(
+                    startup,
+                    crate::ExternalProviderStartup::Launch(binding)
+                        if binding.provider() == collaboration_protocol::ProviderKind::ClaudeCode
+                            && binding.launch.environment.iter().any(|(name, value)| {
+                                name == "ANTHROPIC_BASE_URL"
+                                    && value == &format!("http://{endpoint}/anthropic")
+                            })
+                )
+            })
+        });
         let startup = crate::provider_startup_composition::compose_provider_startup(
             provider_launches,
             std::sync::Arc::clone(&session_log),
@@ -352,6 +365,7 @@ impl CollaborationRuntime {
             worker_clock.clone(),
             HostMessageInventory {
                 codex_create_adapter,
+                proxy_claude,
                 registration: registration.clone(),
                 codex_home: inputs.codex_home.clone(),
                 unmaterialized_threads: unmaterialized_threads.clone(),

@@ -295,7 +295,7 @@ impl CommandRefusalCode {
 wire_string_enum! {
     #[derive(Copy)]
     pub enum WaitingReason {
-        TurnRunning, StopSettling, RecordingBehind, CentralUnavailable, TextUnreadable,
+        TurnRunning, StopSettling, AccountSwitching, RecordingBehind, CentralUnavailable, TextUnreadable,
         Stopped, SessionClosed, Restarted, AgentGone, ConfirmNeeded, BehindHeld,
         ContentUnsupported, TextDamaged, SenderMayNotDrive, MayHaveBeenSent,
     }
@@ -313,6 +313,7 @@ impl WaitingReason {
     pub const fn kind(self) -> WaitingReasonKind {
         match self {
             Self::TurnRunning
+            | Self::AccountSwitching
             | Self::StopSettling
             | Self::RecordingBehind
             | Self::CentralUnavailable

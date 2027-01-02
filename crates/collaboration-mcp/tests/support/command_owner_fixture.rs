@@ -93,6 +93,8 @@ impl CommandAgentPort for AgentWithRunningTurn {
                 ActionAvailability::No(reason)
             };
             Some(SessionCapabilities {
+                current_account_label: None,
+                account_switch_supported: None,
                 agent_program: self.program,
                 agent_version: None,
                 working_directory: (self.program != AgentProgram::Codex).then(|| "/work".into()),
@@ -245,6 +247,7 @@ impl CommandAgentPort for AgentWithRunningTurn {
     ) -> PortCall<'call, Option<AgentLiveState>> {
         Box::pin(async {
             Some(AgentLiveState {
+                turn_stalled_on_quota: false,
                 last_ended: None,
                 loaded: true,
                 turn: AgentTurn::Running("turn-running".parse::<TurnId>().ok()?),

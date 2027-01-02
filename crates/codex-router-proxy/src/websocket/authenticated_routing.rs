@@ -214,6 +214,15 @@ where
                             selected.account_id().clone(),
                             resolved.credential_generation(),
                         )
+                        .with_session_id(
+                            selection_request
+                                .header_value("session-id")
+                                .filter(|value| !value.is_empty())
+                                .map(str::to_owned),
+                        )
+                        .with_manual_pin_active(
+                            selected.selection_reason() == "manual_session_affinity",
+                        )
                         .with_credit_backed_at_selection(selected.credit_backed_at_selection())
                         .with_active_reservation_guard(selected.active_reservation_guard().cloned())
                         .with_session_affinity_activity_handle(
@@ -446,6 +455,15 @@ where
                             affinity_secret,
                             selected.account_id().clone(),
                             resolved.credential_generation(),
+                        )
+                        .with_session_id(
+                            selection_request
+                                .header_value("session-id")
+                                .filter(|value| !value.is_empty())
+                                .map(str::to_owned),
+                        )
+                        .with_manual_pin_active(
+                            selected.selection_reason() == "manual_session_affinity",
                         )
                         .with_credit_backed_at_selection(selected.credit_backed_at_selection())
                         .with_active_reservation_guard(selected.active_reservation_guard().cloned())

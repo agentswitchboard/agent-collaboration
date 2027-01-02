@@ -117,11 +117,20 @@ impl ExternalProviderSupervisor {
             {
                 return Ok(existing);
             }
-            let turn = match backend.free_session_load_turn(&target) {
+            let before = backend.live_owner(&target);
+            backend
+                .inner
+                .store
+                .wait_for_account(&target)
+                .await
+                .map_err(|_| {
+                    super::unavailable_failure(request.operation_id.clone(), Some(target.clone()))
+                })?;
+            let turn = match backend.free_session_load_turn(&target, before) {
                 Ok(turn) => turn,
                 Err(running) => {
                     return backend
-                        .join_running_load(running, request.operation_id, target, RestoreVia::Load)
+                        .join_load(running, request.operation_id, target, RestoreVia::Load)
                         .await;
                 }
             };

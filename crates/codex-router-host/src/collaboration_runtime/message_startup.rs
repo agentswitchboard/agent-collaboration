@@ -42,6 +42,7 @@ pub(super) struct HostMessageInventory {
     pub(super) native_prompts: collaboration_runtime::NativeScheduledPromptRunner,
     pub(super) codex_create_adapter:
         Option<Arc<super::managed_codex_composition::CodexCreateAdapter>>,
+    pub(super) proxy_claude: bool,
     pub(super) codex_home: PathBuf,
     pub(super) registration: super::managed_codex_composition::RegistrationSlot,
     pub(super) unmaterialized_threads: Arc<collaboration_runtime::UnmaterializedThreadHolder>,
@@ -131,7 +132,7 @@ pub(super) async fn start_message_services(
     let directory = Arc::new(
         CombinedRecipientSessionDirectory::new(RecipientSessionSources {
             codex: Arc::new(CodexSessionInventory::new(
-                inventories.codex_home,
+                inventories.codex_home.clone(),
                 inventories.unmaterialized_threads.clone(),
                 inventories.native_gate,
             )),
@@ -364,6 +365,15 @@ pub(super) async fn start_message_services(
     let _notice_store_installed = notice_credentials.set(Arc::clone(&credentials_store));
     let command_providers = inventories.provider_hub.and_then(|hub| {
         Some(super::session_command_composition::CommandProviders {
+            accounts: Some(
+                switchboard_session_command_service::AccountSwitchRuntime::new(
+                    router_root.clone(),
+                    inventories.codex_home.clone(),
+                    inventories.proxy_claude,
+                    provider_store_for_warm.clone()?,
+                )
+                .with_hub(hub.clone()),
+            ),
             supervisor: inventories.provider_supervisor.clone()?,
             hub,
             delivery: inventories.provider_delivery.clone()?,

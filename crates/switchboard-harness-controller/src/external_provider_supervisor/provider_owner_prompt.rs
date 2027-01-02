@@ -122,6 +122,14 @@ impl ExternalProviderSupervisor {
                     acceptance: None,
                 });
             }
+            backend
+                .inner
+                .store
+                .wait_for_account(&target)
+                .await
+                .map_err(|_| {
+                    super::unavailable_failure(request.operation_id.clone(), Some(target.clone()))
+                })?;
             if named_turn.is_none() {
                 backend.refuse_steer_without_run(&request).await?;
                 if let Some(loader) = backend.loader_before_prompt(&request) {

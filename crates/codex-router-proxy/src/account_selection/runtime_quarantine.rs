@@ -9,6 +9,7 @@ const RUNTIME_QUOTA_EXHAUSTION_MAX_AGE_SECONDS: u64 = 300;
 impl RuntimeQuotaExhaustion {
     pub(super) fn new(account_id: AccountId, observed_unix_seconds: u64) -> Self {
         Self {
+            seq: super::EXHAUSTION_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1,
             account_id,
             expires_unix_seconds: observed_unix_seconds
                 .saturating_add(RUNTIME_QUOTA_EXHAUSTION_MAX_AGE_SECONDS),

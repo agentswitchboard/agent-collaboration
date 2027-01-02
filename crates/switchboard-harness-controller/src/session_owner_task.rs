@@ -444,6 +444,7 @@ type LifecycleObserverFn = Arc<dyn Fn(OwnerApprovalLifecycleEvent) + Send + Sync
 
 /// A caller is never told an outcome before a reader can see the state that produced it.
 pub struct SessionOwnerTask {
+    retirement: CancellationToken,
     machine: SessionOwnerMachine,
     commands: Arc<Mutex<CommandOrder>>,
     completion_port: OwnerCompletionPort,
@@ -468,6 +469,7 @@ impl SessionOwnerTask {
         };
         let (snapshots, snapshot_rx) = watch::channel(machine.snapshot());
         let task = Self {
+            retirement: CancellationToken::new(),
             machine,
             commands: commands.clone(),
             completion_port: completion_port.clone(),
@@ -486,6 +488,9 @@ impl SessionOwnerTask {
         (task, handle)
     }
 
+    pub(crate) fn retirement(&self) -> CancellationToken {
+        self.retirement.clone()
+    }
     #[must_use]
     pub(crate) fn with_lifecycle_observer(
         mut self,
@@ -517,6 +522,7 @@ impl SessionOwnerTask {
             let clock = Arc::clone(&self.clock);
             tokio::select! {
                 biased;
+                () = self.retirement.cancelled()=>return Ok(()),
                 () = shutdown.cancelled() => return Ok(()),
                 () = intake_ended.cancelled() => {
                     self.completions.close();
