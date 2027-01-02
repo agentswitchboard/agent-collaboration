@@ -13,6 +13,28 @@ fn session_ref(label: &str) -> SessionRef {
 }
 
 #[test]
+fn codex_requires_authority_for_bypass_and_unknown_modes() {
+    assert_eq!(full_access_mode(ProviderKind::Codex), None);
+    for mode in [
+        "full-access",
+        "danger-full-access",
+        "never",
+        "new-unrecognized-mode",
+    ] {
+        assert!(is_full_access_mode(ProviderKind::Codex, mode));
+    }
+    for mode in [
+        "read-only",
+        "workspace-write",
+        "on-request",
+        "default",
+        "plan",
+    ] {
+        assert!(!is_full_access_mode(ProviderKind::Codex, mode));
+    }
+}
+
+#[test]
 fn d76_requires_owner_socket_and_configured_owner_for_human_and_full_access() {
     let owner_id = HumanId::try_from("mac-owner".to_owned()).expect("owner id");
     let other_human_id = HumanId::try_from("other-human".to_owned()).expect("other human");

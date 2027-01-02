@@ -387,6 +387,7 @@ impl ProviderOperationStore {
             resume.requested_effort,
             resume.work_roots_json,
             resume.scratch_folder,
+            resume.empty_unprompted,
             record.antigravity_account_id.map(|id| id.to_string()),
             attachment,
             launch,

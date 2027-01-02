@@ -21,10 +21,12 @@ use crate::read_ticket_fixture::{MACHINE, ReadTicketFixture, v7};
 
 /// The agent behind the session: a turn is always running.
 struct AgentWithRunningTurn {
+    restore_error: Option<RestoreOutcome>,
     refusal: Option<switchboard_session_payloads::CommandRefusalCode>,
     gate: Arc<switchboard_session_read_service::RevocationGate>,
     program: switchboard_session_calls::session_client::AgentProgram,
     loaded: std::sync::atomic::AtomicBool,
+    choices: Mutex<switchboard_session_calls::session_client::SessionChoices>,
 }
 
 impl switchboard_session_ports::SessionFileSearch for AgentWithRunningTurn {
@@ -62,11 +64,10 @@ impl CommandAgentPort for AgentWithRunningTurn {
         person.as_str() == crate::read_ticket_fixture::OWNER
     }
 
-    fn is_codex_session(&self, _: &SessionLogKey) -> bool {
-        self.program == switchboard_session_payloads::session_client::AgentProgram::Codex
-    }
     fn needs_approval(&self, _: &SessionLogKey, mode: &str) -> bool {
         mode == "bypassPermissions"
+            || (self.program == switchboard_session_calls::session_client::AgentProgram::Codex
+                && !matches!(mode, "default" | "plan"))
     }
 
     fn capabilities_for_client<'a>(
@@ -78,15 +79,17 @@ impl CommandAgentPort for AgentWithRunningTurn {
     ) -> PortCall<'a, Option<switchboard_session_calls::session_client::SessionCapabilities>> {
         use switchboard_session_calls::session_client::*;
         Box::pin(async move {
-            let can = |owner_only: bool, needs_open: bool| {
+            let loaded = self.loaded.load(std::sync::atomic::Ordering::Acquire);
+            let codex = self.program == AgentProgram::Codex;
+            let can = |owner_only: bool, needs_open: bool, needs_live: bool| {
                 let reason = if !driver {
                     ActionReason::NotDriver
                 } else if owner_only && !owner {
                     ActionReason::NotOwner
-                } else if self.program == AgentProgram::Codex {
-                    ActionReason::RouterNotConnected
                 } else if needs_open && !open {
                     ActionReason::NotOpen
+                } else if codex && needs_live && !loaded {
+                    ActionReason::NotLoaded
                 } else {
                     return ActionAvailability::Yes(Confirmed);
                 };
@@ -97,33 +100,67 @@ impl CommandAgentPort for AgentWithRunningTurn {
                 account_switch_supported: None,
                 agent_program: self.program,
                 agent_version: None,
-                working_directory: (self.program != AgentProgram::Codex).then(|| "/work".into()),
-                state: if self.loaded.load(std::sync::atomic::Ordering::Acquire) {
+                working_directory: Some("/work".into()),
+                state: if loaded {
                     AgentLoadState::Loaded
                 } else {
                     AgentLoadState::NotLoaded
                 },
-                current: SessionChoices {
-                    mode: Some("plan".into()),
-                    ..Default::default()
+                current: self
+                    .choices
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .clone(),
+                models: if codex && loaded {
+                    ["first", "second"]
+                        .into_iter()
+                        .map(|id| AgentModel {
+                            id: id.into(),
+                            name: id.into(),
+                            efforts: vec![if id == "first" { "low" } else { "high" }.into()],
+                        })
+                        .collect()
+                } else {
+                    vec![]
                 },
-                models: vec![],
-                modes: vec![],
+                modes: if codex && loaded {
+                    ["default", "plan"]
+                        .into_iter()
+                        .map(|id| AgentMode {
+                            id: id.into(),
+                            name: id.into(),
+                            requires_full_access_approval: false,
+                        })
+                        .collect()
+                } else {
+                    vec![]
+                },
                 skills: vec![],
                 commands: vec![],
                 skills_note: None,
                 attachments: AttachmentLimits {
-                    media_types: vec!["image/png".into()],
+                    media_types: if codex {
+                        if loaded {
+                            ["image/png", "image/jpeg", "image/gif", "image/webp"]
+                                .into_iter()
+                                .map(String::from)
+                                .collect()
+                        } else {
+                            vec![]
+                        }
+                    } else {
+                        vec!["image/png".into()]
+                    },
                     max_bytes: switchboard_session_payloads::session_client::MAX_ATTACHMENT_BYTES,
-                    measured: self.program == AgentProgram::Claude,
+                    measured: self.program == AgentProgram::Claude || (codex && loaded),
                     max_count: 32,
                 },
                 can: SessionActions {
-                    change_settings: can(true, true),
-                    fork: can(true, false),
-                    compact: can(false, true),
-                    attach: can(false, true),
-                    find_files: can(true, false),
+                    change_settings: can(true, true, false),
+                    fork: can(true, false, true),
+                    compact: can(false, true, true),
+                    attach: can(false, true, true),
+                    find_files: can(true, false, false),
                 },
             })
         })
@@ -135,9 +172,6 @@ impl CommandAgentPort for AgentWithRunningTurn {
                 == Some(switchboard_session_payloads::CommandRefusalCode::RecordingBehind)
             {
                 SessionFolder::StoreUnavailable
-            } else if self.program == switchboard_session_calls::session_client::AgentProgram::Codex
-            {
-                SessionFolder::Missing
             } else {
                 SessionFolder::Available("/work".into())
             }
@@ -160,6 +194,29 @@ impl CommandAgentPort for AgentWithRunningTurn {
     > {
         use switchboard_session_calls::session_client::*;
         Box::pin(async move {
+            if self.program == AgentProgram::Codex {
+                assert!(self.loaded.load(std::sync::atomic::Ordering::Acquire));
+                let mut choices = self.choices.lock().unwrap_or_else(PoisonError::into_inner);
+                match setting {
+                    ClientSetting::Model if value == "second" => {
+                        choices.model = Some(value);
+                        choices.effort = None;
+                    }
+                    ClientSetting::Effort if value == "high" => {
+                        assert_eq!(expected_model.as_deref(), Some("second"));
+                        choices.effort = Some(value);
+                    }
+                    ClientSetting::Mode if value == "plan" => choices.mode = Some(value),
+                    _ => {
+                        return Err(SettingRefusal {
+                            setting,
+                            reason: SettingReason::NotOffered,
+                            detail: "Setting value is not offered for this session.".into(),
+                        });
+                    }
+                }
+                return Ok(choices.clone());
+            }
             match setting {
                 ClientSetting::Model => {
                     if value == "revoke" {
@@ -287,10 +344,13 @@ impl CommandAgentPort for AgentWithRunningTurn {
         _session: &'call SessionLogKey,
     ) -> PortCall<'call, RestoreOutcome> {
         Box::pin(async move {
+            if let Some(reason) = &self.restore_error {
+                return reason.clone();
+            }
             if !self.loaded.swap(true, std::sync::atomic::Ordering::AcqRel) {
                 RestoreOutcome::Restored
             } else {
-                RestoreOutcome::Lost
+                RestoreOutcome::Lost { detail: None }
             }
         })
     }
@@ -364,6 +424,7 @@ pub(crate) fn command_owner(
         switchboard_session_calls::session_client::AgentProgram::Claude,
         true,
         None,
+        None,
     )
 }
 
@@ -373,6 +434,7 @@ pub(crate) fn command_owner_for(
     central: Arc<CentralTitles>,
     program: switchboard_session_calls::session_client::AgentProgram,
     loaded: bool,
+    restore_error: Option<RestoreOutcome>,
     refusal: Option<switchboard_session_payloads::CommandRefusalCode>,
 ) -> SessionCommandService {
     SessionCommandService::new(CommandServiceParts {
@@ -383,7 +445,19 @@ pub(crate) fn command_owner_for(
             refusal,
             gate: Arc::clone(feed.gate.gate()),
             program,
+            restore_error,
             loaded: std::sync::atomic::AtomicBool::new(loaded),
+            choices: Mutex::new(switchboard_session_calls::session_client::SessionChoices {
+                mode: Some(
+                    if program == switchboard_session_calls::session_client::AgentProgram::Codex {
+                        "default"
+                    } else {
+                        "plan"
+                    }
+                    .into(),
+                ),
+                ..Default::default()
+            }),
         }),
         central,
         clock: feed.clock.clone(),

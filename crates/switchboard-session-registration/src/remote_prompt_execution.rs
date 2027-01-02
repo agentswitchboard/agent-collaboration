@@ -353,8 +353,8 @@ impl RemoteSessionRuntime {
             &workspace_ids::CentralSessionId,
         )>,
     ) -> Answer {
-        if !self.harness.load(input.target.clone()).await {
-            return Answer::Failed("Could not load the target session".into());
+        if let Err(reason) = self.harness.load(input.target.clone()).await {
+            return Answer::Failed(reason);
         }
         let operation = input.operation_id.clone();
         let target = input.target.clone();

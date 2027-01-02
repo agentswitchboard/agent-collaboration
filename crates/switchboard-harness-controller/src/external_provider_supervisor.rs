@@ -3,6 +3,7 @@
 pub mod account_doors;
 mod binding_reconciliation;
 pub mod harness_connection;
+pub mod local_protocol_connection;
 mod managed_door_saves;
 pub use managed_door_saves::ManagedDoorSaves;
 #[cfg(any(test, feature = "test-support"))]
@@ -77,9 +78,17 @@ pub mod provider_session_scratch;
 pub(crate) mod provider_session_scratch;
 pub use provider_session_scratch::PrepareProviderScratch;
 mod client_settings;
+#[path = "external_provider_supervisor/delivery_restore/load_session.rs"]
+pub mod load_session;
 pub mod provider_settings_control;
 pub mod restore_failure_text;
+#[path = "external_provider_supervisor/delivery_restore/restore_outcome.rs"]
+pub mod restore_outcome;
 mod session_client;
+#[path = "external_provider_supervisor/delivery_restore/sleeping_recipient.rs"]
+pub mod sleeping_recipient;
+#[path = "external_provider_supervisor/delivery_restore/terminal_ownership.rs"]
+pub mod terminal_ownership;
 #[cfg(any(test, feature = "test-support"))]
 pub use provider_settings_control::snapshot_settings;
 #[cfg(any(test, feature = "test-support"))]
@@ -164,6 +173,7 @@ test_visible! {
             std::sync::OnceLock<Arc<dyn provider_prompt_session_load::PromptSessionLoader>>,
         pub(crate) prompts_before_load: prompts_before_load::PromptsBeforeLoad,
         pub(crate) side_questions: side_questions::Questions,
+        sleeping_sessions: sleeping_recipient::SleepingSessionLoader,
         pub(crate) session_load_turns: session_load_turns::SessionLoadTurns,
         pub(crate) prepare_scratch: Option<PrepareProviderScratch>,
         pub(crate) latest_catalogs: Arc<StdMutex<HashMap<EndpointRef, provider_session_machines::ProviderSettingsCatalog>>>,

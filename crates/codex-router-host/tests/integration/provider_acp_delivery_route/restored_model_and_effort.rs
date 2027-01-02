@@ -139,10 +139,20 @@ async fn check_restore(
     let silent = changes
         .iter()
         .any(|(_, _, reply)| matches!(reply, Answer::Silent));
-    if opening == Opening::SlowLoad || silent {
+    if silent {
         script = script.wait_for_socket_signal(&gate_path);
     }
-    script = script.respond("open", catalog("default", "high"));
+    script = if opening == Opening::SlowLoad {
+        // UW-25. The socket gate rejects any request during the wait, so
+        // capture the retry before holding its answer until second 25.
+        script
+            .expect_request("retry", method, session.clone())
+            .respond_error_saying("open", -32603, "Session was closed while loading")
+            .wait_for_socket_signal(&gate_path)
+            .respond("retry", catalog("default", "high"))
+    } else {
+        script.respond("open", catalog("default", "high"))
+    };
     for (id, value, answer) in changes {
         script = script.expect_request(
             id,
@@ -205,21 +215,32 @@ async fn check_restore(
     }
     let mut held = None;
     let advances: &[u64] = if opening == Opening::SlowLoad {
-        &[25, 6, 6]
+        let start = clock.monotonic_now();
+        let silence = Duration::from_secs(10);
+        clock
+            .not_due_check_now(start.after(Duration::from_secs(30)))
+            .await;
+        clock.not_due_check_now(start.after(silence)).await;
+        clock.advance(silence).expect("trigger the silent retry");
+        &[15, 6, 6]
     } else if silent {
         // Start the setting a second after the load so their deadlines cannot tie.
         &[1, 30]
     } else {
         &[]
     };
-    for &seconds in advances {
+    for (stage, &seconds) in advances.iter().enumerate() {
         let arrived = tokio::select! {
             connected = gate.accept() => connected.expect("gated request").0,
             result = host.wait(wait(load.clone())) => panic!("restore ended before the next request {result:?}"),
         };
-        clock
-            .not_due_check_now(clock.monotonic_now().after(Duration::from_secs(30)))
-            .await;
+        // A retry shares the original deadline. Only a new setting starts
+        // a fresh 30-second wait.
+        if opening != Opening::SlowLoad || stage != 0 {
+            clock
+                .not_due_check_now(clock.monotonic_now().after(Duration::from_secs(30)))
+                .await;
+        }
         clock
             .advance(Duration::from_secs(seconds))
             .expect("advance one stage");

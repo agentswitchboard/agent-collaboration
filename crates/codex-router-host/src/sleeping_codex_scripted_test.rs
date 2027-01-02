@@ -395,7 +395,6 @@ impl Fixture {
         let target = mail_target(MACHINE);
         RexBindingRegistrar {
             services: services.clone(),
-            enabled: true,
         }
         .bind(RexBindRequest {
             session: target.clone(),

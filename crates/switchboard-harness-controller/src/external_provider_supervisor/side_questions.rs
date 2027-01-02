@@ -8,7 +8,7 @@ use std::{
     sync::{Arc, Mutex, OnceLock, PoisonError},
     time::Duration,
 };
-use switchboard_harness_contracts::{ForkOpening, HarnessSessionId, OpenSetup};
+use switchboard_harness_contracts::{ForkOpening, HarnessSessionId, OpenAccess, OpenSetup};
 use switchboard_session_payloads::side_question::{
     SideQuestionAction as Action, SideQuestionFailureReason as Failure,
     SideQuestionRefusalReason as Refusal, SideQuestionReply as Reply,
@@ -302,6 +302,7 @@ impl ExternalProviderSupervisor {
             mode: "plan".into(),
             setup: OpenSetup {
                 cwd: String::from(record.working_directory).into(),
+                requested_access: Some(OpenAccess::WriteRestricted),
                 work_roots: Default::default(),
                 scratch_folder: None,
                 mcp_session_auth: None,

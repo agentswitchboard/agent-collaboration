@@ -309,6 +309,7 @@ async fn resume_cannot_offer_a_held_move_before_the_reader_is_installed() {
     binding
         .open(
             OpenRequest::Restore {
+                recreate_if_empty: false,
                 owner,
                 run,
                 setup,

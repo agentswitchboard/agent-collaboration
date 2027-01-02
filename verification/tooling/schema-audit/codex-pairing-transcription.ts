@@ -9,7 +9,7 @@
  * not define fails the transcription; it never falls back to a guess.
  *
  * Reproduce the pinned file with:
- *   git -C <codex checkout> show rust-v0.166.0:codex-rs/app-server-protocol/src/protocol/common.rs > common.rs
+ *   git -C <codex checkout> show rust-v0.179.0:codex-rs/app-server-protocol/src/protocol/common.rs > common.rs
  *   codex app-server generate-json-schema --experimental --out <dir>
  *   node verification/tooling/schema-audit/codex-pairing-transcription.ts common.rs <dir>/codex_app_server_protocol.schemas.json out.json
  */
@@ -123,6 +123,10 @@ function camelCase(variant: string): string {
 
 /** Resolves `v1::X`, `v2::X` or a bare `X` to the bundle definition that carries it. */
 function resolveDefinition(bundle: Bundle, rustType: string): string {
+  // The RPC union is exported under this name (v2/item.rs).
+  if (rustType === "v2::DynamicToolCallResult" && "DynamicToolCallResponse" in bundle.definitions) {
+    return "#/definitions/DynamicToolCallResponse";
+  }
   const name = rustType.split("::").pop() ?? rustType;
   if (rustType.startsWith("v2::") && name in bundle.definitions.v2) {
     return `#/definitions/v2/${name}`;
@@ -161,7 +165,10 @@ export function transcribeRequests(
       throw new Error(`${side} request ${variant} has no params or response`);
     }
     const paramsType = bareType(params[1]);
-    const responseType = bareType(response[1]);
+    // Paginated calls declare a generic runtime row container. Both exports
+    // name the response after the stable alias and specialize the rows.
+    const alias = /stable_schema:\s*(v2::\w+),/.exec(fields);
+    const responseType = alias?.[1] ?? bareType(response[1]);
     const method = wire ?? camelCase(variant);
     requests.push({
       method,
@@ -194,7 +201,7 @@ export function transcribePairing(source: string, bundleText: string): CodexPair
   return {
     source: {
       repository: "https://github.com/openai/codex",
-      tag: "rust-v0.166.0",
+      tag: "rust-v0.179.0",
       path: "codex-rs/app-server-protocol/src/protocol/common.rs",
     },
     clientRequests: transcribeRequests(source, bundle, "client"),

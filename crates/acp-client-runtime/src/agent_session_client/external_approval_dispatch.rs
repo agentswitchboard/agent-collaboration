@@ -6,6 +6,9 @@ use super::{
     ActiveApprovalContext, ExternalProviderApprovalRefusalReason,
     managed_refusal_reason::{CustodyFallthrough, refine_managed_refusal},
 };
+use crate::approval_turn_cancellation::{
+    AcpApprovalConnection, AcpPeerCancellation, AcpResponseTracking,
+};
 use crate::{
     AcpRequestPayloads, AcpRequestPolicy, ApprovalPortOutcome, OwnerApprovalBindings,
     ProviderPersistenceTarget,
@@ -566,7 +569,7 @@ async fn handle_contextual_permission_request<P: AcpRequestPayloads>(
         .decide_approval(
             state.request_policy.as_ref(),
             canonical_request,
-            request_cancellation,
+            std::sync::Arc::new(AcpPeerCancellation(request_cancellation)),
         )
         .await;
     match outcome {

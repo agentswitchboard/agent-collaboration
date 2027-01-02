@@ -116,14 +116,19 @@ impl Fixture {
         }
     }
     async fn open(&mut self, cwd: &str) -> OpeningFact {
+        self.restore(cwd, false).await
+    }
+    async fn restore(&mut self, cwd: &str, recreate_if_empty: bool) -> OpeningFact {
         let (reply, response) = channel();
         let request = OpenRequest::Restore {
+            recreate_if_empty,
             owner: self.owner,
             run: self.run,
             session: HarnessSessionId(id()),
             via: RestoreVia::Load,
             setup: OpenSetup {
                 cwd: cwd.into(),
+                requested_access: None,
                 work_roots: Default::default(),
                 scratch_folder: None,
                 mcp_session_auth: None,
@@ -281,6 +286,7 @@ async fn creating_with_unapproved_full_access_names_the_required_approval() {
                 registration: CreateRegistration::Standalone,
                 setup: OpenSetup {
                     cwd: "/work".into(),
+                    requested_access: None,
                     work_roots: Default::default(),
                     scratch_folder: None,
                     mcp_session_auth: None,
@@ -409,6 +415,7 @@ async fn created_session_uses_held_settings_and_reports_plan_model_drift() {
                 registration: CreateRegistration::Standalone,
                 setup: OpenSetup {
                     cwd: "/work".into(),
+                    requested_access: None,
                     work_roots: Default::default(),
                     scratch_folder: None,
                     mcp_session_auth: None,
@@ -568,3 +575,29 @@ mod restore_window;
 
 #[path = "attachments.rs"]
 mod attachments;
+
+#[tokio::test]
+async fn missing_transcript_requires_explicit_recreation_permission() {
+    for allowed in [false, true] {
+        let mut fixture = Fixture::new();
+        let fact = fixture.restore("/empty-restore", allowed).await;
+        if allowed {
+            assert!(matches!(fact, OpeningFact::Restored { run, .. } if run == fixture.run));
+            assert!(
+                matches!(fixture.facts.recv().await, Some(SessionLifecycleFact::Replay { history, .. }) if history.is_empty())
+            );
+        } else {
+            assert!(matches!(
+                fact,
+                OpeningFact::RestoreFailed {
+                    failure: OpeningFailure::Refused(ProviderWireFailure {
+                        kind: ProviderWireFailureKind::SessionNotFound,
+                        ..
+                    }),
+                    ..
+                }
+            ));
+        }
+        fixture.stop().await;
+    }
+}

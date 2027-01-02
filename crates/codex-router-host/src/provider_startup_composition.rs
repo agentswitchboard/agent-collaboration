@@ -65,6 +65,11 @@ pub(crate) struct ProviderStartupComposition {
     reason = "Provider startup uses the Host's identity, endpoints, and runtime clock."
 )]
 pub(crate) async fn compose_provider_startup(
+    native: Option<(
+        EndpointRef,
+        collaboration_runtime::NativeGenerationGate,
+        crate::codex_thread_loading::CodexThreadTools,
+    )>,
     configured: Vec<ExternalProviderStartup>,
     harness_accounts: Option<Arc<crate::HarnessAccountsRuntime>>,
     account_owner: Option<workspace_ids::PersonId>,
@@ -169,7 +174,8 @@ pub(crate) async fn compose_provider_startup(
                 } else {
                     None
                 };
-                let profile = built_in_provider_profile(binding.provider);
+                let profile =
+                    built_in_provider_profile(binding.provider).map_err(io::Error::other)?;
                 launch.persistence_target = profile.persistence_target;
                 let endpoint = EndpointRef {
                     service_id: service_id.clone(),
@@ -177,6 +183,9 @@ pub(crate) async fn compose_provider_startup(
                 };
                 let behavior: Option<Arc<dyn acp_client_runtime::ProviderBehavior>> =
                     match binding.provider {
+                        ProviderKind::Codex => {
+                            return Err(io::Error::other("Codex uses the native backend"));
+                        }
                         ProviderKind::ClaudeCode => None,
                         #[cfg(any(test, feature = "test-support"))]
                         ProviderKind::Cursor if let Some(peer) = &binding.fixture_behavior => {
@@ -539,8 +548,38 @@ pub(crate) async fn compose_provider_startup(
             }
         }
     }
+    if let Some((endpoint, gate, tools)) = native
+        && store.is_some()
+    {
+        let identity = ProviderBindingIdentity {
+            endpoint,
+            binding_id: ProviderBindingId::try_from(String::from(new_service_uuid()?))
+                .map_err(io::Error::other)?,
+            runtime: ProviderRuntimeIdentity {
+                provider: ProviderKind::Codex,
+                runtime_name: text("codex")?,
+                runtime_version: None,
+            },
+            transport: collaboration_protocol::ProviderTransport::LocalProtocol,
+            generation: CodexGeneration {
+                service_epoch: service_epoch.clone(),
+                generation: collaboration_protocol::GenerationNumber::try_from(4_u64)
+                    .map_err(io::Error::other)?,
+            },
+            capabilities: provider_capabilities(
+                true,
+                endpoint_description::CollaborationMcpRoute::AdvertisedHttp,
+            )?,
+        };
+        bindings.push(crate::ExternalProviderBinding::native_codex(
+            identity,
+            gate,
+            tools,
+            clock.clone(),
+        ));
+    }
     let supervisor = match store {
-        Some(store) if !endpoints.is_empty() => Some(Arc::new(
+        Some(store) if !endpoints.is_empty() || !bindings.is_empty() => Some(Arc::new(
             ExternalProviderSupervisor::new_with_mcp_tokens(
                 bindings,
                 store,
@@ -605,6 +644,9 @@ pub(crate) async fn publish_provider_retirement(
 #[path = "provider_startup_model_picker_test.rs"]
 mod model_picker_tests;
 
+#[cfg(test)]
+#[path = "../tests/support/codex_socket.rs"]
+pub(crate) mod codex_socket;
 #[cfg(test)]
 #[path = "provider_startup_composition_test.rs"]
 mod tests;

@@ -1,3 +1,4 @@
+import { emptyRestore } from "./fake-empty-restore.ts";
 import { TurnInterrupt, failedTurn } from "./fake-foreground.ts";
 import { z } from "zod";
 import type {
@@ -36,7 +37,9 @@ export function forkSession(): object {
 }
 export function deleteSession(): void {}
 export function renameSession(): void {}
-export function getSessionMessages(): object[] {
+export function getSessionMessages(id: string, options?: { dir?: string }): object[] {
+  if (options?.dir === "/missing-history")
+    throw Error("No conversation found with session ID: " + id);
   return [
     { type: "assistant", uuid: child, message: { content: [{ type: "text", text: "history" }] } },
   ];
@@ -61,6 +64,8 @@ const models: ModelInfo[] = [
 ];
 type Options = Pick<
   SdkOptions,
+  | "settings"
+  | "plugins"
   | "cwd"
   | "env"
   | "allowDangerouslySkipPermissions"
@@ -114,14 +119,7 @@ function sideQuestion(prompt: string, o: Options): object {
   );
 }
 
-export function query({
-  prompt,
-  options: o,
-}: {
-  prompt: AsyncIterable<unknown> | string;
-  options: Options;
-}): object {
-  if (typeof prompt === "string") return sideQuestion(prompt, o);
+function validateLaunch(o: Options): void {
   if (
     o.pluginDelivery !== "initialize" ||
     o.mcpServersDelivery !== "initialize" ||
@@ -132,6 +130,19 @@ export function query({
     (o.cwd === "/unsafe" && o.permissionMode !== "plan" && o.permissionMode !== "default")
   )
     throw Error("bad launch");
+}
+
+export function query({
+  prompt,
+  options: o,
+}: {
+  prompt: AsyncIterable<unknown> | string;
+  options: Options;
+}): object {
+  if (typeof prompt === "string") return sideQuestion(prompt, o);
+  validateLaunch(o);
+  const failedResume = emptyRestore(o);
+  if (failedResume) return failedResume;
   if (o.cwd === "/cache-lifetime") {
     const idleCompaction = typeof o.settings === "object" ? o.settings.idleCompaction : undefined;
     throw Error(
@@ -139,13 +150,14 @@ export function query({
     );
   }
   if (o.cwd === "/missing-session") throw Error("No conversation found for this session");
-  if (o.cwd === "/auth-failure")
+  if (o.cwd === "/auth-failure" || (o.resume && o.cwd === "/resume-auth"))
     throw Error(
       "401 Unauthorized API key: TOP_SECRET ANTHROPIC_API_KEY=MOCK_A https://user:MOCK_B@example.invalid",
     );
-  if (o.cwd === "/sdk-failure") throw Error("  SDK failure\n details\0 " + "x".repeat(700));
+  if (o.cwd === "/sdk-failure" || (o.resume && o.cwd === "/resume-sdk"))
+    throw Error("  SDK failure\n details\0 " + "x".repeat(700));
   let model = o.cwd === "/ignore-model" ? "sonnet" : (o.model ?? "haiku"),
-    fast = false,
+    fast = o.cwd === "/empty-settings",
     mode: PermissionMode = o.cwd === "/before-plan" ? "default" : (o.permissionMode ?? "default"),
     effort = o.effort;
   let baseModelRead = false;
@@ -173,6 +185,7 @@ export function query({
         return { model };
       },
       setModel(m: string): void {
+        if (o.cwd === "/empty-rejected-model") throw Error("model refused");
         if (o.cwd === "/reject-model") throw Error("model refused");
         if (m === "unsupported") throw Error("Unsupported model");
         if (m === "lost") throw Error("Model setter failed: connection refused");
@@ -193,6 +206,7 @@ export function query({
           (o.cwd === "/unsafe-live-confirmation" && m === "plan")
             ? "bypassPermissions"
             : m;
+        if (o.cwd === "/empty-mode") mode = "plan";
         if (o.cwd === "/auto-unavailable" && m === "auto") mode = "acceptEdits";
         return { mode };
       },
@@ -200,6 +214,7 @@ export function query({
         if (o.cwd === "/bypass-disabled" && p.fastMode) throw Error("Fast mode is not supported");
         if (o.cwd === "/bypass-disabled" && p.effortLevel === "max")
           throw Error("Invalid effort level");
+        if (o.cwd === "/empty-effort" && "effortLevel" in p) throw Error("Invalid effort level");
         if ("effortLevel" in p) effort = p.effortLevel ?? undefined;
         if ("fastMode" in p) fast = p.fastMode === true;
       },

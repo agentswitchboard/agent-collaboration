@@ -135,3 +135,64 @@ async fn ordinary_starts_keep_the_creator_without_giving_the_starter_approval_au
         );
     }
 }
+
+#[test]
+fn remote_codex_settings_distinguish_person_from_session_starts() {
+    use crate::create_admission_policy::check_target_codex_settings;
+    let person = RemoteCreateCreator::Person {
+        person_id: "019c0000-0000-7000-8000-0000000009a1".parse().unwrap(),
+    };
+    let session: CentralSessionId = "019c0000-0000-7000-8000-000000000999".parse().unwrap();
+    let creators = [
+        RemoteCreateCreator::ParentSession {
+            parent_central_session_id: session.clone(),
+        },
+        RemoteCreateCreator::OrdinarySessionCreator {
+            creator_central_session_id: session,
+        },
+    ];
+    let mut remote = sample_execute_request(person.clone());
+    remote.agent_program = HarnessKind::Codex;
+    let mut endpoint = sample_endpoint();
+    endpoint.endpoint_id = "codex-local".to_owned().try_into().unwrap();
+    let mut request = build_local_create_request(&endpoint, &remote).unwrap();
+    for mode in [None, Some("auto"), Some("default"), Some("plan")] {
+        for model in [None, Some("gpt-5.6-sol")] {
+            for effort in [None, Some("medium")] {
+                let settings = request.settings.as_mut().unwrap();
+                settings.mode = mode.map(str::to_owned);
+                settings.model = model.map(str::to_owned);
+                settings.effort = effort.map(str::to_owned);
+                check_target_codex_settings(&person, &request).unwrap();
+                for creator in &creators {
+                    let allowed =
+                        matches!(mode, None | Some("auto")) && model.is_some() && effort.is_some();
+                    assert_eq!(
+                        check_target_codex_settings(creator, &request).is_ok(),
+                        allowed,
+                        "{creator:?} {mode:?} {model:?} {effort:?}"
+                    );
+                }
+            }
+        }
+    }
+    for (mode, model, effort, fast) in [
+        ("unknown", "model", "medium", None),
+        ("auto", "", "medium", None),
+        ("auto", "bad model", "medium", None),
+        ("auto", "model", "", None),
+        ("auto", "model", "bad\teffort", None),
+        ("auto", "model", "medium", Some("off")),
+    ] {
+        let settings = request.settings.as_mut().unwrap();
+        settings.mode = Some(mode.to_owned());
+        settings.model = Some(model.to_owned());
+        settings.effort = Some(effort.to_owned());
+        settings.fast = fast.map(str::to_owned);
+        assert!(check_target_codex_settings(&person, &request).is_err());
+    }
+    request.settings.as_mut().unwrap().fast = None;
+    check_target_codex_settings(&person, &request).unwrap();
+    request.work_roots.push(request.working_directory.clone());
+    assert!(check_target_codex_settings(&person, &request).is_err());
+}

@@ -107,3 +107,14 @@ fn placeholder_models_leave_the_real_selection_effort_and_fast_options_intact() 
         assert_eq!(settings.catalogue().into_record(), before);
     }
 }
+
+#[test]
+fn claude_advertises_cancellable_router_queueing() {
+    assert_eq!(
+        super::capabilities().queue,
+        Some(session_event_model::QueueSupport {
+            kind: session_event_model::QueueCapability::Router,
+            can_cancel: true,
+        })
+    );
+}

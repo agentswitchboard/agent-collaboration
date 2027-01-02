@@ -277,6 +277,21 @@ async fn serve_peer(
         let thread = |id: &Value| json!({"id":id,"cwd":workspace,"status":{"type":"idle"},"turns":[],"model":"gpt-5.6-sol","reasoningEffort":"medium","createdAt":1});
         let result = match request["method"].as_str() {
             Some("initialize") => json!({}),
+            Some("model/list") => json!({"data":[
+                {"id":"fixture","displayName":"Default model","isDefault":true,
+                 "defaultReasoningEffort":"low","supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"medium"}]},
+                {"id":"gpt-5.6-sol","displayName":"Offered model","isDefault":false,
+                 "defaultReasoningEffort":"medium","supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"medium"},{"reasoningEffort":"high"}]}
+            ],"nextCursor":null}),
+            Some("collaborationMode/list") => {
+                json!({"data":[{"mode":"default","name":"Default"},{"mode":"plan","name":"Plan"}]})
+            }
+            Some("account/read") => json!({"account":null}),
+            Some("skills/list") => json!({"data":[{"cwd":params["cwds"][0],"errors":[],"skills":[{
+                "name":"fixture-skill","description":"A local skill","enabled":true,"scope":"repo","path":workspace.join("SKILL.md")
+            }]}]}),
+            // The harness sends its final unsubscribe and drops the socket without reading.
+            Some("thread/unsubscribe") => break,
             Some("thread/loaded/list") => {
                 let loaded: std::collections::BTreeSet<_> = requests
                     .lock()
@@ -295,7 +310,7 @@ async fn serve_peer(
                     _ => panic!("an extra native start was dispatched"),
                 };
                 assert_http_token(params, &service);
-                json!({"thread":thread(&json!(session)),"cwd":workspace,"model":params["model"],"reasoningEffort":"medium"})
+                json!({"thread":thread(&json!(session)),"cwd":workspace,"model":params["model"].as_str().unwrap_or("fixture"),"reasoningEffort":"medium"})
             }
             Some("thread/fork") => {
                 assert_eq!(started, 1, "the source must have been created exactly once");
@@ -322,6 +337,12 @@ async fn serve_peer(
             }
             Some("thread/read") => json!({"thread":thread(&params["threadId"])}),
             Some("turn/start") => {
+                if params["input"][0]["text"] == "app first prompt" {
+                    assert!(
+                        attached.contains(FIRST_MANAGED_CHAT),
+                        "app turn moved to a different socket"
+                    );
+                }
                 let session = if started == 1 {
                     FIRST_MANAGED_CHAT
                 } else {
@@ -366,8 +387,9 @@ async fn serve_peer(
             .expect("native reply");
         if request["method"] == "turn/start" {
             let prompt = params["input"][0]["text"].as_str().unwrap_or_default();
-            if prompt == "remote check" || prompt.len() > 128 * 1024 {
-                let answer = if prompt == "remote check" {
+            let short_prompt = matches!(prompt, "remote check" | "app first prompt");
+            if short_prompt || prompt.len() > 128 * 1024 {
+                let answer = if short_prompt {
                     "verified remote turn".to_owned()
                 } else {
                     prompt.repeat(3)

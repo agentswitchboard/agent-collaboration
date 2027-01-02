@@ -38,6 +38,7 @@ async fn acp_duplicate_configure_waits_while_a_missing_hold_can_reopen() {
 
     let attempt = CreateAttempt(Uuid::now_v7());
     let setup = OpenSetup {
+        requested_access: None,
         cwd: fixture._root.path().to_owned(),
         work_roots: Default::default(),
         scratch_folder: None,
@@ -143,6 +144,7 @@ async fn acp_duplicate_configure_waits_while_a_missing_hold_can_reopen() {
     assert_eq!(
         binding.open(
             OpenRequest::Restore {
+                recreate_if_empty: false,
                 owner,
                 run: RunAttempt {
                     generation: SessionGeneration::from_number(1),

@@ -2,17 +2,17 @@
   "pins": [
     {
       "protocol": "codexAppServer",
-      "file": "codex-app-server-0.166.0.experimental.json",
-      "version": "codex-cli 0.166.0",
-      "source": "codex app-server generate-json-schema --experimental --out <dir>, keeping <dir>/codex_app_server_protocol.schemas.json (the installed codex-cli 0.166.0)",
-      "sha256": "8aabf260bb66e9ca9ae5d20253f443971834644fe4659c85f8b1cc9e1d22dd5c"
+      "file": "codex-app-server-0.179.0.experimental.json",
+      "version": "codex-cli 0.179.0",
+      "source": "codex app-server generate-json-schema --experimental --out <dir>, keeping <dir>/codex_app_server_protocol.schemas.json (the installed codex-cli 0.179.0)",
+      "sha256": "895d72fb172077ddbc34df6d64b662844b59ca22e1e7440978e83d53958cbf5b"
     },
     {
       "protocol": "codexAppServerPairing",
-      "file": "codex-app-server-0.166.0.pairing.json",
-      "version": "rust-v0.166.0",
-      "source": "node verification/tooling/schema-audit/codex-pairing-transcription.ts <common.rs> <bundle> <out>, where common.rs is `git show rust-v0.166.0:codex-rs/app-server-protocol/src/protocol/common.rs` from https://github.com/openai/codex and <bundle> is the codex pin above",
-      "sha256": "57f7c893d681f33771c4aa3c2b0b4ba0cb4755713430452bca022144d1fc4e27"
+      "file": "codex-app-server-0.179.0.pairing.json",
+      "version": "rust-v0.179.0",
+      "source": "node verification/tooling/schema-audit/codex-pairing-transcription.ts <common.rs> <bundle> <out>, where common.rs is `git show rust-v0.179.0:codex-rs/app-server-protocol/src/protocol/common.rs` from https://github.com/openai/codex and <bundle> is the codex pin above",
+      "sha256": "db485b89d0b30a2ce95cf507605ed2bedade2824ddf69578fb9439bff537ae5a"
     },
     {
       "protocol": "acp",

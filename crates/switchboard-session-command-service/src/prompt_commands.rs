@@ -199,7 +199,7 @@ impl CommandCore {
         }
         match self.agent.restore_session(&admitted.log_key).await {
             RestoreOutcome::Restored => None,
-            RestoreOutcome::NotExact | RestoreOutcome::Lost => {
+            RestoreOutcome::NotExact { .. } | RestoreOutcome::Lost { .. } => {
                 Some(CommandRefusalCode::HistoryNotRestored)
             }
         }

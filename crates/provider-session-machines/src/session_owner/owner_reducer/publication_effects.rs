@@ -3,9 +3,9 @@ use crate::session_lifecycle_machine::RestoreVia;
 use crate::session_owner::{
     AuthorizationStatus, AuthorizedWork, BatchId, HistoryAvailability, InFlightSettingSnapshot,
     InputWait, ObservedSetting, OwnerDeadline, OwnerEffect, OwnerInput, PublicationBatch,
-    PublicationFact, PublicationResult, QueueEntrySnapshot, RestoreWait, RevokeReason,
-    SessionDeadline, SessionOwnerState, SessionPublication, SessionSnapshot, SettingWait,
-    UnresolvedSettingSnapshot,
+    PublicationFact, PublicationResult, QueueEntrySnapshot, RestoreFailure, RestoreWait,
+    RevokeReason, SessionDeadline, SessionOwnerState, SessionPublication, SessionSnapshot,
+    SettingWait, UnresolvedSettingSnapshot,
 };
 use crate::session_turn_machine::SessionTurn;
 use std::time::Duration;
@@ -25,7 +25,9 @@ impl SessionOwnerState {
                     ))
             }
             OwnerDeadline::ReadSetup(run) => self.waiting_for_restore(*run, RestoreWait::Setup),
-            OwnerDeadline::RestoreWire(run) => self.waiting_for_restore(*run, RestoreWait::Wire),
+            OwnerDeadline::RestoreWire(run) | OwnerDeadline::SilentRetryExhausted { run, .. } => {
+                self.waiting_for_restore(*run, RestoreWait::Wire)
+            }
             OwnerDeadline::RestoreModel(run) => self.waiting_for_restore(*run, RestoreWait::Model),
             OwnerDeadline::RestoreEffort(run) => {
                 self.waiting_for_restore(*run, RestoreWait::Effort)
@@ -249,6 +251,9 @@ impl OwnerTransition {
             }
             OwnerDeadline::ReadSetup(run) => self.restore_deadline(run, RestoreWait::Setup),
             OwnerDeadline::RestoreWire(run) => self.restore_deadline(run, RestoreWait::Wire),
+            OwnerDeadline::SilentRetryExhausted { run, message } => {
+                self.restore_failed_on_wire(run, RestoreFailure::SilentRetryExhausted(message))
+            }
             OwnerDeadline::RestoreModel(run) => self.restore_deadline(run, RestoreWait::Model),
             OwnerDeadline::RestoreEffort(run) => self.restore_deadline(run, RestoreWait::Effort),
             OwnerDeadline::RestoreMode(run) => self.restore_deadline(run, RestoreWait::Mode),

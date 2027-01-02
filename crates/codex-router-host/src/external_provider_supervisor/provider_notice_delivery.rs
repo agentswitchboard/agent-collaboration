@@ -38,6 +38,10 @@ use switchboard_message_custody::{
     },
 };
 
+use switchboard_harness_controller::external_provider_supervisor::sleeping_recipient::{
+    SleepingDelivery, SleepingRecipientPort,
+};
+
 struct ClaimedNoticeGate(ClaimedNotice, bool);
 
 impl NoticeTakeGate for ClaimedNoticeGate {
@@ -63,6 +67,7 @@ impl NoticeTakeGate for ClaimedNoticeGate {
 
 /// Resolves one exact managed ACP owner for a recipient already admitted by custody.
 pub struct ManagedAcpNoticeAdapter {
+    loader: Option<Arc<dyn SleepingRecipientPort>>,
     supervisor: Arc<ExternalProviderSupervisor>,
     machine: MachineId,
     helper_turn_notifier: Option<collaboration_runtime::helper_turn_notifier::HelperTurnNotifier>,
@@ -73,8 +78,14 @@ impl ManagedAcpNoticeAdapter {
         Self {
             supervisor,
             machine,
+            loader: None,
             helper_turn_notifier: None,
         }
+    }
+
+    pub(crate) fn with_loader(mut self, loader: Option<Arc<dyn SleepingRecipientPort>>) -> Self {
+        self.loader = loader;
+        self
     }
 
     #[must_use]
@@ -99,10 +110,31 @@ impl ManagedNoticePort for ManagedAcpNoticeAdapter {
             let id =
                 collaboration_protocol::SessionId::try_from(target.session_id.as_str().to_owned())
                     .map_err(|_| NoticeDeferred::UnprovedRecipient)?;
-            let mut owners = self.supervisor.session_snapshots_for_id(id);
+            let live = || {
+                self.supervisor
+                    .session_snapshots_for_id(id.clone())
+                    .filter(|(_, _, s)| matches!(s.lifecycle, SessionLifecycle::Live { .. }))
+            };
+            let expected = if live().next().is_none()
+                && let Some(loader) = &self.loader
+            {
+                Some(
+                    self.supervisor
+                        .sleeping_recipient(loader.clone(), target, SleepingDelivery::Notice)
+                        .await
+                        .for_notice(NoticeDeferred::NotOpen, NoticeDeferred::WaitingForSession)?,
+                )
+            } else {
+                None
+            };
+            let mut owners = live();
             let (local_target, snapshots, snapshot) =
-                owners.next().ok_or(NoticeDeferred::NotOpen)?;
-            if owners.next().is_some() {
+                owners.next().ok_or(if expected.is_some() {
+                    NoticeDeferred::WaitingForSession
+                } else {
+                    NoticeDeferred::NotOpen
+                })?;
+            if owners.next().is_some() || expected.is_some_and(|saved| saved != local_target) {
                 return Err(NoticeDeferred::UnprovedRecipient);
             }
             let SessionLifecycle::Live { generation } = snapshot.lifecycle else {

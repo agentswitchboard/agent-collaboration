@@ -269,6 +269,31 @@ impl SessionCommandService {
     }
 }
 
+fn describe_choices(refusal: &mut SettingRefusal, view: &SessionCapabilities) {
+    if view.agent_program != AgentProgram::Codex || refusal.reason != SettingReason::NotOffered {
+        return;
+    }
+    let choices: Vec<&str> = match refusal.setting {
+        ClientSetting::Model => view.models.iter().map(|model| model.id.as_str()).collect(),
+        ClientSetting::Mode => view.modes.iter().map(|mode| mode.id.as_str()).collect(),
+        ClientSetting::Effort => view
+            .models
+            .iter()
+            .find(|model| view.current.model.as_ref() == Some(&model.id))
+            .into_iter()
+            .flat_map(|model| model.efforts.iter().map(String::as_str))
+            .collect(),
+    };
+    if !choices.is_empty() {
+        if !refusal.detail.ends_with('.') {
+            refusal.detail.push('.');
+        }
+        refusal.detail.push_str(" Choose from ");
+        refusal.detail.push_str(&choices.join(", "));
+        refusal.detail.push('.');
+    }
+}
+
 impl SessionCommandService {
     pub async fn change_settings(
         &self,
@@ -312,16 +337,10 @@ impl SessionCommandService {
         };
         let mut result = SettingsChange {
             applied: SessionChoices::default(),
-            current: view.current,
+            current: view.current.clone(),
             refused: None,
         };
-        if view.agent_program == AgentProgram::Codex {
-            result.refused = Some(SettingRefusal {
-                setting: first,
-                reason: SettingReason::NotOffered,
-                detail: "The Router has no catalogue for Codex.".into(),
-            });
-        } else if let Err(reason) = core
+        if let Err(reason) = core
             .agent
             .check_saved_state(key, crate::SavedSessionCommand::Prompt)
             .await
@@ -344,11 +363,31 @@ impl SessionCommandService {
             .as_deref()
             .is_some_and(|mode| core.agent.needs_approval(key, mode))
         {
-            result.refused = Some(SettingRefusal {
-                setting: ClientSetting::Mode,
-                reason: SettingReason::NeedsApproval,
-                detail: "Full access requires approval in Switchboard.".into(),
-            });
+            // A privilege check can veto an unknown mode before the setter sees it.
+            // An absent mode cannot be unlocked by asking for approval.
+            result.refused = Some(
+                if view.agent_program == AgentProgram::Codex
+                    && view.state == AgentLoadState::Loaded
+                    && request
+                        .mode
+                        .as_ref()
+                        .is_some_and(|mode| !view.modes.iter().any(|row| &row.id == mode))
+                {
+                    let mut refusal = SettingRefusal {
+                        setting: ClientSetting::Mode,
+                        reason: SettingReason::NotOffered,
+                        detail: "Codex does not offer this mode.".into(),
+                    };
+                    describe_choices(&mut refusal, &view);
+                    refusal
+                } else {
+                    SettingRefusal {
+                        setting: ClientSetting::Mode,
+                        reason: SettingReason::NeedsApproval,
+                        detail: "Full access requires approval in Switchboard.".into(),
+                    }
+                },
+            );
         } else {
             let changes = [
                 (ClientSetting::Model, request.model),
@@ -359,13 +398,12 @@ impl SessionCommandService {
                 return denied(NotAdmitted::Refused);
             }
             if view.state == AgentLoadState::NotLoaded {
-                if matches!(
-                    core.agent.restore_session(key).await,
-                    crate::RestoreOutcome::Restored
-                ) && let Some(loaded) = core
-                    .agent
-                    .capabilities_for_client(key, true, true, true)
-                    .await
+                let restore = core.agent.restore_session(key).await;
+                if matches!(restore, crate::RestoreOutcome::Restored)
+                    && let Some(loaded) = core
+                        .agent
+                        .capabilities_for_client(key, true, true, true)
+                        .await
                     && loaded.state == AgentLoadState::Loaded
                 {
                     result.current = loaded.current;
@@ -373,7 +411,12 @@ impl SessionCommandService {
                     result.refused = Some(SettingRefusal {
                         setting: first,
                         reason: SettingReason::NotKnown,
-                        detail: "Could not load this session.".into(),
+                        detail: match restore {
+                            crate::RestoreOutcome::NotExact { detail }
+                            | crate::RestoreOutcome::Lost { detail } => detail,
+                            crate::RestoreOutcome::Restored => None,
+                        }
+                        .unwrap_or_else(|| "Could not load this session.".into()),
                     });
                 }
             }
@@ -423,15 +466,16 @@ impl SessionCommandService {
                         *applied = Some(confirmed.clone().unwrap_or(value));
                         result.current = current;
                     }
-                    Err(refusal) => {
-                        result.refused = Some(refusal);
+                    Err(mut refusal) => {
                         if let Some(view) = core
                             .agent
                             .capabilities_for_client(key, true, true, true)
                             .await
                         {
+                            describe_choices(&mut refusal, &view);
                             result.current = view.current;
                         }
+                        result.refused = Some(refusal);
                         break;
                     }
                 }

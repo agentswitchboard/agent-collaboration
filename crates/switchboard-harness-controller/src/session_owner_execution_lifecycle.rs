@@ -27,6 +27,61 @@ use switchboard_harness_shared_mechanics::work_observation::WorkObservationSink;
 use tokio_util::sync::CancellationToken;
 
 impl SessionOwnerExecution {
+    pub(super) fn release_observed_approval(
+        &mut self,
+        generation: provider_session_machines::SessionGeneration,
+    ) {
+        if let Some(run) = self.routes.get_mut(&generation) {
+            run.observed_approval.take();
+        }
+    }
+
+    pub(super) fn install_observed_approval(
+        &mut self,
+        owner: OwnerAddress,
+        generation: provider_session_machines::SessionGeneration,
+        turn: provider_session_machines::session_turn_machine::TurnId,
+    ) {
+        let Some(run) = self.routes.get_mut(&generation) else {
+            return;
+        };
+        if run.approval.is_some() || run.observed_approval.is_some() {
+            return;
+        }
+        let (Some(approver), Some((binding_generation, retirement))) =
+            (&self.session_approver, &self.approval_source)
+        else {
+            return;
+        };
+        let Ok(operation_id) = turn.0.to_string().try_into() else {
+            return;
+        };
+        let context = crate::ExternalProviderApprovalContext {
+            requester: approver.clone(),
+            approver: approver.clone(),
+            target: self.target.clone(),
+            operation_id,
+            binding_generation: binding_generation.clone(),
+            binding_retirement: retirement.clone(),
+            owner_scope: None,
+        };
+        let exact = ExactTurn {
+            run: TransportRun {
+                incarnation: owner.incarnation,
+                generation,
+            },
+            turn,
+        };
+        match self
+            .binding
+            .install_approval_lease_for_observed_turn(exact, context)
+        {
+            Ok(lease) => run.observed_approval = Some(lease),
+            Err(reason) if reason.0 == ApprovalLeaseRefusalReason::ContextUnavailable => {}
+            Err(reason) => tracing::warn!(?reason, "observed approval lease refused"),
+        }
+    }
+
     pub(crate) fn bind_created_token(
         &mut self,
         pending: crate::session_mcp_token_port::PendingCreateTokenGuard,
@@ -95,8 +150,12 @@ impl SessionOwnerExecution {
             .storage
             .explicit_working_directory(run.attempt)
             .unwrap_or_else(|| PathBuf::from(String::from(saved.working_directory.clone())));
-        let mut setup =
-            crate::provider_session_setup::restore_setup(&self.work_roots, cwd, &saved.resume);
+        let mut setup = crate::provider_session_setup::restore_setup(
+            &self.work_roots,
+            cwd,
+            saved.requested_policy.access,
+            &saved.resume,
+        );
         let lease_revoker = match self
             .mcp_token_custody
             .as_mut()
@@ -122,11 +181,14 @@ impl SessionOwnerExecution {
         let completion = completions
             .reserve(owner)?
             .map_if(move |fact| restore_reply(run, via, fact, lease_revoker));
+        let recreate_if_empty =
+            saved.resume.empty_unprompted && saved.resume.provider_resume_session_id.is_none();
         let restore_session = saved
             .resume
             .provider_resume_session_id
             .map(String::from)
             .unwrap_or_else(|| self.session_id());
+        self.session_approver = Some(saved.approver.clone());
         let requested_mode = saved.resume.requested_mode;
         let router_auto_requested = requested_mode.as_deref() == Some(AUTO_PERMISSION_MODE);
         let cancel = CancellationToken::new();
@@ -145,6 +207,7 @@ impl SessionOwnerExecution {
                     requested_mode,
                     requested_model: saved.resume.requested_model,
                     requested_effort: saved.resume.requested_effort,
+                    recreate_if_empty,
                 },
                 completion,
                 events,
@@ -161,6 +224,7 @@ impl SessionOwnerExecution {
                 cancel,
                 router_auto_requested,
                 approval: None,
+                observed_approval: None,
             },
         );
         Ok(None)
@@ -231,6 +295,7 @@ impl SessionOwnerExecution {
                     cancel,
                     router_auto_requested,
                     approval: None,
+                    observed_approval: None,
                 },
             );
         }
@@ -451,8 +516,12 @@ fn restore_reply(
                         stage: PreparationStage::Route,
                     },
                     OpeningFailure::Disconnected => RestoreFailure::Disconnected,
-                    OpeningFailure::OutcomeUnknown | OpeningFailure::Unavailable { .. } => {
-                        RestoreFailure::OutcomeUnknown
+                    OpeningFailure::OutcomeUnknown => RestoreFailure::OutcomeUnknown,
+                    OpeningFailure::Unavailable { diagnostic } => {
+                        tracing::warn!(%diagnostic,"could not prepare the local restore route");
+                        RestoreFailure::LocalPrerequisite {
+                            stage: PreparationStage::Route,
+                        }
                     }
                 },
             ))

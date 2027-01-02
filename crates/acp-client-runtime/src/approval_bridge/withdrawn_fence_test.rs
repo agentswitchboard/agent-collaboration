@@ -1,6 +1,7 @@
 //! Deterministic proofs for pre-admission peer withdrawal (`$/cancel_request` before
 //! `admit_translated_ask`) on both single and batch JSON-RPC requests (REV-02).
 
+use crate::approval_turn_cancellation::{AcpApprovalConnection, AcpResponseTracking};
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},

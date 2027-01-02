@@ -248,7 +248,7 @@ impl RexFallbackNudgeWorker {
     /// cannot answer for stays: the same checks run again before every line.
     async fn take_over_saved_panes(&self, shutdown: &CancellationToken) {
         let services = &self.services;
-        let saved = services.registry.load(services.process.owner_uid()).await;
+        let saved = services.load_saved_panes().await;
         for (session, binding) in saved {
             tokio::select! {
                 biased;

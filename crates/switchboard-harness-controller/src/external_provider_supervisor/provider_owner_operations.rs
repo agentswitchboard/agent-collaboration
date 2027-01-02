@@ -1,5 +1,7 @@
 //! Compose provider conversation answers from the owner's settled facts.
 
+pub(super) const QUEUE_UNSUPPORTED: &str = "This agent cannot queue messages. Steer the active turn if available, or wait until it finishes.";
+
 use super::{ExternalProviderSupervisor, failure};
 use crate::{
     provider_operation_settlement::{ProviderOperationCompletion, effective_settings},
@@ -173,6 +175,7 @@ pub async fn restore(
                     ConversationOperationFailureKind::ProviderSessionNotFound
                 }
                 RestoreFailure::NoAnswer
+                | RestoreFailure::SilentRetryExhausted(_)
                 | RestoreFailure::Disconnected
                 | RestoreFailure::OutcomeUnknown => {
                     ConversationOperationFailureKind::OutcomeUnknown
@@ -277,6 +280,10 @@ pub fn owner_failure(
             SessionOwnerRefusal::EffectInProgress(_)
             | SessionOwnerRefusal::SettingEffectInProgress(_),
         ) => Some((ConversationOperationFailureKind::Busy, None)),
+        Some(SessionOwnerRefusal::QueueUnsupported) => Some((
+            ConversationOperationFailureKind::UnsupportedCapability,
+            Some(QUEUE_UNSUPPORTED),
+        )),
         Some(SessionOwnerRefusal::QueueFull) => Some((
             ConversationOperationFailureKind::Overloaded,
             Some("queue full"),

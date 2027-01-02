@@ -68,20 +68,20 @@ pub(crate) fn compose_session_message_routes(
     let mut routes: Vec<Arc<dyn SessionDeliveryRoute>> = vec![codex_route];
     let provider_route = match (provider_supervisor, provider_store) {
         (Some(supervisor), Some(store)) => {
-            crate::prompt_session_loader::SavedSessionPromptLoader::install(
-                &supervisor,
-                Arc::clone(&store),
-                peer_route.clone(),
-            );
             let route = Arc::new(ProviderAcpDeliveryRoute::new(
                 service_id,
                 provider_endpoints,
                 directory,
-                supervisor,
-                store,
+                supervisor.clone(),
+                store.clone(),
                 peer_route.clone(),
                 clock,
             ));
+            crate::prompt_session_loader::SavedSessionPromptLoader::install(
+                &supervisor,
+                store,
+                route.ownership_check(),
+            );
             routes.push(route.clone());
             Some(route)
         }

@@ -199,7 +199,13 @@ impl ExternalProviderSupervisor {
                         let result = owner_door.create_with_registration(
                             endpoint.clone(),
                             operation_id.clone(),
-                            OpenSetup { cwd, scratch_folder, work_roots, mcp_session_auth },
+                            OpenSetup {
+                                cwd,
+                                requested_access: Some(crate::provider_session_setup::open_access(requested_policy.access)),
+                                scratch_folder,
+                                work_roots,
+                                mcp_session_auth,
+                            },
                             RequestedProviderSettings {
                                 mode: requested_settings.mode,
                                 model: requested_settings.model,
@@ -210,6 +216,7 @@ impl ExternalProviderSupervisor {
                                 },
                             },
                             configured_roots,
+                            Some(approver.clone()),
                             registration,
                             mcp_token_custody,
                             reservation.clone(),

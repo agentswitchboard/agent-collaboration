@@ -150,11 +150,11 @@ async fn rex_local_admission_maps_harnesses_and_holds_the_session_service_weakly
         saved.save(&target, pane.clone()).await.unwrap();
         assert!(saved.is_saved(pane.binding_id).await.unwrap());
         assert_eq!(
-            saved.load().await.unwrap(),
+            saved.load().await.unwrap().panes,
             [(target.clone(), pane.clone())]
         );
         saved.remove(&target, pane.binding_id).await.unwrap();
-        assert!(saved.load().await.unwrap().is_empty());
+        assert!(saved.load().await.unwrap().panes.is_empty());
     }
     drop(sessions);
     assert!(

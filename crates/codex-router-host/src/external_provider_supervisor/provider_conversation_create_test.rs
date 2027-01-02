@@ -154,6 +154,7 @@ async fn check_managed_catalog(scenario: Scenario) {
         (Arc::new(host), endpoint)
     } else {
         let startup = compose_provider_startup(
+            None,
             providers,
             Some(accounts),
             Some(owner),

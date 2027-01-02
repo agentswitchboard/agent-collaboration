@@ -305,6 +305,7 @@ async fn resume_inputs_survive_a_reopen_and_a_later_settlement_that_writes_none(
         root.path(),
         &target,
         ProviderSessionResumeInputs {
+            empty_unprompted: false,
             provider_resume_session_id: None,
             requested_mode: Some("auto".to_owned()),
             requested_model: None,

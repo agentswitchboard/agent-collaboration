@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE provider_session_records\nSET empty_unprompted = 0\nWHERE target_service_id = ? AND target_endpoint_id = ? AND target_session_id = ?\n  AND empty_unprompted = 1\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "452b61219a3218265eceade0bb6c47e0b84b3a501bcafd59b5af0790bbd26d96"
+}

@@ -71,7 +71,6 @@ pub(super) fn choices(
 }
 
 struct ActionFacts {
-    program: AgentProgram,
     open: bool,
     has_catalogue: bool,
     state: AgentLoadState,
@@ -82,17 +81,12 @@ struct ActionFacts {
 
 fn actions(driver: bool, owner: bool, facts: ActionFacts) -> SessionActions {
     use ActionAvailability::{No, Yes};
-    use ActionReason::{
-        AgentCannot, NoCatalogue, NotDriver, NotLoaded, NotOpen, NotOwner, RouterNotConnected,
-    };
-    let codex = facts.program == AgentProgram::Codex;
+    use ActionReason::{AgentCannot, NoCatalogue, NotDriver, NotLoaded, NotOpen, NotOwner};
     let available = |owner_only: bool, needs_open: bool, reason: Option<ActionReason>| {
         if !driver {
             No(NotDriver)
         } else if owner_only && !owner {
             No(NotOwner)
-        } else if codex {
-            No(RouterNotConnected)
         } else if needs_open && !facts.open {
             No(NotOpen)
         } else {
@@ -138,7 +132,7 @@ fn attachment_limits(
     AttachmentLimits {
         media_types,
         max_bytes: switchboard_session_payloads::session_client::MAX_ATTACHMENT_BYTES,
-        measured: program == AgentProgram::Claude
+        measured: matches!(program, AgentProgram::Claude | AgentProgram::Codex)
             && report.is_some_and(|cap| cap.prompt_content.image),
         max_count: 32,
     }
@@ -160,38 +154,6 @@ impl ExternalProviderSupervisor {
             .capabilities
             .as_ref()
             .map(|report| attachment_limits(agent_program, Some(report)))
-    }
-
-    #[must_use]
-    pub fn native_codex_capabilities(driver: bool, owner: bool, open: bool) -> SessionCapabilities {
-        SessionCapabilities {
-            current_account_label: None,
-            account_switch_supported: None,
-            agent_program: AgentProgram::Codex,
-            state: AgentLoadState::NotLoaded,
-            agent_version: None,
-            working_directory: None,
-            current: SessionChoices::default(),
-            models: vec![],
-            modes: vec![],
-            skills: vec![],
-            commands: vec![],
-            skills_note: None,
-            attachments: attachment_limits(AgentProgram::Codex, None),
-            can: actions(
-                driver,
-                owner,
-                ActionFacts {
-                    program: AgentProgram::Codex,
-                    open,
-                    has_catalogue: false,
-                    state: AgentLoadState::NotLoaded,
-                    fork: None,
-                    compact: None,
-                    attach: None,
-                },
-            ),
-        }
     }
 
     pub async fn client_capabilities(
@@ -284,7 +246,6 @@ impl ExternalProviderSupervisor {
             driver,
             owner,
             ActionFacts {
-                program: agent_program,
                 open,
                 has_catalogue: !models.is_empty() || !modes.is_empty(),
                 state,
@@ -325,6 +286,18 @@ impl ExternalProviderSupervisor {
         }
     }
 
+    pub fn has_live_owner(&self, endpoint: &collaboration_protocol::EndpointRef, id: &str) -> bool {
+        let Ok(session_id) = id.to_owned().try_into() else {
+            return false;
+        };
+        let target = collaboration_protocol::SessionRef {
+            endpoint: endpoint.clone(),
+            session_id,
+        };
+        self.owner_session_snapshot(&target)
+            .is_some_and(|s| matches!(s.lifecycle, SessionLifecycle::Live { .. }))
+    }
+
     pub fn client_start_agents(&self) -> Vec<StartAgent> {
         let latest = self
             .inner
@@ -341,9 +314,6 @@ impl ExternalProviderSupervisor {
                     return None;
                 }
                 let agent_program = program(endpoint)?;
-                if agent_program == AgentProgram::Codex {
-                    return None;
-                }
                 let catalog = latest.get(endpoint);
                 let (models, modes) = catalog
                     .map(|catalog| choices(catalog, self.provider_kind_for(endpoint)))

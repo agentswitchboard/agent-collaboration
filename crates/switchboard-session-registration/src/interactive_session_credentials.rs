@@ -4,7 +4,7 @@
 //! owner) has no row in `provider-operations.sqlite`. `codex-router session admit` first asks
 //! Central for the Mac owner's `session_admission` approval (D119, P1); only with an approved
 //! approval id does it register the chat as an ordinary session created by that approval and
-//! keep its sealed secret in `credentials.sqlite`. Every lookup here refuses a session that
+//! keep its sealed secret in `credentials.sqlite`. Every interactive proof refuses a session that
 //! has a managed provider registration, so a Router-launched session keeps its own custody path.
 
 use std::sync::{
@@ -37,6 +37,14 @@ mod interactive_proof;
 use interactive_admission_approval::AdmissionApprovalLookup;
 pub use interactive_admission_approval::{AdmissionApprovalRefused, PendingInteractiveAdmission};
 pub use interactive_harness::{InteractiveHarness, UnknownInteractiveHarness};
+
+/// Local presence may veto a second writer without granting interactive access.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LocalSessionKind {
+    InteractiveAdmitted,
+    Managed,
+    NotKnown,
+}
 
 /// One admission request after its fields were validated at the operator boundary.
 #[derive(Clone, Debug)]
@@ -676,6 +684,40 @@ impl InteractiveSessionCredentials {
         Ok(Some(harness.harness_kind()))
     }
 
+    /// Classify only an exact endpoint on this machine's active enrollment.
+    pub async fn local_session_kind(
+        &self,
+        session: &workspace_ids::SessionRef,
+        harness: InteractiveHarness,
+    ) -> Result<LocalSessionKind, InteractiveAdmissionFailure> {
+        let Some(row) = self
+            .credentials
+            .lock()
+            .await
+            .lookup_session_credential_by_agent_session_id(&session.session_id)
+            .await
+            .map_err(|_| InteractiveAdmissionFailure::Store)?
+        else {
+            return Ok(LocalSessionKind::NotKnown);
+        };
+        let Some(active) = self.active_enrollment().await? else {
+            return Ok(LocalSessionKind::NotKnown);
+        };
+        if !credential_uses_enrollment(&row, &active)
+            || row.machine_id != session.machine_id
+            || row.agent_program != harness.stored()
+            || row.endpoint_id != harness.endpoint_id()
+        {
+            return Ok(LocalSessionKind::NotKnown);
+        }
+        let target = stored_session_ref(&row).ok_or(InteractiveAdmissionFailure::Store)?;
+        Ok(if self.is_managed(&target).await? {
+            LocalSessionKind::Managed
+        } else {
+            LocalSessionKind::InteractiveAdmitted
+        })
+    }
+
     /// Check the local machine and harness against the same credential that passed
     /// the active enrollment and interactive ownership checks.
     pub async fn is_admitted_interactive_session(
@@ -683,14 +725,8 @@ impl InteractiveSessionCredentials {
         session: &workspace_ids::SessionRef,
         harness: InteractiveHarness,
     ) -> Result<bool, InteractiveAdmissionFailure> {
-        let credential = self
-            .active_interactive_credential(&session.session_id)
-            .await?;
-        Ok(credential.is_some_and(|row| {
-            row.machine_id == session.machine_id
-                && row.agent_program == harness.stored()
-                && row.endpoint_id == harness.endpoint_id()
-        }))
+        Ok(self.local_session_kind(session, harness).await?
+            == LocalSessionKind::InteractiveAdmitted)
     }
 
     async fn active_interactive_credential(

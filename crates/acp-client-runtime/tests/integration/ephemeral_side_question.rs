@@ -110,6 +110,7 @@ fn opening() -> ForkOpening {
         mode: "plan".into(),
         setup: OpenSetup {
             cwd: "/work".into(),
+            requested_access: None,
             scratch_folder: None,
             work_roots: Default::default(),
             mcp_session_auth: None,

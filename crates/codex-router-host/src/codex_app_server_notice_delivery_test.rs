@@ -809,6 +809,7 @@ mod codex_host_fixture {
         });
 
         let services = RexServices {
+            nudge_enabled: true,
             registry: RexBindingRegistry::new(rex.clone()),
             delivery: rex.clone(),
             process: rex.clone(),

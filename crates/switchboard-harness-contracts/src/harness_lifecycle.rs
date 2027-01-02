@@ -181,6 +181,11 @@ pub trait OwnerHarnessBinding<Payloads: HarnessLifecyclePayloads>:
         reply: LifecycleReply<CloseFact>,
     ) -> Result<(), LifecycleRefusal>;
 
+    /// Return adapter guidance only while both load attempts remain unanswered and silent.
+    fn silent_restore_message(&self, _run: RunAttempt<crate::LoadAttempt>) -> Option<&'static str> {
+        None
+    }
+
     /// Check that the exact opening is still available before adopting its settings.
     fn opening_is_held(&self, attempt: OpenAttempt) -> Held;
 

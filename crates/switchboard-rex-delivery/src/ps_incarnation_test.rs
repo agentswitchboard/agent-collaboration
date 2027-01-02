@@ -3,6 +3,83 @@ use crate::ports::{ProcessIncarnationPort as _, ProcessStart};
 use std::os::unix::process::ExitStatusExt as _;
 
 #[test]
+fn ancestor_rows_preserve_executable_paths_and_updated_harness_names() {
+    use crate::domain::RexInteractiveHarness;
+    let rows = super::parse_ancestor_rows(
+        " 41 501 Wed Dec  2 04:05:06 2026   /Applications/Rex Server.app/Rex Server  \n\
+         42 501 Wed Dec  2 04:05:06 2026 /tools/claude/versions/2.1.358\n\
+         43 501 Wed Dec  2 04:05:06 2026 /tools/agy.123.old\n\
+         44 501 Wed Dec  2 04:05:06 2026 -zsh\n",
+    )
+    .unwrap();
+    let processes: Vec<_> = rows
+        .iter()
+        .map(|row| super::identify(row, &row.command).unwrap())
+        .collect();
+    let [server, claude, agy, shell] = processes.as_slice() else {
+        panic!("missing processes")
+    };
+    assert_eq!(server.program.pid, 41);
+    assert_eq!(server.program.user_id, 501);
+    assert_eq!(server.started_at_ms, 1_796_184_306_000);
+    assert_eq!(
+        server.program.path.as_deref(),
+        Some("/Applications/Rex Server.app/Rex Server")
+    );
+    assert_eq!(server.program.name, "Rex Server");
+    assert!(RexInteractiveHarness::Claude.accepts(&claude.program));
+    assert!(RexInteractiveHarness::Antigravity.accepts(&agy.program));
+    assert_eq!(shell.program.name, "zsh");
+}
+
+#[test]
+fn only_a_clean_empty_listing_proves_all_ancestors_exited() {
+    let listing = |stderr: &str| {
+        answer_of(std::process::Output {
+            status: std::process::ExitStatus::from_raw(1 << 8),
+            stdout: vec![],
+            stderr: stderr.into(),
+        })
+        .and_then(|text| super::parse_ancestor_rows(&text))
+    };
+    assert!(listing("").unwrap().is_empty());
+    assert!(listing("ps: permission denied").is_none());
+    for invalid in [
+        "x 501 Wed Dec 2 04:05:06 2026 agy",
+        "41 -1 Wed Dec 2 04:05:06 2026 agy",
+        "41 501 Wed Dec 2 04:05:06 2026  ",
+        "41 501 Wed Dec 2 25:05:06 2026 agy",
+        "41 501 Wed Dec 2 04:05:06 2026 agy\nmalformed",
+    ] {
+        assert!(super::parse_ancestor_rows(invalid).is_none(), "{invalid}");
+    }
+}
+
+#[test]
+fn interpreter_scripts_are_matched_by_pid_after_flags() {
+    let rows = super::parse_ancestor_rows(
+        "41 501 Wed Dec 2 04:05:06 2026 /Program Files/node\n42 501 Wed Dec 2 04:05:06 2026 bun",
+    )
+    .unwrap();
+    let mut programs: Vec<_> = rows
+        .into_iter()
+        .map(|row| {
+            let process = super::identify(&row, &row.command).unwrap();
+            (row.command, process)
+        })
+        .collect();
+    super::attach_scripts(&mut programs,
+        "42 bun --smol /app/claude.js arg\n41 /Program Files/node --max-old-space-size=512 /app/codex.js arg",
+    ).unwrap();
+    let scripts: Vec<_> = programs
+        .iter()
+        .map(|(_, p)| p.program.script.as_deref())
+        .collect();
+    assert_eq!(scripts, [Some("/app/codex.js"), Some("/app/claude.js")]);
+    assert!(super::attach_scripts(&mut programs, "invalid").is_none());
+}
+
+#[test]
 fn adapter_reports_current_process_as_router_pid() {
     let clock = std::sync::Arc::new(router_clock::ManualClock::new(chrono::DateTime::UNIX_EPOCH));
     let adapter = PsProcessIncarnationAdapter(clock);

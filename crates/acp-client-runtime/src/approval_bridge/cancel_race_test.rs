@@ -1,6 +1,7 @@
 //! Deterministic barrier proof for REV-02: concurrent `begin_cancel` vs `admit_translated_ask`
 //! while a callback already holds `PermissionResponseGuard` never hangs `OwnerApprovalDrain`.
 
+use crate::approval_turn_cancellation::{AcpApprovalConnection, AcpResponseTracking};
 use std::sync::{Arc, Mutex};
 
 use agent_client_protocol::{

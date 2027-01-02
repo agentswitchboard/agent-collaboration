@@ -9,6 +9,7 @@ use switchboard_harness_controller::external_provider_supervisor::{
 use tokio_util::sync::CancellationToken;
 #[derive(Clone)]
 pub(crate) struct HostApprovalAttachment {
+    pub codex: Option<codex_app_server_harness::runtime::ApprovalAttachment>,
     pub acp: acp_client_runtime::approval_bridge::AcpApprovalCustodyAttachment,
     pub claude_sdk: Option<claude_sdk_harness::ClaudeSdkApprovalAttachment>,
 }
@@ -18,6 +19,7 @@ impl From<acp_client_runtime::approval_bridge::AcpApprovalCustodyAttachment>
     fn from(acp: acp_client_runtime::approval_bridge::AcpApprovalCustodyAttachment) -> Self {
         Self {
             acp,
+            codex: None,
             claude_sdk: None,
         }
     }
@@ -25,15 +27,9 @@ impl From<acp_client_runtime::approval_bridge::AcpApprovalCustodyAttachment>
 pub(crate) trait HostConnection: HarnessConnection {
     fn attach_approval_custody(&self, attachment: HostApprovalAttachment);
 }
-pub(super) type ApprovalInstaller = Arc<
-    OnceLock<
-        Arc<
-            dyn Fn(&Arc<dyn HostConnection>, &crate::session_owner_door::SessionOwnerDoor)
-                + Send
-                + Sync,
-        >,
-    >,
->;
+type InstallApprovals =
+    dyn Fn(&Arc<dyn HostConnection>, &crate::session_owner_door::SessionOwnerDoor) + Send + Sync;
+pub(super) type ApprovalInstaller = Arc<OnceLock<Arc<InstallApprovals>>>;
 impl ExternalProviderBinding {
     pub(super) fn into_controller(
         self,
@@ -120,4 +116,89 @@ pub(crate) struct ProfileLaunch {
     pub(crate) id: Uuid,
     pub(crate) revision: i64,
     pub(crate) starter: Arc<dyn AccountDoorStarter>,
+}
+
+use core::local_protocol_connection::{ControlMethods, LocalProtocolConnection};
+impl HostConnection for LocalProtocolConnection<HostApprovalAttachment> {
+    fn attach_approval_custody(&self, attachment: HostApprovalAttachment) {
+        self.attach(attachment);
+    }
+}
+
+impl ExternalProviderBinding {
+    pub(crate) fn native_codex(
+        identity: ProviderBindingIdentity,
+        gate: collaboration_runtime::NativeGenerationGate,
+        tools: crate::codex_thread_loading::CodexThreadTools,
+        clock: Arc<dyn router_clock::RuntimeClock>,
+    ) -> Self {
+        use crate::host_request_policy::HostRequestPolicy;
+        use codex_app_server_harness::{CodexAppServerHarnessProvider, runtime as native};
+        use native::{CodexRuntimeControls as Controls, PromptPrepareError};
+        let legacy = gate.clone();
+        let mut inputs = native::native_inputs(
+            Arc::new(native::GateLookup(move || {
+                let child = gate.acquire().ok()?;
+                Some(native::NativeChild {
+                    epoch: child.epoch(),
+                    socket_path: child.backend_path().to_owned(),
+                    retirement: child.retirement(),
+                })
+            })),
+            Arc::new(move |thread, turn| legacy.has_live_turn(thread, turn)),
+            clock,
+            std::iter::empty(),
+        );
+        inputs.thread_configurator = Some(Arc::new(tools));
+        let ingress = Arc::new(SessionOwnerIngress::default());
+        let policy = Arc::new(HostRequestPolicy(ingress.clone()));
+        let retirement = CancellationToken::new();
+        let controls = Arc::new(ControlMethods {
+            provider: Controls::new(inputs.clone()),
+            fork: Controls::fork_session,
+            discard: Controls::discard_fork,
+            delete: Controls::delete_ephemeral_fork,
+            ask: Controls::run_ephemeral_side_question,
+        });
+        let connection = LocalProtocolConnection::<HostApprovalAttachment>::new(
+            move |tasks, attachments| {
+                Arc::new(CodexAppServerHarnessProvider::new(
+                    inputs.clone(),
+                    policy.clone(),
+                    Arc::new(move |owner| {
+                        let attachment = attachments.get()?;
+                        let bindings = attachment.acp.clone();
+                        Some(attachment.codex.as_ref()?.scope(
+                            owner,
+                            Arc::new(move |session| bindings.local_session_binding(session)),
+                        ))
+                    }),
+                    tasks,
+                ))
+            },
+            codex_app_server_harness::capabilities,
+            |input| {
+                native::prepare_prompt(input).map_err(|error| {
+                    use core::PromptSelectionRefusal::{InvalidSelection, Unsupported};
+                    let (kind, message) = match error {
+                        PromptPrepareError::InvalidSelection(text) => (InvalidSelection, text),
+                        PromptPrepareError::Unsupported(text) => (Unsupported, text),
+                    };
+                    core::PromptRefusal::Selection { kind, message }
+                })
+            },
+            retirement.clone(),
+        )
+        .with_controls(controls);
+        Self::new(
+            identity,
+            Arc::new(connection),
+            retirement,
+            ingress,
+            #[cfg(any(test, feature = "test-support"))]
+            Default::default(),
+            #[cfg(all(debug_assertions, unix, feature = "harness-work-observation"))]
+            acp_client_runtime::work_call_observation::host_work_observation_sink(),
+        )
+    }
 }

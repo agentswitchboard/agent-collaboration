@@ -6,6 +6,7 @@ use tokio::sync::Notify;
 fn restore_setup() -> OpenSetup {
     OpenSetup {
         cwd: "/work".into(),
+        requested_access: None,
         work_roots: Default::default(),
         scratch_folder: None,
         mcp_session_auth: None,
@@ -73,6 +74,7 @@ async fn sdk_directories(setup: OpenSetup, restore: Option<RestoreVia>) -> Vec<S
             requested: RequestedProviderSettings::default(),
         },
         Some(via) => OpenRequest::Restore {
+            recreate_if_empty: false,
             owner: fixture.owner,
             run: fixture.run,
             session: HarnessSessionId(id()),
@@ -184,6 +186,7 @@ async fn assert_auto_restore(session: HarnessSessionId, via: RestoreVia) {
     let mut fixture = Fixture::new();
     let (reply, response) = channel();
     let request = OpenRequest::Restore {
+        recreate_if_empty: false,
         owner: fixture.owner,
         run: fixture.run,
         session,
@@ -274,12 +277,14 @@ async fn restored_settings_are_confirmed_only_after_ingress_accepts_the_entire_r
     });
     let (reply, mut response) = channel();
     let request = OpenRequest::Restore {
+        recreate_if_empty: false,
         owner: fixture.owner,
         run: fixture.run,
         session: HarnessSessionId(id()),
         via: RestoreVia::Load,
         setup: OpenSetup {
             cwd: "/unsafe".into(),
+            requested_access: None,
             work_roots: Default::default(),
             scratch_folder: None,
             mcp_session_auth: None,

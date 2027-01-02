@@ -32,18 +32,29 @@ use crate::{
 /// The managed ACP tier of wake delivery. It answers for every session a live managed
 /// owner runs, busy or not, so such a wake never reaches another harness.
 struct ManagedAcpWakeAdapter {
+    loader: Option<Arc<dyn super::SleepingRecipientPort>>,
     supervisor: Arc<ExternalProviderSupervisor>,
     machine: MachineId,
     machine_label: MachineLabel,
 }
 
 impl crate::external_provider_supervisor::HostSupervisor {
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn wake_delivery_tier(
         self: &Arc<Self>,
         machine: MachineId,
         machine_label: MachineLabel,
     ) -> Arc<dyn WakeDeliveryTier> {
+        self.wake_tier_with_loader(machine, machine_label, None)
+    }
+    pub(crate) fn wake_tier_with_loader(
+        self: &Arc<Self>,
+        machine: MachineId,
+        machine_label: MachineLabel,
+        loader: Option<Arc<dyn super::SleepingRecipientPort>>,
+    ) -> Arc<dyn WakeDeliveryTier> {
         Arc::new(ManagedAcpWakeAdapter {
+            loader,
             supervisor: self.clone(),
             machine,
             machine_label,
@@ -57,7 +68,34 @@ impl WakeDeliveryTier for ManagedAcpWakeAdapter {
         request: &'call WakeDeliveryRequest,
     ) -> WakeTierFuture<'call> {
         Box::pin(async move {
-            match self.resolve(request) {
+            if request.target.machine_id != self.machine {
+                return WakeTierOutcome::NotMine;
+            }
+            let mut resolved = self.resolve(request);
+            if matches!(resolved, Ok(None))
+                && let Some(loader) = &self.loader
+            {
+                use switchboard_harness_controller::external_provider_supervisor::sleeping_recipient::{SleepingDelivery, WakeReplies};
+                use WakeHandoverOutcome::{Deferred, Refused};
+                let delivery = match request.delivery {
+                    MessageDelivery::Steer => SleepingDelivery::Steer,
+                    MessageDelivery::Auto | MessageDelivery::Queue => SleepingDelivery::Wake,
+                };
+                resolved = self
+                    .supervisor
+                    .sleeping_recipient(loader.clone(), &request.target, delivery)
+                    .await
+                    .for_wake(
+                        || self.resolve(request),
+                        WakeReplies {
+                            closed: Refused(MessageRefusal::SessionClosed),
+                            missing: Refused(MessageRefusal::UnknownSession),
+                            cannot_steer: Refused(MessageRefusal::CannotSteer),
+                            waiting: Deferred,
+                        },
+                    );
+            }
+            match resolved {
                 Ok(Some((target, run))) => {
                     WakeTierOutcome::Handled(self.submit(request, target, run).await)
                 }

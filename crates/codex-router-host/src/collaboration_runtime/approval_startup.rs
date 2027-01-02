@@ -27,6 +27,7 @@ use tokio_util::task::TaskTracker;
 
 /// Composed handles handed once at startup to the message system and provider supervisor.
 pub struct ComposedApprovalCore {
+    pub codex_harness: codex_app_server_harness::runtime::ApprovalAttachment,
     pub codex_attachment: CodexApprovalAttachment,
     pub link_bridge: ApprovalLinkBridge,
     pub claude_sdk_attachment: ClaudeSdkApprovalAttachment,
@@ -38,6 +39,7 @@ pub struct ComposedApprovalCore {
 
 #[derive(Clone)]
 struct ApprovalHarnesses {
+    codex_harness: Arc<codex_app_server_harness::CodexApprovalHarness>,
     claude_sdk: Arc<ClaudeSdkApprovalHarness>,
     acp: Arc<AcpApprovalHarness>,
     codex: Arc<CodexApprovalHarness>,
@@ -47,6 +49,8 @@ impl ApprovalHarnesses {
     fn owner(&self, wait: &WaitingRequestId) -> &dyn ApprovalHarnessPort {
         if self.claude_sdk.owns_wait(wait) {
             self.claude_sdk.as_ref()
+        } else if self.codex_harness.owns_wait(wait) {
+            self.codex_harness.as_ref()
         } else if self.codex.owns_wait(wait) {
             self.codex.as_ref()
         } else {
@@ -226,6 +230,9 @@ pub fn compose_approval_core(
     let owner_values = Arc::new(owner_values);
     let harness = Arc::new(AcpApprovalHarness::new(Arc::clone(&harness_values)));
     let claude_sdk = Arc::new(ClaudeSdkApprovalHarness::new(approval_value_builders().0));
+    let codex_harness = Arc::new(codex_app_server_harness::CodexApprovalHarness::new(
+        harness_values.clone(),
+    ));
     let codex = Arc::new(CodexApprovalHarness::new(harness_values.clone()));
     let link_bridge = ApprovalLinkBridge::new(Arc::clone(&clock));
     let id_mint = ClockApprovalIdMint::new(Arc::clone(&clock));
@@ -237,6 +244,7 @@ pub fn compose_approval_core(
     let custody = Arc::new(ApprovalCustodyService::new_awaiting_authority(
         custody_values,
         ApprovalHarnesses {
+            codex_harness: codex_harness.clone(),
             claude_sdk: claude_sdk.clone(),
             acp: harness.clone(),
             codex: codex.clone(),
@@ -279,10 +287,15 @@ pub fn compose_approval_core(
         custody: custody_port.clone(),
         router_tools: Default::default(),
     };
+    let codex_harness = codex_app_server_harness::runtime::ApprovalAttachment {
+        harness: codex_harness,
+        custody: custody_port.clone(),
+    };
     let acp_attachment =
         AcpApprovalCustodyAttachment::new(custody_port, harness, harness_values, clock);
 
     ComposedApprovalCore {
+        codex_harness,
         claude_sdk_attachment,
         codex_attachment,
         link_bridge,

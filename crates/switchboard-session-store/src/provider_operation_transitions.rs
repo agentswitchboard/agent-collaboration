@@ -55,6 +55,7 @@ impl ProviderOperationStore {
         {
             return Err(ProviderOperationStoreError::TransitionConflict);
         }
+        Self::record_prompt_dispatch(&mut transaction, &record).await?;
         let committed = transaction.commit_if(may_commit).await?;
         #[cfg(any(test, feature = "test-support"))]
         if committed && self.dispatch_mark_receipt_fault.as_ref() == Some(operation_id) {

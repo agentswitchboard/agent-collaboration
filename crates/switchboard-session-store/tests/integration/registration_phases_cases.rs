@@ -528,3 +528,40 @@ async fn exact_work_state_is_local_to_the_endpoint_even_during_settlement() -> T
     assert!(guard.session_record(&cursor.target).await?.is_some());
     Ok(())
 }
+
+#[tokio::test]
+async fn registered_launch_keeps_only_the_creators_explicit_empty_proof() {
+    for fresh in [true, false] {
+        let root = tempfile::tempdir().unwrap();
+        let mut store = ProviderOperationStore::open(&root.path().join("launch.sqlite"))
+            .await
+            .unwrap();
+        let mut session = record("claude-local", "launched").unwrap();
+        session.resume.empty_unprompted = fresh;
+        let scope = attachment().unwrap();
+        store
+            .record_provider_launch(&session, &scope, &launch(StoredHarness::Claude))
+            .await
+            .unwrap();
+        store
+            .save_provider_registration(
+                &session.target,
+                &scope,
+                &ProviderSessionBinding::new(CENTRAL_ID.parse().unwrap()),
+                11,
+            )
+            .await
+            .unwrap();
+        let observed = store
+            .session_record(&session.target)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(observed.resume.empty_unprompted, fresh);
+        assert_eq!(
+            store.list_sessions(&session.target.endpoint).await.unwrap(),
+            vec![observed]
+        );
+        store.close().await.unwrap();
+    }
+}

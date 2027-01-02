@@ -34,11 +34,13 @@ fn restore_request(
     run: RunAttempt<LoadAttempt>,
 ) -> OpenRequest {
     OpenRequest::Restore {
+        recreate_if_empty: false,
         owner,
         run,
         session: HarnessSessionId("reactive-session-1".into()),
         via: RestoreVia::Load,
         setup: OpenSetup {
+            requested_access: None,
             cwd: fixture._root.path().to_owned(),
             work_roots: Default::default(),
             scratch_folder: None,
@@ -108,11 +110,13 @@ async fn a_pending_restore_waits_and_a_held_restore_needs_its_owner_to_continue(
     );
     assert_eq!(held.valid_moves(), &[LifecycleMove::ContinueHeldOpening]);
     let load_with_wrong_session = OpenRequest::Restore {
+        recreate_if_empty: false,
         owner,
         run,
         session: HarnessSessionId("other-session".into()),
         via: RestoreVia::Load,
         setup: OpenSetup {
+            requested_access: None,
             cwd: fixture._root.path().to_owned(),
             work_roots: Default::default(),
             scratch_folder: None,

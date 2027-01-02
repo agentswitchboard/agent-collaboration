@@ -17,9 +17,17 @@ async fn assert_plans(store: &mut ProviderOperationStore) {
     for (statement, index) in [
         (
             "UPDATE provider_session_records
-             SET provider_resume_session_id=?, updated_at_ms=MAX(updated_at_ms,?)
+             SET empty_unprompted=0, provider_resume_session_id=?, updated_at_ms=MAX(updated_at_ms,?)
              WHERE target_service_id=? AND target_endpoint_id=? AND target_session_id=?
                AND (registration_phase IS NULL OR registration_phase='registered')",
+            "sqlite_autoindex_provider_session_records_1",
+        ),
+        (
+            include_str!("queries/record_prompt_dispatch.sql"),
+            "sqlite_autoindex_provider_session_records_1",
+        ),
+        (
+            include_str!("queries/record_last_real_turn_ended_at.sql"),
             "sqlite_autoindex_provider_session_records_1",
         ),
         (
@@ -89,7 +97,7 @@ async fn assert_plans(store: &mut ProviderOperationStore) {
     }
 }
 
-async fn measure_provider_work(count: i64) -> [usize; 19] {
+async fn measure_provider_work(count: i64) -> [usize; 22] {
     let temp = tempfile::tempdir().unwrap();
     let mut store = ProviderOperationStore::open(&temp.path().join("sessions.sqlite"))
         .await
@@ -321,6 +329,41 @@ async fn measure_provider_work(count: i64) -> [usize; 19] {
         .await
         .unwrap();
     let managed_launch = measured();
+    let mut empty = new_session.clone();
+    empty.resume.empty_unprompted = true;
+    empty.target.session_id = "direct-dispatch".to_owned().try_into().unwrap();
+    store
+        .record_provider_launch(&empty, &attachment, &launch)
+        .await
+        .unwrap();
+    let direct = crate::write_fixture::prompt_admission(&empty.target, 11);
+    let id = direct.operation_id.clone();
+    store
+        .admit_with_target(direct, Some(&empty.target), None, None, || true)
+        .await
+        .unwrap()
+        .unwrap();
+    measured();
+    store.mark_may_have_dispatched(&id, 16).await.unwrap();
+    let dispatch = measured();
+
+    empty.target.session_id = "queued-dispatch".to_owned().try_into().unwrap();
+    store
+        .record_provider_launch(&empty, &attachment, &launch)
+        .await
+        .unwrap();
+    let queued = crate::write_fixture::prompt_admission(&empty.target, 12);
+    measured();
+    store
+        .admit_queued_prompt_at_dispatch(queued, &empty.target, 16)
+        .await
+        .unwrap();
+    let queued_dispatch = measured();
+    store
+        .record_last_real_turn_ended_at(&target, 16)
+        .await
+        .unwrap();
+    let turn_end = measured();
     store
         .record_provider_resume_session_id(
             &target,
@@ -368,9 +411,12 @@ async fn measure_provider_work(count: i64) -> [usize; 19] {
         settle,
         managed_launch,
         save_resume,
+        dispatch,
+        queued_dispatch,
+        turn_end,
     ];
     eprintln!(
-        "provider rows={count} steps [unsettled,list,close,lookup,exact,miss,exact_miss,close_miss,catch_up,reopen,folder_miss,200_folder_reads,create,model,read_selection,effort,settle,managed_launch,save_resume] = {results:?}"
+        "provider rows={count} steps [unsettled,list,close,lookup,exact,miss,exact_miss,close_miss,catch_up,reopen,folder_miss,200_folder_reads,create,model,read_selection,effort,settle,managed_launch,save_resume,dispatch,queued_dispatch,turn_end] = {results:?}"
     );
     results
 }

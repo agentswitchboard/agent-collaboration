@@ -109,7 +109,8 @@ async fn an_unloaded_session_is_restored_for_a_start_and_refused_when_not_exact(
     let (rig, session) = rig_with_session("unloaded").await;
     let sender = driver(person(1), &workspace(1));
     rig.agent.set_loaded(false);
-    rig.agent.set_restore(RestoreOutcome::NotExact);
+    rig.agent
+        .set_restore(RestoreOutcome::NotExact { detail: None });
 
     let refused = rig
         .ending(

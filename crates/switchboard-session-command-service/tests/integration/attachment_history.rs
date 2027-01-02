@@ -343,7 +343,8 @@ async fn only_new_authorized_uploads_restore_history() {
     let session = rig.add_session("cold", Some(&w)).await;
     let sender = driver(person(1), &w);
     rig.agent.set_loaded(false);
-    rig.agent.set_restore(RestoreOutcome::NotExact);
+    rig.agent
+        .set_restore(RestoreOutcome::NotExact { detail: None });
     let manifest = begin_image(&rig, &session);
     let mut old = manifest.clone();
     old.read_version = Version::V1;

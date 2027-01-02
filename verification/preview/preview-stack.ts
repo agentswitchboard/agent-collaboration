@@ -12,6 +12,7 @@ import {
   installedCodexRelease,
   macEnvironment,
   prepareMac,
+  previewCallerHarness,
   realOwnerHome,
   type MacPlan,
 } from "./preview-accounts.ts";
@@ -240,7 +241,7 @@ async function admitCaller(
         ...flagList({
           "--workspace": workspaceId,
           "--session": sessionId,
-          "--harness": "claude",
+          "--harness": previewCallerHarness,
           "--router-root": plan.routerRoot,
         }),
         "--json",

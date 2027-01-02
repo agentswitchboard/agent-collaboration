@@ -19,7 +19,7 @@ use provider_session_machines::{
         RestoreSettingRefusal, RunRetirement, SessionCreatedSetupFact, SessionHarnessPayloads,
         SessionLifecyclePort, SettingAttempt, SettingFact, SetupReport,
     },
-    session_lifecycle_machine::CloseAttempt,
+    session_lifecycle_machine::{CloseAttempt, LoadAttempt},
     session_owner::{OwnerAddress, RunAttempt},
 };
 use router_clock::RuntimeClock;
@@ -188,6 +188,13 @@ impl<Port: AcpRequestPayloads> OwnerHarnessBinding<SessionHarnessPayloads<Port::
         reply: LifecycleReply<CloseFact>,
     ) -> Result<(), LifecycleRefusal> {
         self.openings.close(attempt, reply)
+    }
+
+    fn silent_restore_message(&self, run: RunAttempt<LoadAttempt>) -> Option<&'static str> {
+        self.work.wire.silent_restore_message(
+            transport_run(self.openings.owner(), run.generation),
+            run.attempt,
+        )
     }
 
     fn opening_is_held(&self, attempt: OpenAttempt) -> Held {

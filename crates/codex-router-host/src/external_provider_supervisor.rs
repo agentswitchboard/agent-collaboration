@@ -11,7 +11,7 @@ pub use core::{
 };
 pub(crate) use core::{
     ExactTurnSteer, OwnerPromptPlacement, PrepareProviderScratch, RuntimeBinding, SessionQueuePlan,
-    failure, operation_store_deadline_failed, restore_failure_text, unavailable_failure,
+    failure, operation_store_deadline_failed, unavailable_failure,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use core::{

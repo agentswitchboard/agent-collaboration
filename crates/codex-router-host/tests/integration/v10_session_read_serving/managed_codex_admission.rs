@@ -529,4 +529,5 @@ async fn prompt_timeout_after_managed_create_keeps_running_target() {
 }
 
 mod remote_acp_journey;
+mod remote_codex_first_turn;
 mod remote_codex_journey;

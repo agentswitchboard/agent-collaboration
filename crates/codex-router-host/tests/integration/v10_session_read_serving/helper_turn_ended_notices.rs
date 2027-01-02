@@ -213,7 +213,7 @@ async fn restart_closes_open_helper_turn_once_and_second_restart_sends_no_duplic
     // First restart: startup repair closes the open turn and notifies the parent once.
     start_runtime_and_inspect(&mut stack).await;
     step_mark_expecting_flush(&mut stack).await;
-    let _ = step_minute_marks(&mut stack, 2).await;
+    hand_over_after_restart(&mut stack, &parent).await;
 
     let expected_notice = cut_off_notice(&helper);
     let inbox_after_first_restart = wait_for_direct_inbox_nonempty(&stack, &parent).await;
@@ -267,7 +267,7 @@ async fn clean_stop_during_open_helper_turn_notifies_parent_once_after_restart_a
     // First start after the clean stop: the outbox flushes the saved cut-off notice once.
     start_runtime_and_inspect(&mut stack).await;
     step_mark_expecting_flush(&mut stack).await;
-    let _ = step_minute_marks(&mut stack, 2).await;
+    hand_over_after_restart(&mut stack, &parent).await;
 
     let expected_notice = cut_off_notice(&helper);
     assert!(
@@ -408,7 +408,7 @@ async fn clean_stop_with_unsaved_end_and_startup_repair_still_sends_exactly_one_
     // `started_at_ms`; its request id collides cleanly with the clean-stop outbox row.
     start_runtime_and_inspect(&mut stack).await;
     step_mark_expecting_flush(&mut stack).await;
-    let _ = step_minute_marks(&mut stack, 2).await;
+    hand_over_after_restart(&mut stack, &parent).await;
 
     let expected_notice = cut_off_notice(&helper);
     let inbox = wait_for_direct_inbox_nonempty(&stack, &parent).await;
@@ -419,4 +419,54 @@ async fn clean_stop_with_unsaved_end_and_startup_repair_still_sends_exactly_one_
     );
 
     stack.stop().await;
+}
+
+// Central can answer the send before its offer reaches this Mac. Keep time
+// at the flush until the offer lands, without marking the notice seen.
+// Then hold the first handover mark until the parent has answered.
+async fn hand_over_after_restart(
+    stack: &mut super::stack::V10Stack,
+    parent: &collaboration_protocol::SessionRef,
+) {
+    use switchboard_machine_core_store::{InboxStore, MACHINE_LOCAL_DATABASE, MachineLocalStore};
+
+    let address = message_address(stack, parent);
+    let mut inbox = InboxStore::new(
+        MachineLocalStore::open(&stack.work_directory().join(MACHINE_LOCAL_DATABASE))
+            .await
+            .expect("open the fixture inbox"),
+    );
+    loop {
+        assert_stack_alive(stack, "waiting for the local notice");
+        let rows = inbox.scan_direct_handoffs().await.expect("read handoffs");
+        assert!(rows.corrupt_rows.is_empty());
+        if rows.healthy.iter().any(|row| row.target == address) {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    drop(inbox);
+    trigger_next_handover_mark(stack).await;
+    let supervisor = stack.supervisor();
+    let mut snapshots = loop {
+        assert_stack_alive(stack, "waiting for the restarted parent's load");
+        if let Some((_, snapshots, _)) = supervisor
+            .session_snapshots_for_id(parent.session_id.clone())
+            .find(|(target, _, _)| target == parent)
+        {
+            break snapshots;
+        }
+        tokio::task::yield_now().await;
+    };
+    snapshots
+        .wait_for(|state| state.last_live_turn.is_some())
+        .await
+        .expect("parent stopped before completing the notice turn");
+    let _ = step_minute_marks(stack, 1).await;
+    let parent_id = String::from(parent.session_id.clone());
+    assert_eq!(
+        prompts_sent_to_session(stack.live_agent_receipt(), &parent_id).len(),
+        1,
+        "the restarted parent must get exactly one notice prompt without a manual load"
+    );
 }

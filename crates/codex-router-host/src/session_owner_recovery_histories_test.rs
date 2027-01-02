@@ -27,6 +27,7 @@ async fn create_on_door(
             rig.target.endpoint.clone(),
             operation,
             OpenSetup {
+                requested_access: None,
                 cwd: rig.store.path.parent().unwrap().to_owned(),
                 work_roots: Default::default(),
                 scratch_folder: None,

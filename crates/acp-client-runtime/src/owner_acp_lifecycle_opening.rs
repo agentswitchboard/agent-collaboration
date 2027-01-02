@@ -122,6 +122,7 @@ impl OwnerOpenings {
                 requested_mode,
                 requested_model,
                 requested_effort,
+                recreate_if_empty: _,
             } if owner == self.owner => self.open_restore(
                 RestoreOpening {
                     run,

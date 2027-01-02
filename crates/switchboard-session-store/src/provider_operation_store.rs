@@ -337,6 +337,9 @@ impl ProviderOperationStore {
         let record = Self::read_operation(&mut transaction, &admission.operation_id)
             .await?
             .ok_or(ProviderOperationStoreError::InvalidRecord)?;
+        if result.rows_affected() == 1 && dispatched_at_ms.is_some() {
+            Self::record_prompt_dispatch(&mut transaction, &record).await?;
+        }
         if !transaction.commit_if(may_commit).await? {
             return Ok(None);
         }
@@ -345,6 +348,27 @@ impl ProviderOperationStore {
         } else {
             ProviderOperationAdmissionResult::Existing(record)
         }))
+    }
+
+    // Keep the irreversible history marker in the dispatch transaction.
+    // A later unmark, lost receipt or retention pass cannot re-enable recreation.
+    async fn record_prompt_dispatch(
+        connection: &mut SqliteConnection,
+        record: &ProviderOperationRecord,
+    ) -> Result<(), ProviderOperationStoreError> {
+        if record.operation_kind == ProviderOperationKind::ConversationPrompt
+            && let Some(target) = &record.target
+        {
+            sqlx::query_file!(
+                "src/queries/record_prompt_dispatch.sql",
+                String::from(target.endpoint.service_id.clone()),
+                String::from(target.endpoint.endpoint_id.clone()),
+                String::from(target.session_id.clone()),
+            )
+            .execute(connection)
+            .await?;
+        }
+        Ok(())
     }
 
     pub async fn inspect(

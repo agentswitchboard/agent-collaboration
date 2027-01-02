@@ -186,6 +186,7 @@ pub(crate) fn created_session_resume_inputs(
     scratch_folder: Option<&std::path::Path>,
 ) -> ProviderSessionResumeInputs {
     ProviderSessionResumeInputs {
+        empty_unprompted: true,
         provider_resume_session_id: None,
         requested_mode,
         requested_model: None,

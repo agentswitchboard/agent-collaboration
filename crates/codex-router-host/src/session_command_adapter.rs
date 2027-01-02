@@ -264,11 +264,6 @@ impl CommandAgentPort for HostSessionCommandAdapter {
             self.supervisor.side_question(target, id, action).await
         })
     }
-    fn is_codex_session(&self, session: &SessionLogKey) -> bool {
-        session
-            .hub_session()
-            .is_some_and(|(_, endpoint, _)| endpoint == "codex-local")
-    }
     fn needs_approval(&self, session: &SessionLogKey, mode: &str) -> bool {
         mode_needs_approval(session, mode)
     }
@@ -356,12 +351,7 @@ impl CommandAgentPort for HostSessionCommandAdapter {
     {
         Box::pin(async move {
             let target = provider_session(session)?;
-            let Some(record) = self.store.session_record(&target).await.ok()? else {
-                use switchboard_harness_controller::external_provider_supervisor::ExternalProviderSupervisor as Controller;
-                return self
-                    .is_codex_session(session)
-                    .then(|| Controller::native_codex_capabilities(driver, owner, open));
-            };
+            let record = self.store.session_record(&target).await.ok()??;
             self.supervisor
                 .client_capabilities(record, driver, owner, open)
                 .await
@@ -584,25 +574,31 @@ impl CommandAgentPort for HostSessionCommandAdapter {
     ) -> PortCall<'call, RestoreOutcome> {
         Box::pin(async move {
             let Some(target) = provider_session(session) else {
-                return RestoreOutcome::NotExact;
+                return RestoreOutcome::NotExact { detail: None };
             };
             use crate::provider_acp_session_loading::ProviderSessionLoadOutcome;
             // The command owner has already admitted this load under the session lock.
-            match crate::provider_acp_session_loading::ensure_authorized_session_loaded(
+            let outcome = crate::provider_acp_session_loading::ensure_authorized_session_loaded(
                 &self.supervisor,
                 &self.restore_store,
                 self.ownership.as_ref(),
                 &target,
                 collaboration_contracts::LoadPolicy::MayLoad,
             )
-            .await
-            {
-                ProviderSessionLoadOutcome::Ready | ProviderSessionLoadOutcome::AlreadyLoaded => {
-                    RestoreOutcome::Restored
-                }
+            .await;
+            let lost = matches!(
+                outcome,
                 ProviderSessionLoadOutcome::Unavailable { .. }
-                | ProviderSessionLoadOutcome::ClosedWhileLoading { .. } => RestoreOutcome::Lost,
-                _ => RestoreOutcome::NotExact,
+                    | ProviderSessionLoadOutcome::ClosedWhileLoading { .. }
+            );
+            match crate::prompt_session_loader::load_result(outcome) {
+                Ok(()) => RestoreOutcome::Restored,
+                Err(failure) if lost => RestoreOutcome::Lost {
+                    detail: Some(failure.reason),
+                },
+                Err(failure) => RestoreOutcome::NotExact {
+                    detail: Some(failure.reason),
+                },
             }
         })
     }

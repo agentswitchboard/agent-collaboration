@@ -37,6 +37,7 @@ async fn exercise_failed_created_handoff(retire_before_result: bool) {
                 registration:
                     provider_session_machines::harness_lifecycle::CreateRegistration::Standalone,
                 setup: OpenSetup {
+                    requested_access: None,
                     cwd: fixture._root.path().to_owned(),
                     work_roots: Default::default(),
                     scratch_folder: Some(scratch),
@@ -204,6 +205,7 @@ async fn exercise_created_handoff(retire_before_commit: bool) {
                     provider_session_machines::harness_lifecycle::CreateRegistration::Standalone,
                 requested: Default::default(),
                 setup: OpenSetup {
+                    requested_access: None,
                     cwd: fixture._root.path().into(),
                     work_roots: Default::default(),
                     scratch_folder: None,

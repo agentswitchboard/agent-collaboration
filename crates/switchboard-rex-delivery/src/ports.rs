@@ -64,21 +64,42 @@ pub enum ProcessStart {
     /// The system gave no answer in time, which says nothing about the process.
     NoAnswer,
 }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProcessAncestors {
+    Known(Vec<i32>),
+    NoAnswer,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AncestorProcess {
+    pub program: Foreground,
+    pub started_at_ms: i64,
+}
+
 pub trait ProcessIncarnationPort: Send + Sync {
+    /// Inspect callers without Rex. Omit exited PIDs and return None on inspection failure.
+    fn inspect_ancestors<'a>(
+        &'a self,
+        pids: &'a [i32],
+    ) -> BoxFuture<'a, Option<Vec<AncestorProcess>>>;
     fn owner_uid(&self) -> u32;
     fn router_pid(&self) -> Option<i32>;
     fn started_at(&self, pid: i32) -> BoxFuture<'_, ProcessStart>;
     /// The caller itself, its parent and so on, from one look at all processes.
-    fn with_ancestors(&self, caller: i32) -> BoxFuture<'_, Vec<i32>>;
+    fn with_ancestors(&self, caller: i32) -> BoxFuture<'_, ProcessAncestors>;
 }
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]
 pub struct RexBindingStoreError(pub String);
-type SavedPanes = Vec<(SessionRef, SavedRexPane)>;
+#[derive(Debug, Default)]
+pub struct LoadedRexPanes {
+    pub panes: Vec<(SessionRef, SavedRexPane)>,
+    pub unreadable: usize,
+}
 /// Where bindings outlive the Router: one pane for each chat, and one chat for each pane. A saved
 /// chat takes the place of the earlier one in its pane.
 pub trait RexBindingStorePort: Send + Sync {
-    fn load(&self) -> BoxFuture<'_, Result<SavedPanes, RexBindingStoreError>>;
+    fn load(&self) -> BoxFuture<'_, Result<LoadedRexPanes, RexBindingStoreError>>;
     fn save<'a>(
         &'a self,
         session: &'a SessionRef,
@@ -95,7 +116,44 @@ pub trait RexBindingStorePort: Send + Sync {
 }
 #[derive(Debug)]
 pub struct AdmittedSessionLookupError;
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RexSessionKind {
+    InteractiveAdmitted,
+    Managed,
+    NotKnown,
+}
+
+impl RexSessionKind {
+    pub(crate) fn nudge_refusal(self, enabled: bool) -> Option<RexUnavailableReason> {
+        match self {
+            Self::InteractiveAdmitted => {
+                (!enabled).then_some(RexUnavailableReason::FeatureDisabled)
+            }
+            Self::Managed | Self::NotKnown => Some(RexUnavailableReason::NotAdmitted),
+        }
+    }
+}
+
 pub trait AdmittedSessionLookupPort: Send + Sync {
+    fn session_kind<'a>(
+        &'a self,
+        session: &'a SessionRef,
+        harness: RexInteractiveHarness,
+    ) -> BoxFuture<'a, Result<RexSessionKind, AdmittedSessionLookupError>> {
+        Box::pin(async move {
+            Ok(
+                if self
+                    .is_admitted_interactive_session(session, harness)
+                    .await?
+                {
+                    RexSessionKind::InteractiveAdmitted
+                } else {
+                    RexSessionKind::NotKnown
+                },
+            )
+        })
+    }
+
     fn is_admitted_interactive_session<'a>(
         &'a self,
         session: &'a SessionRef,

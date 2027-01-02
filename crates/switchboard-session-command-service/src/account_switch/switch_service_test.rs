@@ -305,7 +305,7 @@ impl CommandAgentPort for ProviderFixture {
             if self.scenario == Scenario::Rollback
                 && matches!(self.store.lock().await.state, State::OpeningTarget(_))
             {
-                return RestoreOutcome::Lost;
+                return RestoreOutcome::Lost { detail: None };
             }
             self.live.lock().await.loaded = true;
             RestoreOutcome::Restored

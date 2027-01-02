@@ -71,9 +71,12 @@ fn binding(target: &SessionRef) -> ProviderBindingIdentity {
     }
 }
 
-#[tokio::test]
-async fn recorded_session_loads_without_creating_a_replacement() {
-    let root = tempfile::tempdir().expect("fixture root");
+async fn recorded_session(
+    root: &tempfile::TempDir,
+) -> (
+    ExternalProviderSupervisor,
+    Arc<Mutex<ProviderOperationStore>>,
+) {
     let event_path = root.path().join("provider-method.txt");
     let target = target();
     let store = Arc::new(tokio::sync::Mutex::new(
@@ -115,6 +118,15 @@ async fn recorded_session_loads_without_creating_a_replacement() {
         crate::external_provider_runtime::acp_scripted_fixture::manual_clock(),
     )
     .expect("supervisor");
+    (supervisor, store)
+}
+
+#[tokio::test]
+async fn recorded_session_loads_without_creating_a_replacement() {
+    let root = tempfile::tempdir().expect("fixture root");
+    let event_path = root.path().join("provider-method.txt");
+    let target = target();
+    let (supervisor, store) = recorded_session(&root).await;
 
     let result = ensure_provider_session_loaded(
         &supervisor,
@@ -134,6 +146,86 @@ async fn recorded_session_loads_without_creating_a_replacement() {
         "session/load"
     );
     supervisor.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn a_persisted_account_switch_blocks_the_load_until_its_receipt_commits() {
+    use futures_util::FutureExt;
+    use switchboard_session_payloads::session_account::{
+        AccountSwitchTiming, SessionAccountSwitchOutcome,
+    };
+    use switchboard_session_store::account_switch::SwitchAddress;
+
+    let root = tempfile::tempdir().unwrap();
+    let event_path = root.path().join("provider-method.txt");
+    let (supervisor, store) = recorded_session(&root).await;
+    let target = target();
+    let address = SwitchAddress {
+        service: &String::from(target.endpoint.service_id.clone()),
+        endpoint: &String::from(target.endpoint.endpoint_id.clone()),
+        session: &String::from(target.session_id.clone()),
+        session_key: "fixture",
+    };
+    let pending = serde_json::from_value(serde_json::json!({
+        "phase": "RebindingAffinity",
+        "operation": {
+            "request_id": "01890f2e-7b4c-7cc0-98c4-000000000001",
+            "switch_id": "01890f2e-7b4c-7cc0-98c4-000000000002",
+            "route": {"Proxy": {"from": null}},
+            "to": "b",
+            "to_label": "B",
+            "warnings": [],
+            "timing": AccountSwitchTiming::AtTurnEnd
+        }
+    }))
+    .unwrap();
+    {
+        let mut writer = store.lock().await;
+        let idle = writer.account_switch_state(&address).await.unwrap();
+        writer
+            .persist_account_switch(&address, &idle, &pending, 2)
+            .await
+            .unwrap();
+    }
+
+    let mut load = std::pin::pin!(ensure_provider_session_loaded(
+        &supervisor,
+        &store,
+        &FixtureOwnership(LiveSessionOwnership::NotLive),
+        &target,
+        LoadPolicy::MayLoad,
+    ));
+    // Poll the load first, then acquire the store after its switch query releases it.
+    let mut writer = tokio::select! {
+        biased;
+        result = &mut load => panic!("load completed during the switch: {result:?}"),
+        writer = store.lock() => writer,
+    };
+    assert!(
+        supervisor
+            .session_load_turn(&target)
+            .now_or_never()
+            .is_some()
+    );
+    assert!(!event_path.exists());
+
+    let (request, _) = pending.active().unwrap();
+    let outcome = SessionAccountSwitchOutcome::Switched {
+        switch_id: request.switch_id.to_string(),
+        from_profile_id: None,
+        to_profile_id: request.to.clone(),
+        to_label: request.to_label.clone(),
+        warnings: vec![],
+    };
+    let receipt = "01890f2e-7b4c-7cc0-98c4-000000000003".parse().unwrap();
+    writer
+        .atomic_commit_receipt_and_clear_switch(&address, request, &receipt, &outcome, 3)
+        .await
+        .unwrap();
+    drop(writer);
+    assert_eq!(load.await, ProviderSessionLoadOutcome::Ready);
+    assert_eq!(std::fs::read_to_string(event_path).unwrap(), "session/load");
+    supervisor.shutdown().await.unwrap();
 }
 
 #[tokio::test]

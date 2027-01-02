@@ -186,6 +186,7 @@ async fn admit(
     );
     let setup = || OpenSetup {
         cwd: "/".into(),
+        requested_access: None,
         work_roots: Default::default(),
         scratch_folder: None,
         mcp_session_auth: None,
@@ -206,6 +207,7 @@ async fn admit(
                 Request::Restore => (
                     ReplyId::Restore(restore.attempt.0),
                     OpenRequest::Restore {
+                        recreate_if_empty: false,
                         owner,
                         run: restore,
                         session: switchboard_harness_contracts::HarnessSessionId(

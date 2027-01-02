@@ -304,6 +304,8 @@ impl Mailbox {
             | OwnerEffect::ProviderStartedTurn(_)
             | OwnerEffect::ReopenRoute(_)
             | OwnerEffect::RecordProviderSessionReset { .. }
+            | OwnerEffect::InstallObservedTurnApprovalLease { .. }
+            | OwnerEffect::ReleaseObservedTurnApprovalLease { .. }
             | OwnerEffect::ForwardTool { .. } => {}
         }
     }

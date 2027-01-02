@@ -52,7 +52,7 @@ pub trait RemoteHarnessPort: Send + Sync {
     fn retire(&self, target: SessionRef) -> RuntimeFuture<'_, ()>;
     fn close_reversible(&self, target: SessionRef) -> RuntimeFuture<'_, ()>;
     fn reopen(&self, target: SessionRef) -> RuntimeFuture<'_, ()>;
-    fn load(&self, target: SessionRef) -> RuntimeFuture<'_, bool>;
+    fn load(&self, target: SessionRef) -> RuntimeFuture<'_, Result<(), String>>;
     fn submit(
         &self,
         request: ConversationPromptRequest,

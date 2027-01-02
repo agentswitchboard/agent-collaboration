@@ -57,9 +57,18 @@ impl std::fmt::Debug for McpSessionAuth {
     }
 }
 
+/// The caller's filesystem access policy, independent of the session's requested mode.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OpenAccess {
+    WriteRestricted,
+    WorkspaceWrite,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct OpenSetup {
     pub cwd: PathBuf,
+    /// Missing access never authorizes a workspace write.
+    pub requested_access: Option<OpenAccess>,
     pub work_roots: SessionWorkRoots,
     pub scratch_folder: Option<PathBuf>,
     pub mcp_session_auth: Option<McpSessionAuth>,
@@ -140,6 +149,8 @@ pub enum OpenRequest {
         requested_mode: Option<String>,
         requested_model: Option<String>,
         requested_effort: Option<String>,
+        /// The saved record proves a fresh session with no history or reset.
+        recreate_if_empty: bool,
     },
 }
 

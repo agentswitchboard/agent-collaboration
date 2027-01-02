@@ -1,7 +1,9 @@
 #![forbid(unsafe_code)]
 
 use super::*;
-use crate::provider_acp_session_loading::ProviderSessionLoadRejection;
+use crate::provider_acp_session_loading::{
+    ProviderSessionLoadOutcome, ProviderSessionLoadRejection,
+};
 use collaboration_protocol::DeliveryCorrelationId;
 use provider_session_machines::session_owner::RestorePhase;
 
@@ -24,17 +26,17 @@ fn only_a_loaded_session_lets_the_prompt_go_on_and_every_other_end_says_why() {
         (
             ProviderSessionLoadOutcome::LiveElsewhere,
             Kind::Unavailable,
-            "session is live elsewhere",
+            "This session is open in another window or terminal. Close it there and try again.",
         ),
         (
             ProviderSessionLoadOutcome::UnsupportedLoad,
             Kind::UnsupportedCapability,
-            "this session's program cannot load a saved session",
+            "This program cannot load saved sessions. Try again with a version that supports loading.",
         ),
         (
             ProviderSessionLoadOutcome::MissingRecord,
             Kind::NotFound,
-            "provider session record is missing",
+            "The Router could not find this saved session. Check the session and try again.",
         ),
         (
             ProviderSessionLoadOutcome::Unavailable {

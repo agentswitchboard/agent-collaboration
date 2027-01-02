@@ -80,6 +80,7 @@ async fn rex_bind_names_the_reason_and_the_listing_shows_the_chat() {
     };
     let fake = Arc::new(FakeRex::default());
     let services = RexServices {
+        nudge_enabled: true,
         registry: switchboard_rex_delivery::binding_registry::RexBindingRegistry::new(fake.clone()),
         delivery: fake.clone(),
         process: fake.clone(),
@@ -96,10 +97,7 @@ async fn rex_bind_names_the_reason_and_the_listing_shows_the_chat() {
     );
     let binding = crate::rex_composition::RexHostBinding {
         machine: "019f0000-0000-7000-8000-000000000011".parse().unwrap(),
-        registrar: RexBindingRegistrar {
-            services,
-            enabled: true,
-        },
+        registrar: RexBindingRegistrar { services },
         fallback: Some(fallback),
     };
     let target = workspace_ids::SessionRef {

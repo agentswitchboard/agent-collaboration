@@ -120,6 +120,10 @@ impl ExternalProviderSupervisor {
         self.inner
             .live_doors()
             .into_iter()
+            // Managed notice and wake tiers must leave native delivery to the Codex route.
+            .filter(|binding| {
+                binding.identity.runtime.provider != collaboration_protocol::ProviderKind::Codex
+            })
             .filter_map(move |binding| {
                 let target = SessionRef {
                     endpoint: binding.identity.endpoint.clone(),
@@ -520,6 +524,7 @@ impl ExternalProviderSupervisorBuilder {
                 prompt_session_loader: std::sync::OnceLock::new(),
                 prompts_before_load: Default::default(),
                 side_questions,
+                sleeping_sessions: Default::default(),
                 session_load_turns: Default::default(),
                 prepare_scratch,
                 latest_catalogs: Default::default(),

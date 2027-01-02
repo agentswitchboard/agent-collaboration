@@ -223,6 +223,7 @@ async fn buffer_exact_restore(
     binding
         .open(
             OpenRequest::Restore {
+                recreate_if_empty: false,
                 owner,
                 run,
                 session: HarnessSessionId(saved_id(run)),

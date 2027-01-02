@@ -46,6 +46,68 @@ async fn stable_v1_initialize_admits_runtime_and_capabilities() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn cursor_and_antigravity_keep_router_queues_when_codex_has_none() {
+    use session_event_model::{QueueCapability, QueueSupport};
+    let behaviors: [std::sync::Arc<dyn acp_client_runtime::ProviderBehavior>; 2] = [
+        std::sync::Arc::new(acp_provider_adapters::CursorAcpBehavior),
+        std::sync::Arc::new(acp_provider_adapters::AntigravityAcpBehavior),
+    ];
+    for behavior in behaviors {
+        let mut script = acp_scripted_fixture::AcpFixtureScript::new()
+            .expect_request(
+                "init",
+                "initialize",
+                serde_json::json!({"protocolVersion":1}),
+            )
+            .respond(
+                "init",
+                serde_json::json!({"protocolVersion":1,"agentCapabilities":{"loadSession":true},
+                "authMethods":[{"id":"cursor_login","name":"Cursor Login"}]}),
+            );
+        if let acp_client_runtime::ProviderInitializationAuthentication::RequiredAgentMethod {
+            method_id,
+        } = behavior.initialization_authentication()
+        {
+            assert_eq!(method_id, "cursor_login");
+            script = script
+                .expect_request(
+                    "auth",
+                    "authenticate",
+                    serde_json::json!({"methodId":"cursor_login"}),
+                )
+                .respond("auth", serde_json::json!({}))
+                .expect_request(
+                    "models",
+                    "cursor/list_available_models",
+                    serde_json::json!({}),
+                )
+                .respond("models", serde_json::json!({"models": []}));
+        }
+        let runtime = ExternalProviderRuntime::initialize(
+            script.launch(),
+            behavior,
+            acp_scripted_fixture::manual_clock(),
+        )
+        .await
+        .expect("ACP initialization");
+        let report = runtime
+            .capability_report("before-session")
+            .await
+            .to_session_model();
+        assert_eq!(
+            report.queue,
+            Some(QueueSupport {
+                kind: QueueCapability::Router,
+                can_cancel: true
+            })
+        );
+        runtime.shutdown().await;
+    }
+    assert!(codex_app_server_harness::capabilities().queue.is_none());
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn initialize_advertises_exact_supported_client_capabilities() {
     // ACP v1 initialization.mdx:28-54 requires protocolVersion and the
     // supported capabilities; omitted capabilities are unsupported (lines

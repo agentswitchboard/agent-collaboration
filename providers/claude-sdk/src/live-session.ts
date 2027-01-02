@@ -2,6 +2,7 @@ import { z } from "zod";
 import type {
   CanUseTool,
   Query,
+  SDKControlInitializeResponse,
   SDKMessage,
   SDKUserMessage,
   PermissionResult,
@@ -18,7 +19,12 @@ import {
   type Request,
   type Sdk,
 } from "./wire-schema.ts";
-import { Refusal, applySdkSetting, sanitizeErrorMessage } from "./bridge-errors.ts";
+import {
+  Refusal,
+  applySdkSetting,
+  classifyBridgeError,
+  sanitizeErrorMessage,
+} from "./bridge-errors.ts";
 
 function usableModel(model: string | undefined): model is string {
   return Boolean(model && !/^<.*>$/.test(model));
@@ -96,7 +102,7 @@ export class LiveSession {
       });
     });
   };
-  constructor(sdk: Sdk, p: Open, id: string) {
+  constructor(sdk: Sdk, p: Open, id: string, createOnSdk: boolean) {
     this.id = id;
     this.claudeSessionId = id;
     this.authorised = p.permissionMode === "bypassPermissions" && p.allowDangerouslySkipPermissions;
@@ -113,7 +119,7 @@ export class LiveSession {
           CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: "1",
         },
         additionalDirectories: p.additionalDirectories,
-        ...(p.kind === "create" ? { sessionId: id } : { resume: id }),
+        ...(createOnSdk ? { sessionId: id } : { resume: id }),
         permissionMode: p.permissionMode,
         // Claude requires the capability at launch even for later approved elevation.
         // Only the confirmed permission mode and this.authorised grant access.
@@ -212,7 +218,9 @@ export class LiveSession {
     }
     if (!this.closed) {
       this.close();
-      notify("ended", { sessionId: this.id, error: detail });
+      // During initialization the open RPC owns the error. An earlier
+      // ended event would make a missing transcript look like a disconnect.
+      if (!this.opening) notify("ended", { sessionId: this.id, error: detail });
     }
   }
   private markRunning(ids?: readonly string[]): void {
@@ -470,12 +478,13 @@ async function applyOpeningSettings(
   session: LiveSession,
   p: Open,
   mode: PermissionMode,
+  enforceSavedSettings: boolean,
 ): Promise<string> {
-  const savedModel = p.kind === "create" ? undefined : p.model;
+  const savedModel = enforceSavedSettings ? p.model : undefined;
   if (mode === "plan" && savedModel) await restoreBaseModel(session, savedModel);
   const confirmedMode = await session.applyMode(mode, p.allowDangerouslySkipPermissions);
   if (!confirmedMode) throw new Refusal("mode_unconfirmed");
-  if (p.kind !== "create" && p.permissionMode !== undefined && confirmedMode !== mode)
+  if (enforceSavedSettings && p.permissionMode !== undefined && confirmedMode !== mode)
     throw new Refusal("not_restored");
   const model =
     savedModel && mode !== "plan"
@@ -484,23 +493,60 @@ async function applyOpeningSettings(
   if (p.effort !== undefined && p.effort !== session.level) await session.setEffort(p.effort);
   return model;
 }
-export async function openSession(sdk: Sdk, p: Open, id: string): Promise<object> {
-  const sessionId = p.sessionId ?? (p.kind === "create" ? id : undefined);
-  if (!sessionId || sessions.has(sessionId)) throw new Refusal("invalid_session");
-  const mode = await modeForOpen(sdk, p);
+
+async function openLiveSession(
+  sdk: Sdk,
+  p: Open,
+  sessionId: string,
+  createOnSdk: boolean,
+): Promise<{ session: LiveSession; init: SDKControlInitializeResponse; createOnSdk: boolean }> {
   if (sessions.has(sessionId)) throw new Refusal("already_open");
-  const session = new LiveSession(sdk, { ...p, permissionMode: mode }, sessionId);
+  const session = new LiveSession(sdk, p, sessionId, createOnSdk);
   sessions.set(sessionId, session);
   void session.read();
   try {
     const init = await session.query.initializationResult();
+    return { session, init, createOnSdk };
+  } catch (error) {
+    session.close();
+    if (session.unauthorized) throw new Refusal(blocked);
+    throw error;
+  }
+}
+
+export async function openSession(sdk: Sdk, p: Open, id: string): Promise<object> {
+  const sessionId = p.sessionId ?? (p.kind === "create" ? id : undefined);
+  if (!sessionId || sessions.has(sessionId)) throw new Refusal("invalid_session");
+  const mode = await modeForOpen(sdk, p);
+  const options = { ...p, permissionMode: mode };
+  const enforceSavedSettings = p.kind !== "create";
+  let opened;
+  try {
+    opened = await openLiveSession(sdk, options, sessionId, p.kind === "create");
+  } catch (error) {
+    if (
+      p.kind === "create" ||
+      !p.recreateIfEmpty ||
+      classifyBridgeError(error).code !== "session_not_found"
+    )
+      throw error;
+    opened = await openLiveSession(sdk, options, sessionId, true);
+  }
+
+  // Only a failed SDK resume permits recreation. Once initialized, even a
+  // missing history read must fail the load without opening another query.
+  const { session, init, createOnSdk } = opened;
+  try {
     if (Object.keys(p.mcpServers).length && init.mcp_servers_applied !== true)
       throw new Refusal("mcp_not_applied");
     if (p.plugins.length && init.plugins_applied !== true) throw new Refusal("plugins_not_applied");
     if (session.closed) throw new Refusal("session_ended");
-    const model = await applyOpeningSettings(session, p, mode);
+    const model = await applyOpeningSettings(session, p, mode, enforceSavedSettings);
+    const fastModeState = session.fast ?? init.fast_mode_state;
+    if (enforceSavedSettings && p.fast !== undefined && fastModeState !== (p.fast ? "on" : "off"))
+      throw new Refusal("not_restored");
     const history =
-      p.kind === "load"
+      p.kind === "load" && !createOnSdk
         ? await sdk.getSessionMessages(sessionId, { dir: p.cwd, includeSystemMessages: true })
         : [];
     if (session.closed) throw new Refusal(session.unauthorized ? blocked : "session_ended");
@@ -511,7 +557,7 @@ export async function openSession(sdk: Sdk, p: Open, id: string): Promise<object
       model,
       permissionMode: session.mode,
       effort: session.level,
-      fastModeState: session.fast ?? init.fast_mode_state,
+      fastModeState,
       models: init.models,
       commands: init.commands,
       skills: init.commands.filter((c) => !c.builtin).map((c) => c.name),

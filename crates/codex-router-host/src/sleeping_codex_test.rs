@@ -400,6 +400,7 @@ async fn check_live_terminal(app: &mut Server, request: &WakeDeliveryRequest, id
     };
     let fake = Arc::new(FakeRex::default());
     let services = || RexServices {
+        nudge_enabled: true,
         registry: RexBindingRegistry::new(fake.clone()),
         delivery: fake.clone(),
         process: fake.clone(),
@@ -409,7 +410,6 @@ async fn check_live_terminal(app: &mut Server, request: &WakeDeliveryRequest, id
     };
     let registrar = RexBindingRegistrar {
         services: services(),
-        enabled: true,
     };
     registrar
         .bind(RexBindRequest {

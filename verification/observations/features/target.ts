@@ -29,6 +29,9 @@ const programSchema = z.strictObject({
 });
 export type AgentProgram = z.infer<typeof programSchema>;
 
+export const callerHarnessSchema = z.enum(["claude", "codex", "cursor", "antigravity"]);
+export type CallerHarness = z.infer<typeof callerHarnessSchema>;
+
 export const targetSchema = z.strictObject({
   /** For the report only, such as "preview", "staging" or "production". */
   name: z.string().min(1),
@@ -41,6 +44,10 @@ export const targetSchema = z.strictObject({
    * runs in; a staging or preview Router has a chat of its own.
    */
   callerSessionId: z.string().min(1).optional(),
+  /**
+   * The harness endpoint admitted for `callerSessionId`, matching `codex-router session admit --harness`.
+   */
+  callerHarness: callerHarnessSchema.optional(),
   workspaceId: z.string().min(1),
   /** The board area for this run's one thread, which is resolved at the end. */
   areaId: z.string().min(1),

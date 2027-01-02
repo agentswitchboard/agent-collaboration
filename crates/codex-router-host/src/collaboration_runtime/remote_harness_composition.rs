@@ -2,7 +2,7 @@
 use crate::{
     ExternalProviderSupervisor, LiveSessionOwnershipCheck,
     external_provider_supervisor::unavailable_failure,
-    provider_acp_session_loading::{ProviderSessionLoadOutcome, ensure_provider_session_loaded},
+    provider_acp_session_loading::ensure_provider_session_loaded,
 };
 use collaboration_contracts::{LoadPolicy, ProviderConversationBackend};
 use collaboration_protocol::{
@@ -51,24 +51,27 @@ impl RemoteHarnessPort for HostRemoteHarness {
             None => Box::pin(std::future::ready(())),
         }
     }
-    fn load(&self, target: SessionRef) -> RuntimeFuture<'_, bool> {
+    fn load(&self, target: SessionRef) -> RuntimeFuture<'_, Result<(), String>> {
         Box::pin(async move {
             let (Some(supervisor), Some(store), Some(ownership)) =
                 (&self.supervisor, &self.store, &self.ownership)
             else {
-                return false;
+                return Err(
+                    "The Router cannot reach the session service. Try again when it reconnects."
+                        .into(),
+                );
             };
-            matches!(
+            crate::prompt_session_loader::load_result(
                 ensure_provider_session_loaded(
                     supervisor,
                     store,
                     ownership.as_ref(),
                     &target,
-                    LoadPolicy::MayLoad
+                    LoadPolicy::MayLoad,
                 )
                 .await,
-                ProviderSessionLoadOutcome::Ready | ProviderSessionLoadOutcome::AlreadyLoaded
             )
+            .map_err(|failure| failure.reason)
         })
     }
     fn submit(

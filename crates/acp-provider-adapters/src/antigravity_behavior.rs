@@ -26,6 +26,16 @@ use session_event_model::{PromptContent, ProviderSubmission, SkillSourceError, S
 pub struct AntigravityAcpBehavior;
 
 impl ProviderBehavior for AntigravityAcpBehavior {
+    /// UW-25. A silent load can stall even on a warm worker.
+    fn silent_restore_retry(&self) -> Option<acp_client_runtime::SilentRestoreRetry> {
+        Some(acp_client_runtime::SilentRestoreRetry {
+            first_attempt_timeout: std::time::Duration::from_secs(10),
+            exhausted_message: Some(
+                "Antigravity didn't answer for this chat. Other chats keep working. The chat isn't damaged; it opens again when Antigravity is started fresh on this Mac.",
+            ),
+        })
+    }
+
     fn initialization_authentication(
         &self,
     ) -> acp_client_runtime::ProviderInitializationAuthentication {

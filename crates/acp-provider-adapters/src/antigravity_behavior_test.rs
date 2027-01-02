@@ -339,6 +339,19 @@ fn only_agys_own_words_for_an_open_ask_mean_that_it_waits_for_an_answer() {
 }
 
 #[test]
+fn exhausted_silent_load_explains_how_to_reopen_the_chat() {
+    let retry = AntigravityAcpBehavior
+        .silent_restore_retry()
+        .expect("silent load retry");
+    assert_eq!(
+        retry.exhausted_message,
+        Some(
+            "Antigravity didn't answer for this chat. Other chats keep working. The chat isn't damaged; it opens again when Antigravity is started fresh on this Mac."
+        )
+    );
+}
+
+#[test]
 fn only_agys_own_words_for_a_lost_session_mean_that_it_has_to_be_loaded_again() {
     use acp_client_runtime::LostSession;
     // agy 1.6.7 with --process-per-session, after the session's own process was killed: the

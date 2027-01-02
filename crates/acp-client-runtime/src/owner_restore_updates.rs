@@ -2,6 +2,7 @@
 
 use crate::acp_transport::{RestoreSelection, TransportRun};
 use agent_client_protocol::Dispatch;
+use provider_session_machines::session_lifecycle_machine::LoadAttempt;
 use session_event_model::session_profile_codec::STATE_METHOD;
 use std::sync::{Mutex, PoisonError};
 use switchboard_harness_shared_mechanics::opening::OpeningInstance;
@@ -16,6 +17,31 @@ struct RestoreUpdateTap {
     session: String,
     updates: Option<mpsc::UnboundedSender<Dispatch>>,
     awaiting_reply: bool,
+    saw_replay: bool,
+    own_turn: bool,
+    // The transport registration lives for the whole opening. Only the
+    // second wire request gets a new stamp and inherits the original stream.
+    registration: OpeningInstance,
+    retry: Option<PendingRetry>,
+    overlap: Overlap,
+}
+
+struct PendingRetry {
+    first: OpeningInstance,
+    attempt: LoadAttempt,
+    exhausted_message: Option<&'static str>,
+}
+
+#[derive(Default)]
+enum Overlap {
+    #[default]
+    None,
+    Replaying(Vec<Dispatch>),
+    EarlierRestoreSucceeded(Vec<Dispatch>),
+    Fenced {
+        dropped_frames: usize,
+    },
+    Disarmed,
 }
 
 impl RestoreUpdates {
@@ -48,6 +74,11 @@ impl RestoreUpdates {
             session,
             updates: Some(send),
             awaiting_reply: true,
+            own_turn: false,
+            saw_replay: false,
+            registration: stamp.clone(),
+            retry: None,
+            overlap: Overlap::None,
         });
         receive
     }
@@ -66,7 +97,7 @@ impl RestoreUpdates {
 
     pub(crate) fn retire_instance(&self, run: TransportRun, stamp: &OpeningInstance) {
         let mut taps = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(tap) = taps.iter_mut().find(|tap| tap.names(run, stamp)) {
+        for tap in taps.iter_mut().filter(|tap| tap.registered(run, stamp)) {
             tap.updates = None;
         }
         taps.retain(|tap| tap.updates.is_some() || tap.awaiting_reply);
@@ -79,40 +110,186 @@ impl RestoreUpdates {
 
     pub(crate) fn reply_settled(&self, run: TransportRun, stamp: &OpeningInstance) {
         let mut taps = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(index) = taps.iter().position(|tap| tap.names(run, stamp))
-            && let Some(tap) = taps.get_mut(index)
-        {
-            tap.awaiting_reply = false;
-            if tap.updates.is_none() {
-                taps.remove(index);
+        Self::settle(&mut taps, run, stamp, false);
+    }
+
+    pub(crate) fn retry_if_silent(
+        &self,
+        run: TransportRun,
+        first: &OpeningInstance,
+        attempt: LoadAttempt,
+        exhausted_message: Option<&'static str>,
+    ) -> Option<OpeningInstance> {
+        let mut taps = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let earlier = taps.iter_mut().find(|tap| tap.names(run, first))?;
+        if !earlier.awaiting_reply || earlier.saw_replay || earlier.retry.is_some() {
+            return None;
+        }
+        let updates = earlier.updates.take()?;
+        let session = earlier.session.clone();
+        let stamp = OpeningInstance::default();
+        taps.push(RestoreUpdateTap {
+            run,
+            session,
+            stamp: stamp.clone(),
+            updates: Some(updates),
+            awaiting_reply: true,
+            own_turn: false,
+            saw_replay: false,
+            registration: first.clone(),
+            retry: Some(PendingRetry {
+                first: first.clone(),
+                attempt,
+                exhausted_message,
+            }),
+            overlap: Overlap::Replaying(Vec::new()),
+        });
+        Some(stamp)
+    }
+
+    pub(crate) fn silent_restore_message(
+        &self,
+        run: TransportRun,
+        attempt: LoadAttempt,
+    ) -> Option<&'static str> {
+        // Settling the first reply removes the retry link under this same lock.
+        let taps = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let tap = taps
+            .iter()
+            .find(|tap| tap.run == run && tap.updates.is_some())?;
+        let retry = tap.retry.as_ref()?;
+        if retry.attempt != attempt || !tap.awaiting_reply || tap.saw_replay {
+            return None;
+        }
+        retry.exhausted_message
+    }
+
+    // The SDK acknowledges an ordered reply in its final poll. Serialize
+    // that poll and the boundary with ingress, never across a suspension.
+    pub(crate) async fn ordered_reply<T, E>(
+        &self,
+        run: TransportRun,
+        stamp: &OpeningInstance,
+        reply: impl Future<Output = Result<T, E>>,
+    ) -> Result<T, E> {
+        let mut reply = std::pin::pin!(reply);
+        std::future::poll_fn(|cx| {
+            let mut taps = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            let result = std::task::ready!(reply.as_mut().poll(cx));
+            Self::settle(&mut taps, run, stamp, result.is_ok());
+            std::task::Poll::Ready(result)
+        })
+        .await
+    }
+
+    fn settle(
+        taps: &mut Vec<RestoreUpdateTap>,
+        run: TransportRun,
+        stamp: &OpeningInstance,
+        success: bool,
+    ) {
+        for tap in taps.iter_mut().filter(|tap| tap.run == run) {
+            if tap.stamp.is_same_as(stamp) {
+                tap.awaiting_reply = false;
+                if let Overlap::Replaying(frames) | Overlap::EarlierRestoreSucceeded(frames) =
+                    std::mem::take(&mut tap.overlap)
+                    && success
+                    && let Some(updates) = &tap.updates
+                {
+                    for frame in frames {
+                        let _retired = updates.send(frame);
+                    }
+                    if tap.retry.is_some() {
+                        tap.overlap = Overlap::Fenced { dropped_frames: 0 };
+                    }
+                }
+            } else if tap
+                .retry
+                .as_ref()
+                .is_some_and(|retry| retry.first.is_same_as(stamp))
+            {
+                tap.retry = None;
+                if let Overlap::Replaying(frames) = &mut tap.overlap {
+                    if success {
+                        tap.overlap = Overlap::EarlierRestoreSucceeded(std::mem::take(frames));
+                    }
+                } else {
+                    tap.disarm(false);
+                }
             }
+        }
+        taps.retain(|tap| tap.updates.is_some() || tap.awaiting_reply);
+    }
+
+    pub(crate) fn prompt_dispatched(&self, run: TransportRun) {
+        for tap in self
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter_mut()
+            .filter(|tap| tap.run == run && tap.updates.is_some())
+        {
+            tap.disarm(true);
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn forward(
         &self,
         session: &str,
         selected: RestoreSelection,
         message: Dispatch,
     ) -> Option<Dispatch> {
-        let taps = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        self.forward_with_signal(session, selected, message, None, false)
+    }
+
+    pub(crate) fn forward_with_signal(
+        &self,
+        session: &str,
+        selected: RestoreSelection,
+        message: Dispatch,
+        signal: Option<crate::OwnTurnSignal>,
+        active_turn: bool,
+    ) -> Option<Dispatch> {
+        let mut taps = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         if let RestoreSelection::Registered { run, instance } = selected {
-            let tap = taps
-                .iter()
-                .find(|tap| tap.names(run, &instance) && tap.session == session)?;
-            // An untagged state notification from an earlier unanswered
-            // restore cannot supply live turn evidence for its successor.
-            if matches!(&message, Dispatch::Notification(notification) if notification.method() == STATE_METHOD)
-                && taps.iter().any(|earlier| {
-                    !earlier.stamp.is_same_as(&tap.stamp)
-                        && earlier.session == session
-                        && earlier.awaiting_reply
-                })
+            let index = taps.iter().position(|tap| {
+                tap.registered(run, &instance) && tap.session == session && tap.updates.is_some()
+            })?;
+            let state = matches!(&message, Dispatch::Notification(n) if n.method()==STATE_METHOD);
+            let earlier_pending = state
+                && taps
+                    .iter()
+                    .take(index)
+                    .any(|tap| tap.session == session && tap.awaiting_reply);
+            let tap = taps.get_mut(index)?;
+            if let Overlap::Fenced { dropped_frames } = &mut tap.overlap {
+                if let Some(turn) = signal {
+                    tap.own_turn = turn == crate::OwnTurnSignal::Works;
+                } else if !active_turn && !tap.own_turn {
+                    *dropped_frames += 1;
+                    return None;
+                }
+            }
+            if earlier_pending && !matches!(tap.overlap, Overlap::Disarmed | Overlap::Fenced { .. })
             {
                 return None;
             }
-            if let Some(updates) = &tap.updates {
-                let _owner_retired = updates.send(message);
+            if !state {
+                tap.saw_replay = true;
+            }
+            match &mut tap.overlap {
+                Overlap::Replaying(frames) => frames.push(message),
+                Overlap::EarlierRestoreSucceeded(frames) if !state => {
+                    frames.clear();
+                    tap.overlap = Overlap::Replaying(vec![message]);
+                }
+                Overlap::EarlierRestoreSucceeded(frames) => frames.push(message),
+                _ => {
+                    if let Some(updates) = &tap.updates {
+                        let _retired = updates.send(message);
+                    }
+                }
             }
             return None;
         }
@@ -126,6 +303,17 @@ impl RestoreUpdates {
 }
 
 impl RestoreUpdateTap {
+    fn registered(&self, run: TransportRun, stamp: &OpeningInstance) -> bool {
+        self.run == run && self.registration.is_same_as(stamp)
+    }
+    fn disarm(&mut self, prompt: bool) {
+        if let Overlap::Fenced { dropped_frames } = self.overlap {
+            if dropped_frames > 0 || prompt {
+                tracing::info!(dropped_frames, prompt, "closed late restore replay fence");
+            }
+            self.overlap = Overlap::Disarmed;
+        }
+    }
     fn names(&self, run: TransportRun, stamp: &OpeningInstance) -> bool {
         self.run == run && self.stamp.is_same_as(stamp)
     }

@@ -140,8 +140,10 @@ impl RemoteCreateExecutionPort for CentralGrantCreateExecutor {
                 Err(reason) => return ExecuteCreateSessionReply::Refused { reason },
             };
             if request.agent_program == HarnessKind::Codex
-                && let Err(reason) =
-                    crate::create_admission_policy::check_remote_codex_settings(&create_request)
+                && let Err(reason) = crate::create_admission_policy::check_target_codex_settings(
+                    &request.creator,
+                    &create_request,
+                )
             {
                 return ExecuteCreateSessionReply::Refused {
                     reason: CreateRemoteSessionRefusal::execution_failed(reason),

@@ -197,13 +197,17 @@ pub enum StopOutcome {
 }
 
 /// How a restore of an unloaded session ended (R64).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum RestoreOutcome {
     /// The exact saved history is running again.
     Restored,
     /// It could not be restored exactly; nothing is sent.
-    NotExact,
-    Lost,
+    NotExact {
+        detail: Option<String>,
+    },
+    Lost {
+        detail: Option<String>,
+    },
 }
 
 /// How a native fork ended (R76).
@@ -319,9 +323,6 @@ pub trait CommandAgentPort: Send + Sync {
                 })
                 .map(|v| v.attachments)
         })
-    }
-    fn is_codex_session(&self, _: &SessionLogKey) -> bool {
-        false
     }
 
     fn needs_approval(&self, _session: &SessionLogKey, _mode: &str) -> bool {

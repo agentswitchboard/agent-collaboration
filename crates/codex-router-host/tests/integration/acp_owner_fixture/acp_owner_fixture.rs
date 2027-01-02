@@ -190,6 +190,7 @@ impl<P: AcpRequestPayloads> PolicyFixtureClient<P> {
             .create(
                 address.incarnation,
                 OwnerSessionOpenSetup {
+                    requested_access: None,
                     cwd,
                     scratch_folder,
                     work_roots,
@@ -263,6 +264,10 @@ impl<P: AcpRequestPayloads> PolicyFixtureClient<P> {
                     failure: RestoreFailure::Closed,
                     ..
                 } => Err(ExternalProviderRuntimeError::SessionReleased),
+                RestoreDisposition::Retired {
+                    failure: RestoreFailure::SilentRetryExhausted(message),
+                    ..
+                } => Err(ExternalProviderRuntimeError::SilentRetryExhausted(message)),
                 RestoreDisposition::Retired {
                     failure: RestoreFailure::NoAnswer,
                     ..

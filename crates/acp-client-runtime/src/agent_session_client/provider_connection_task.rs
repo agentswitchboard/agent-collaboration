@@ -1,6 +1,8 @@
 //! Own the ACP connection task, provider process, and Session admission loop.
 #[cfg(any(test, feature = "test-observation"))]
 use super::{AtomicU64, ExternalProviderApprovalRefusalWarning};
+#[cfg(feature = "test-observation")]
+use crate::approval_turn_cancellation::AcpApprovalConnection;
 
 use super::{
     AcpRequestPayloads, AcpRequestPolicy, ActiveApprovalContext, AgentSessionClient, Arc,
@@ -380,6 +382,7 @@ impl<P: AcpRequestPayloads> AgentSessionClient<P> {
                                 &connection, connection_behavior.as_ref(), clock.as_ref(), initialize_deadline, &task_shutdown,
                             ).await;
                             let configuration = crate::owner_session_open::OwnerOpenConfiguration {
+                                clock: clock.clone(),
                                 behavior: connection_behavior,
                                 mcp_servers: configured_mcp_servers,
                                 supports_mcp_http: admission.supports_mcp_http,

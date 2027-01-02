@@ -11,7 +11,15 @@ impl ExternalProviderSupervisor {
         &self,
         mut record: ProviderSessionRecord,
     ) -> Option<ProviderSessionRecord> {
+        // The child inherits a history even before its first local prompt.
+        record.resume.empty_unprompted = false;
         let provider = self.provider_kind_for(&record.target.endpoint)?;
+        if provider == collaboration_protocol::ProviderKind::Codex {
+            record
+                .resume
+                .requested_mode
+                .get_or_insert_with(|| "default".to_owned());
+        }
         let mode = record.resume.requested_mode.as_deref()?;
         if collaboration_contracts::is_full_access_mode(provider, mode) {
             record.resume.requested_mode = Some("auto".to_owned());
@@ -66,6 +74,7 @@ impl ExternalProviderSupervisor {
         let mut setup = crate::provider_session_setup::restore_setup(
             &self.work_roots_for(&parent.endpoint),
             PathBuf::from(String::from(record.working_directory)),
+            record.requested_policy.access,
             &record.resume,
         );
         setup.mcp_session_auth = Some(auth);

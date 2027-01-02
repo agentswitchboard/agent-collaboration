@@ -5,9 +5,9 @@ use crate::{
         RexNudgeKind, RexSessionId, RexUnavailableReason, SavedRexPane, VerifiedRexTarget,
     },
     ports::{
-        AdmittedSessionLookupError, AdmittedSessionLookupPort, BoxFuture, OpenChatPort,
-        ProcessIncarnationPort, ProcessStart, RexBindingStoreError, RexBindingStorePort,
-        RexDeliveryPort, RexResult, RexSessionClient, TerminalState,
+        AdmittedSessionLookupError, AdmittedSessionLookupPort, AncestorProcess, BoxFuture,
+        OpenChatPort, ProcessAncestors, ProcessIncarnationPort, ProcessStart, RexBindingStoreError,
+        RexBindingStorePort, RexDeliveryPort, RexResult, RexSessionClient, TerminalState,
     },
 };
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -31,6 +31,7 @@ pub struct Surface {
     pub uid: u32,
     pub name: String,
     pub instance: uuid::Uuid,
+    pub no_foreground: bool,
     pub closed: bool,
     pub focused: bool,
     pub client: Option<String>,
@@ -44,6 +45,7 @@ pub struct Surface {
     pub cooked: bool,
     pub disabled: bool,
     pub failure: Option<&'static str>,
+    pub inspection_unavailable: bool,
     pub calls: Vec<&'static str>,
     pub sent: Vec<(String, RexNudgeKind)>,
     /// What a Router restart keeps.
@@ -68,6 +70,7 @@ impl Default for Surface {
             uid: 501,
             name: "codex".into(),
             instance: uuid::Uuid::from_u128(0x019f0000000070008000000000000001),
+            no_foreground: false,
             closed: false,
             focused: true,
             client: Some("app".into()),
@@ -79,6 +82,7 @@ impl Default for Surface {
             cooked: false,
             disabled: false,
             failure: None,
+            inspection_unavailable: false,
             calls: Vec::new(),
             sent: Vec::new(),
             saved: Vec::new(),
@@ -117,11 +121,39 @@ impl AdmittedSessionLookupPort for FakeRex {
         _: RexInteractiveHarness,
     ) -> BoxFuture<'a, Result<bool, AdmittedSessionLookupError>> {
         let state = self.state();
+        if state.failure == Some("admission") {
+            return Box::pin(std::future::ready(Err(AdmittedSessionLookupError)));
+        }
         let admitted = state.admitted && state.admitted_only.as_ref().is_none_or(|s| s == session);
         Box::pin(std::future::ready(Ok(admitted)))
     }
 }
 impl ProcessIncarnationPort for FakeRex {
+    fn inspect_ancestors<'a>(
+        &'a self,
+        pids: &'a [i32],
+    ) -> BoxFuture<'a, Option<Vec<AncestorProcess>>> {
+        let state = self.state();
+        let answer = if state.failure == Some("ps") || state.inspection_unavailable {
+            None
+        } else if pids.contains(&state.pid)
+            && let Some(started_at_ms) = state.started
+        {
+            Some(vec![AncestorProcess {
+                program: Foreground {
+                    pid: state.pid,
+                    user_id: state.uid,
+                    name: state.name.clone(),
+                    path: None,
+                    script: None,
+                },
+                started_at_ms,
+            }])
+        } else {
+            Some(Vec::new())
+        };
+        Box::pin(std::future::ready(answer))
+    }
     fn owner_uid(&self) -> u32 {
         501
     }
@@ -137,16 +169,17 @@ impl ProcessIncarnationPort for FakeRex {
             state.started.map_or(ProcessStart::Gone, ProcessStart::AtMs)
         }))
     }
-    fn with_ancestors(&self, caller: i32) -> BoxFuture<'_, Vec<i32>> {
+    fn with_ancestors(&self, caller: i32) -> BoxFuture<'_, ProcessAncestors> {
         let state = self.state();
-        let chain = if let Some(ancestors) = &state.ancestors {
-            ancestors.clone()
+        Box::pin(std::future::ready(if state.failure == Some("ancestry") {
+            ProcessAncestors::NoAnswer
+        } else if let Some(chain) = &state.ancestors {
+            ProcessAncestors::Known(chain.clone())
         } else if state.descendant {
-            vec![caller, state.pid]
+            ProcessAncestors::Known(vec![caller, state.pid])
         } else {
-            vec![caller]
-        };
-        Box::pin(std::future::ready(chain))
+            ProcessAncestors::Known(vec![caller])
+        }))
     }
 }
 impl OpenChatPort for FakeRex {
@@ -155,12 +188,15 @@ impl OpenChatPort for FakeRex {
     }
 }
 impl RexBindingStorePort for FakeRex {
-    fn load(&self) -> BoxFuture<'_, Result<Vec<(SessionRef, SavedRexPane)>, RexBindingStoreError>> {
+    fn load(&self) -> BoxFuture<'_, Result<crate::ports::LoadedRexPanes, RexBindingStoreError>> {
         let state = self.state();
         Box::pin(std::future::ready(if state.failure == Some("load") {
-            Err(RexBindingStoreError("unreadable".into()))
+            Err(RexBindingStoreError("saved panes unavailable".into()))
         } else {
-            Ok(state.saved.clone())
+            Ok(crate::ports::LoadedRexPanes {
+                panes: state.saved.clone(),
+                unreadable: 0,
+            })
         }))
     }
     fn save<'a>(
@@ -199,6 +235,17 @@ impl RexDeliveryPort for FakeRex {
         &'a self,
         _: &'a VerifiedRexTarget,
     ) -> RexResult<'a, (RexInstanceId, u32)> {
+        let failure = match self.state().failure {
+            Some("unreachable") => Some(RexUnavailableReason::ServerUnreachable),
+            Some("reply") => Some(RexUnavailableReason::ProtocolError("reply")),
+            Some("api") => Some(RexUnavailableReason::RexTooOld),
+            Some("permissions") => Some(RexUnavailableReason::InvalidSocketPermissions),
+            Some("binary") => Some(RexUnavailableReason::RexBinaryMissing),
+            _ => None,
+        };
+        if let Some(reason) = failure {
+            return Box::pin(std::future::ready(Err(reason)));
+        }
         self.read("status", |s| (RexInstanceId(s.instance), 501))
     }
     fn inspect<'a>(&'a self, _: &'a VerifiedRexTarget) -> RexResult<'a, RexSessionId> {
@@ -243,6 +290,9 @@ impl RexDeliveryPort for FakeRex {
     }
     fn process<'a>(&'a self, _: &'a VerifiedRexTarget) -> RexResult<'a, Option<Foreground>> {
         self.read("process", |s| {
+            if s.no_foreground {
+                return None;
+            }
             Some(Foreground {
                 pid: s.pid,
                 user_id: s.uid,

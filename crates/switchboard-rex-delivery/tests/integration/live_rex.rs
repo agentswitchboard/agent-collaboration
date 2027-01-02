@@ -28,6 +28,7 @@ use switchboard_rex_delivery::{
         RexInteractiveHarness as Harness, RexKeys, RexNudgeKind, RexNudgeOutcome as Outcome,
         RexSkipReason as Skip, RexUnavailableReason as Failure,
     },
+    ports::{AncestorProcess, BoxFuture, ProcessAncestors, ProcessIncarnationPort, ProcessStart},
     ps_incarnation::PsProcessIncarnationAdapter,
     registrar::{RexBindRequest, RexBindingRegistrar, RexServices},
     test_support::FakeRex,
@@ -304,7 +305,63 @@ fn stand_in_program() {
     }
 }
 
-/// The product around the real Rex. Only admission and the saved panes are stand-ins.
+// Only the Router's position changes. Rex and ps still identify the actual pane and caller.
+struct ForegroundRouter(PsProcessIncarnationAdapter, i32);
+impl ProcessIncarnationPort for ForegroundRouter {
+    fn inspect_ancestors<'a>(
+        &'a self,
+        pids: &'a [i32],
+    ) -> BoxFuture<'a, Option<Vec<AncestorProcess>>> {
+        self.0.inspect_ancestors(pids)
+    }
+    fn router_pid(&self) -> Option<i32> {
+        Some(self.1)
+    }
+    fn owner_uid(&self) -> u32 {
+        self.0.owner_uid()
+    }
+    fn started_at(&self, pid: i32) -> BoxFuture<'_, ProcessStart> {
+        self.0.started_at(pid)
+    }
+    fn with_ancestors(&self, caller: i32) -> BoxFuture<'_, ProcessAncestors> {
+        self.0.with_ancestors(caller)
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs Rex 1.0.2 or later on this Mac; starts a server of its own"]
+async fn only_a_router_in_the_caller_to_foreground_chain_prevents_binding() {
+    let rex = OwnRex::start().await;
+    let pane = rex.open_stand_in("claude", "claude").await;
+    let mut router = Router::start(&rex, Arc::new(FakeRex::default()));
+    let process = router.registrar.services.process.clone();
+    let clock = router.registrar.services.clock.clone();
+    router.registrar.services.process = Arc::new(ForegroundRouter(
+        PsProcessIncarnationAdapter(clock),
+        pane.pid(&rex).await,
+    ));
+    assert_eq!(
+        router.bind(&rex, 1, Harness::Claude, &pane).await,
+        Err(Failure::ChatNotInPane)
+    );
+    let registry = &router.registrar.services.registry;
+    assert!(registry.get(&session(1)).is_none());
+    assert!(!registry.is_presence_unknown(&session(1)));
+    assert!(router.fake.state().saved.is_empty());
+
+    // The test runner started Rex and sits above the foreground program.
+    router.registrar.services.process = process;
+    router.bind(&rex, 1, Harness::Claude, &pane).await.unwrap();
+    assert!(
+        router
+            .registrar
+            .services
+            .registry
+            .get(&session(1))
+            .is_some()
+    );
+    router.stop.cancel();
+}
 pub(super) struct Router {
     fake: Arc<FakeRex>,
     port: Arc<RexFallbackNudgeHandle>,
@@ -328,6 +385,7 @@ impl Router {
         };
         let clock: Arc<dyn RuntimeClock> = clock;
         let services = RexServices {
+            nudge_enabled: config.enabled,
             registry: RexBindingRegistry::new(fake.clone()),
             delivery: Arc::new(CliRexDeliveryAdapter::new(
                 clock.clone(),
@@ -345,10 +403,7 @@ impl Router {
         Self {
             fake,
             port,
-            registrar: RexBindingRegistrar {
-                services,
-                enabled: true,
-            },
+            registrar: RexBindingRegistrar { services },
             stop,
         }
     }

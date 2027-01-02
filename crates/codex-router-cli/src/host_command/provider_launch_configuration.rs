@@ -263,6 +263,7 @@ fn with_entry_cache_warm(
         ProviderKind::Antigravity => {
             binding.with_cache_warm(entry.effective_antigravity_cache_warm())
         }
+        ProviderKind::Codex => binding,
         ProviderKind::Cursor => match entry.cache_warm {
             Some(setting) => binding.with_cache_warm(setting),
             None => binding,

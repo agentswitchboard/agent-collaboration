@@ -119,24 +119,274 @@ async fn the_last_outcome_and_the_reason_without_a_pane_can_be_read() {
 }
 
 #[tokio::test]
-async fn switched_off_rex_is_asked_nothing_and_the_chat_is_remembered() {
+async fn switched_off_nudges_still_verify_and_remember_terminal_presence() {
     let mut rig = Rig::start(
         Arc::new(FakeRex::default()),
         Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH)),
         RexFallbackConfig::default(),
     );
     assert!(!rig.bind(1).await);
-    assert!(rig.fake.state().calls.is_empty() && rig.fake.state().saved.is_empty());
+    assert!(rig.fake.state().calls.contains(&"status"));
+    assert_eq!(rig.fake.state().saved.len(), 1);
+    assert!(rig.registrar.services.registry.get(&session(1)).is_none());
+    assert_eq!(
+        rig.registrar
+            .services
+            .live_terminal_status(&session(1))
+            .await,
+        switchboard_rex_delivery::LiveTerminalPresence::Live
+    );
     let chats = rig.registrar.services.registry.report();
     let RexChatState::NotBound(reason) = &chats.first().unwrap().1.state else {
         panic!("bound while switched off")
     };
     assert!(reason.to_string().contains("rex_fallback.enabled"));
+    let restarted = rig.restarted(RexFallbackConfig::default());
+    assert_eq!(
+        restarted
+            .registrar
+            .services
+            .live_terminal_status(&session(1))
+            .await,
+        switchboard_rex_delivery::LiveTerminalPresence::Live
+    );
+    assert!(matches!(state_of(&restarted), RexChatState::NotBound(after) if &after == reason));
     rig.enqueue(1, direct(1));
     tokio::select! {
         biased;
         () = &mut rig.worker => {}
         () = std::future::ready(()) => panic!("a switched-off worker keeps running")
+    }
+    assert!(rig.sent().is_empty());
+}
+
+#[tokio::test]
+async fn a_new_pane_check_resolves_uncertainty_for_that_chat_only() {
+    use switchboard_rex_delivery::LiveTerminalPresence::{Absent, Live, Unknown};
+    let rig = Rig::start(
+        Arc::new(FakeRex::default()),
+        Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH)),
+        RexFallbackConfig::default(),
+    );
+    let services = &rig.registrar.services;
+    rig.fake.state().failure = Some("status");
+    assert!(!rig.bind(1).await);
+    assert!(!rig.bind(2).await);
+    assert_eq!(services.live_terminal_status(&session(1)).await, Unknown);
+    rig.fake.state().failure = None;
+    rig.fake.state().descendant = false;
+    assert!(!rig.bind(1).await);
+    assert_eq!(services.live_terminal_status(&session(1)).await, Absent);
+    assert!(services.registry.is_presence_unknown(&session(2)));
+    assert_eq!(services.live_terminal_status(&session(2)).await, Live);
+    rig.fake.state().descendant = true;
+    assert!(!rig.bind(2).await);
+    assert!(!services.registry.is_presence_unknown(&session(2)));
+    assert_eq!(services.live_terminal_status(&session(2)).await, Live);
+}
+
+#[tokio::test]
+async fn a_closed_pane_clears_an_unverified_claim_without_another_announcement() {
+    use switchboard_rex_delivery::LiveTerminalPresence::{Absent, Unknown};
+    let rig = Rig::new(false).await;
+    let services = &rig.registrar.services;
+    rig.fake.state().failure = Some("inspect");
+    assert!(!rig.bind(2).await);
+    assert_eq!(services.live_terminal_status(&session(2)).await, Unknown);
+    rig.fake.state().failure = None;
+    rig.fake.state().closed = true;
+    assert_eq!(services.live_terminal_status(&session(2)).await, Absent);
+    assert!(!services.registry.is_presence_unknown(&session(2)));
+}
+
+#[tokio::test]
+async fn a_restart_reclassifies_saved_panes_before_reporting_nudge_eligibility() {
+    use switchboard_rex_delivery::{
+        LiveTerminalPresence::Live,
+        domain::{RexNudgeOutcome::Unavailable, RexUnavailableReason as Failure},
+    };
+    let first = Rig::new(false).await;
+    for (enabled, admitted, reason) in [
+        (false, true, Failure::FeatureDisabled),
+        (true, false, Failure::NotAdmitted),
+    ] {
+        first.fake.state().admitted = admitted;
+        let mut next = first.restarted(RexFallbackConfig {
+            enabled,
+            ..Default::default()
+        });
+        if enabled {
+            next.drive(0).await;
+        }
+        let services = &next.registrar.services;
+        assert_eq!(services.live_terminal_status(&session(1)).await, Live);
+        assert!(
+            matches!(state_of(&next), RexChatState::NotBound(Unavailable(actual)) if actual == reason)
+        );
+        assert!(services.registry.get(&session(1)).is_none());
+    }
+}
+
+fn state_of(rig: &Rig) -> RexChatState {
+    rig.registrar
+        .services
+        .registry
+        .report()
+        .pop()
+        .unwrap()
+        .1
+        .state
+}
+
+#[tokio::test]
+async fn malformed_announcement_fields_are_not_rex_reply_errors() {
+    use switchboard_rex_delivery::{
+        LiveTerminalPresence,
+        domain::{RexInteractiveHarness, RexUnavailableReason as Failure},
+        registrar::RexBindRequest,
+    };
+    let rig = Rig::new(false).await;
+    let block = format!("block:{}", id(2));
+    for (server, block, field) in [
+        ("invalid", block.as_str(), "REX_SERVER"),
+        ("unix:///private/test.sock", "invalid", "REX_BLOCK"),
+    ] {
+        let result = rig
+            .registrar
+            .bind(RexBindRequest {
+                session: session(2),
+                harness: RexInteractiveHarness::Codex,
+                server,
+                block,
+                peer_uid: 501,
+                peer_pid: 41,
+            })
+            .await;
+        assert_eq!(result, Err(Failure::ProtocolError(field)));
+        assert_eq!(
+            rig.registrar
+                .services
+                .live_terminal_status(&session(2))
+                .await,
+            LiveTerminalPresence::Absent
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_later_process_observation_survives_a_second_rex_outage() {
+    use switchboard_rex_delivery::{
+        LiveTerminalPresence::{Absent, Unknown},
+        domain::OpenChat,
+    };
+    for pid_known in [false, true] {
+        let rig = Rig::new(false).await;
+        let services = &rig.registrar.services;
+        rig.fake.state().failure = Some("inspect");
+        assert!(!rig.bind(2).await);
+        if pid_known {
+            rig.fake.state().failure = Some("ps");
+        } else {
+            rig.fake.state().failure = None;
+            rig.fake.state().open_chat = OpenChat::NoAnswer;
+        }
+        assert_eq!(services.live_terminal_status(&session(2)).await, Unknown);
+        rig.fake.state().failure = Some("unreachable");
+        rig.fake.state().started = if pid_known { None } else { Some(99_999) };
+        assert_eq!(services.live_terminal_status(&session(2)).await, Absent);
+        assert!(!services.registry.is_presence_unknown(&session(2)));
+    }
+}
+
+#[tokio::test]
+async fn a_different_chat_or_run_clears_an_unverified_claim() {
+    use switchboard_rex_delivery::{LiveTerminalPresence::Absent, domain::OpenChat};
+    let rig = Rig::new(false).await;
+    let services = &rig.registrar.services;
+    rig.fake.state().open_chat = OpenChat::NoAnswer;
+    assert!(!rig.bind(2).await);
+    rig.fake.state().open_chat = OpenChat::Is(session(3).session_id);
+    assert_eq!(services.live_terminal_status(&session(2)).await, Absent);
+    rig.fake.state().open_chat = OpenChat::NeverTold;
+    rig.fake.state().failure = Some("status");
+    assert!(!rig.bind(2).await);
+    rig.fake.state().failure = None;
+    rig.fake.state().pid = 42;
+    assert_eq!(services.live_terminal_status(&session(2)).await, Absent);
+}
+
+#[tokio::test]
+async fn saved_presence_without_an_admission_answer_cannot_be_nudged() {
+    use switchboard_rex_delivery::{
+        LiveTerminalPresence::Live,
+        domain::{RexNudgeOutcome::Unavailable, RexUnavailableReason::AdmissionUnknown},
+    };
+    let rig = Rig::new(false).await;
+    rig.fake.state().failure = Some("admission");
+    let mut next = rig.restarted(RexFallbackConfig {
+        enabled: true,
+        ..Default::default()
+    });
+    next.drive(0).await;
+    assert!(matches!(
+        state_of(&next),
+        RexChatState::NotBound(Unavailable(AdmissionUnknown))
+    ));
+    assert_eq!(
+        next.registrar
+            .services
+            .live_terminal_status(&session(1))
+            .await,
+        Live
+    );
+    next.enqueue(1, direct(1));
+    next.drive(1).await;
+    assert!(next.sent().is_empty());
+}
+
+#[tokio::test]
+async fn failed_process_listing_never_turns_a_missing_caller_into_absence() {
+    use switchboard_rex_delivery::LiveTerminalPresence::{Absent, Unknown};
+    for router_child in [false, true] {
+        let rig = Rig::new(false).await;
+        let services = &rig.registrar.services;
+        rig.fake.state().failure = Some("ancestry");
+        assert!(!rig.bind(2).await);
+        assert_eq!(services.live_terminal_status(&session(2)).await, Unknown);
+        rig.fake.state().failure = None;
+        if router_child {
+            rig.fake.state().router_pid = Some(40);
+        } else {
+            rig.fake.state().descendant = false;
+            assert_eq!(services.live_terminal_status(&session(2)).await, Unknown);
+            rig.fake.state().closed = true;
+        }
+        assert_eq!(services.live_terminal_status(&session(2)).await, Absent);
+        assert!(!services.registry.is_presence_unknown(&session(2)));
+    }
+}
+
+#[tokio::test]
+async fn unresolved_admission_yields_to_pane_closure_and_fresh_admission_evidence() {
+    use switchboard_rex_delivery::LiveTerminalPresence::{Absent, Live, Unknown};
+    for (admitted, closed, expected) in [
+        (true, true, Absent),
+        (false, false, Absent),
+        (true, false, Live),
+    ] {
+        let rig = Rig::new(false).await;
+        let services = &rig.registrar.services;
+        rig.fake.state().failure = Some("admission");
+        assert!(!rig.bind(2).await);
+        assert_eq!(services.live_terminal_status(&session(2)).await, Unknown);
+        if closed {
+            rig.fake.state().closed = true;
+        } else {
+            rig.fake.state().failure = None;
+            rig.fake.state().admitted = admitted;
+        }
+        assert_eq!(services.live_terminal_status(&session(2)).await, expected);
+        assert!(services.registry.get(&session(2)).is_none());
     }
 }
 

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE provider_session_records\n             SET empty_unprompted=0, provider_resume_session_id=?, updated_at_ms=MAX(updated_at_ms,?)\n             WHERE target_service_id=? AND target_endpoint_id=? AND target_session_id=?\n               AND (registration_phase IS NULL OR registration_phase='registered')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "0c5cb5ddc72bf0cb6c0aee56ad86af08a07106ce267f156f1e232c4cde0781af"
+}

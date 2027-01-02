@@ -109,6 +109,7 @@ impl ExternalProviderSupervisor {
                 endpoint.clone(),
                 collaboration_protocol::OperationId::generate(),
                 provider_session_machines::harness_lifecycle::OpenSetup {
+                    requested_access: None,
                     cwd,
                     scratch_folder: None,
                     work_roots: Default::default(),

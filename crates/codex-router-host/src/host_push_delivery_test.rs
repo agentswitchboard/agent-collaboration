@@ -79,6 +79,9 @@ const UNLOADED_CURSOR: &str = "019f0000-0000-7000-8000-00000000a002";
 const ADMITTED_CURSOR: &str = "019f0000-0000-7000-8000-00000000a003";
 const CLAUDE_SESSION: &str = "019f0000-0000-7000-8000-00000000a004";
 
+#[path = "../tests/support/codex_restart_delivery.rs"]
+mod codex_restart_delivery;
+
 struct IdleLinkLane {
     admitted: watch::Sender<Option<AdmittedConnection>>,
     registered: watch::Sender<Option<RegisteredConnection>>,
@@ -359,6 +362,7 @@ async fn unreadable_claude_peer_allows_unloaded_antigravity_cursor_and_admitted_
         state.focused = false;
     }
     let rex_services = RexServices {
+        nudge_enabled: true,
         registry: RexBindingRegistry::new(fake_rex.clone()),
         delivery: fake_rex.clone(),
         process: fake_rex.clone(),
@@ -381,7 +385,6 @@ async fn unreadable_claude_peer_allows_unloaded_antigravity_cursor_and_admitted_
     let admitted_target = mail_target_for(MACHINE, ADMITTED_CURSOR);
     RexBindingRegistrar {
         services: rex_services.clone(),
-        enabled: true,
     }
     .bind(RexBindRequest {
         session: admitted_target.clone(),

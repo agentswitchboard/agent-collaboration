@@ -30,6 +30,19 @@ impl AdmittedProviderStart {
         &self.request
     }
 
+    /// Only a signed-in person receives a Central grant without a creating session.
+    #[must_use]
+    pub fn is_person_create(&self) -> bool {
+        matches!(
+            self.authority,
+            ProviderStartAuthority::CentralGrant {
+                parent: None,
+                session_creator: None,
+                ..
+            }
+        )
+    }
+
     pub fn operation_id(&self) -> &collaboration_protocol::OperationId {
         &self.request.operation_id
     }
@@ -102,6 +115,7 @@ impl ProviderSessionRegistration {
         };
         let (_, prepared) = self.prepare_start(admitted).await?;
         let mut child = record.clone();
+        child.resume.empty_unprompted = false;
         child.desired_state = switchboard_session_store_contracts::SessionDesiredState::Open;
         let mut opening = prepared.with_record(move |target, now| {
             child.target = target;

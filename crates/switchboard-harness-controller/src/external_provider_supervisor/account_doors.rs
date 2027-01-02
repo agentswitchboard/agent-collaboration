@@ -484,7 +484,7 @@ pub(super) fn compose_door(
     let owner_door_slot = binding.test_support.owner_door_slot.clone();
     let door_tokens = mcp_tokens.clone();
     let build_door = || {
-        let owners = crate::session_owner_door::SessionOwnerDoor::new(
+        let mut owners = crate::session_owner_door::SessionOwnerDoor::new(
             #[cfg(any(test, feature = "test-support"))]
             binding.test_support.hold_writer_capacity,
             |tasks| binding.connection.session_provider(tasks),
@@ -497,6 +497,7 @@ pub(super) fn compose_door(
         )
         .with_owner_sequence(owner_sequence)
         .with_mcp_tokens(door_tokens);
+        owners.binding_generation = Some(binding.identity.generation.clone());
         #[cfg(all(debug_assertions, unix, feature = "harness-work-observation"))]
         let owners = match binding.work_observer {
             Some(observer) => owners.with_work_observer(observer),
