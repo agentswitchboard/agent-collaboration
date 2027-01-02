@@ -111,9 +111,7 @@ pub(super) fn apply(
             }
             if metadata(&skills)?.is_none() {
                 symlink(effective, &skills)?;
-                tracker
-                    .0
-                    .push(Undo::Link(skills.clone(), effective.clone()));
+                tracker.0.push(Undo::Link(skills, effective.clone()));
             }
         }
         let mut written = vec![];
