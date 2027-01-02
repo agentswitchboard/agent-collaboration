@@ -231,17 +231,26 @@ impl RecipientInbox {
             PriorOffer::NeedsLookup => {
                 // Close may have drained notices while the inventory lookup was
                 // running. Check again under the inbox lock before a new keep,
-                // within the original budget and the worker's cancellation fence.
+                // using a fresh budget so an expired lookup deadline cannot abort
+                // this async store read, while staying inside the worker's
+                // cancellation fence.
                 let answer = if answer == RecipientSessionAnswer::KnownOnce {
                     use crate::recipient_sessions::{DeliveryKind, SavedDelivery};
-                    tokio::select! {
-                        biased;
-                        state = inbox.directory.saved_delivery(&offer.target_session().session_id, DeliveryKind::Message) => match state {
-                            SavedDelivery::Closed => RecipientSessionAnswer::SessionClosed,
-                            SavedDelivery::Unavailable => RecipientSessionAnswer::CouldNotTell,
-                            SavedDelivery::Unrestricted => answer,
-                        },
-                        () = inbox.clock.sleep_until(deadline) => RecipientSessionAnswer::CouldNotTell,
+                    match router_clock::timeout(
+                        inbox.clock.as_ref(),
+                        RECIPIENT_LOOKUP_BUDGET,
+                        inbox.directory.saved_delivery(
+                            &offer.target_session().session_id,
+                            DeliveryKind::Message,
+                        ),
+                    )
+                    .await
+                    {
+                        Ok(SavedDelivery::Closed) => RecipientSessionAnswer::SessionClosed,
+                        Ok(SavedDelivery::Unavailable) | Err(_) => {
+                            RecipientSessionAnswer::CouldNotTell
+                        }
+                        Ok(SavedDelivery::Unrestricted) => answer,
                     }
                 } else {
                     answer
@@ -497,3 +506,7 @@ impl RecipientInbox {
 
 #[path = "recipient_handoffs.rs"]
 mod recipient_handoffs;
+
+#[cfg(test)]
+#[path = "recipient_inbox_test.rs"]
+mod tests;
