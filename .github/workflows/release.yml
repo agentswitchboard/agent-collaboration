@@ -520,26 +520,17 @@ jobs:
             exit 1
           fi
 
+          previous_asset_name=""
           if [[ -n "${existing_asset_id}" ]]; then
             previous_asset_name="${ASSET_NAME}.previous-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-            gh api -X PATCH "${release_api}/assets/${existing_asset_id}" \
-              -f name="${previous_asset_name}" \
-              > /dev/null
           fi
-          if ! gh api -X PATCH "${release_api}/assets/${uploaded_asset_id}" \
-            -f name="${ASSET_NAME}" \
-            > /dev/null; then
-            if [[ -n "${existing_asset_id}" ]]; then
-              gh api -X PATCH "${release_api}/assets/${existing_asset_id}" \
-                -f name="${ASSET_NAME}" \
-                > /dev/null
-            fi
-            echo "unable to promote the verified release asset" >&2
-            exit 1
-          fi
-          if [[ -n "${existing_asset_id}" ]]; then
-            gh api -X DELETE "${release_api}/assets/${existing_asset_id}"
-          fi
+          RELEASE_API="${release_api}" \
+            UPLOADED_ASSET_ID="${uploaded_asset_id}" \
+            ASSET_NAME="${ASSET_NAME}" \
+            ASSET_SHA256="${ASSET_SHA256}" \
+            EXISTING_ASSET_ID="${existing_asset_id}" \
+            PREVIOUS_ASSET_NAME="${previous_asset_name}" \
+            bash automation/scripts/tooling/promote-release-asset.sh
 
       - name: Checkout Homebrew tap
         if: ${{ !inputs.dry_run }}
