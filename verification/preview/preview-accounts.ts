@@ -4,12 +4,13 @@ import {
   lstatSync,
   mkdirSync,
   readFileSync,
+  readlinkSync,
   realpathSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { userInfo } from "node:os";
-import { dirname, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { stringify } from "smol-toml";
 import { z } from "zod";
@@ -79,14 +80,84 @@ function makeParent(boundaryRoot: string, file: string): void {
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
 }
 
-function resolvedPlace(requested: string): string {
-  let existing = requested;
+function isPermissionError(error: unknown): boolean {
+  return (
+    error instanceof Error && "code" in error && (error.code === "EPERM" || error.code === "EACCES")
+  );
+}
+
+function lstatOrUndefined(path: string): ReturnType<typeof lstatSync> | undefined {
+  try {
+    return lstatSync(path, { throwIfNoEntry: false });
+  } catch (error) {
+    if (isPermissionError(error)) return undefined;
+    throw error;
+  }
+}
+
+function canonicalExisting(path: string): string {
+  try {
+    return realpathSync.native(path);
+  } catch (error) {
+    if (isPermissionError(error)) return path;
+    throw error;
+  }
+}
+
+function resolvedPlace(requested: string, hops = 0): string {
+  if (hops > 40) throw new Error(`${requested} has too many symbolic links`);
+  let existing = resolve(requested);
   const missing: string[] = [];
   while (!existsSync(existing)) {
-    missing.unshift(existing.split(sep).at(-1) ?? "");
-    existing = dirname(existing);
+    const entry = lstatOrUndefined(existing);
+    if (entry?.isSymbolicLink()) {
+      const target = resolve(dirname(existing), readlinkSync(existing));
+      return resolvedPlace(join(target, ...missing), hops + 1);
+    }
+    const parent = dirname(existing);
+    if (parent === existing) break;
+    missing.unshift(basename(existing));
+    existing = parent;
   }
-  return join(realpathSync(existing), ...missing);
+  return join(canonicalExisting(existing), ...missing);
+}
+
+const rawEphemeralRoots = [
+  "/tmp",
+  "/private/tmp",
+  "/var/tmp",
+  "/private/var/tmp",
+  "/System/Volumes/Data/private/tmp",
+  "/System/Volumes/Data/private/var/tmp",
+] as const;
+
+const defaultEphemeralRoots: readonly string[] = [
+  ...new Set([...rawEphemeralRoots, ...rawEphemeralRoots.map((root) => resolvedPlace(root))]),
+];
+
+function isSameOrInside(place: string, root: string): boolean {
+  if (process.platform === "darwin") {
+    const lowerPlace = place.toLowerCase();
+    const lowerRoot = root.toLowerCase();
+    return lowerPlace === lowerRoot || lowerPlace.startsWith(`${lowerRoot}${sep}`);
+  }
+  return place === root || place.startsWith(`${root}${sep}`);
+}
+
+/** Refuses ephemeral temporary storage (such as /tmp or /var/tmp), also through a link. */
+export function requireDurablePlace(
+  requested: string,
+  ephemeralRoots: readonly string[] = defaultEphemeralRoots,
+): string {
+  const place = resolvedPlace(requested);
+  for (const candidate of ephemeralRoots) {
+    const root = resolvedPlace(candidate);
+    if (isSameOrInside(place, root))
+      throw new Error(
+        `${requested} lies in ephemeral temporary storage (${root}); use a durable directory outside /tmp (for example under ~/.cache/sb-prev/)`,
+      );
+  }
+  return place;
 }
 
 /** Refuses the owner's own Routers and logins, also through a link. */

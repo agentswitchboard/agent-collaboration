@@ -1,5 +1,15 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { runtimeClock, saveRecord } from "../observations/runtime/runtime-plan.ts";
@@ -282,6 +292,70 @@ export function buildRouter(options: {
       agentCollaboration: signedBinary(build.receipt.cliBinaryPath, collaborationIdentifiers),
       previewRouterHost: signedBinary(build.receipt.routerBinaryPath, hostIdentifiers),
     },
+  };
+}
+
+/**
+ * Copies the three signed Router executables into an isolated per-run directory so concurrent
+ * `target/debug` evictions (such as `mbx gc --automatic`) cannot delete binaries mid-preview.
+ */
+export function stageRouterBinaries(
+  build: RouterBuild,
+  stageDirectory: string,
+  verifySigned: (
+    executable: string,
+    expectedIdentifiers?: readonly string[],
+  ) => string = requireSigned,
+): RouterBuild {
+  mkdirSync(stageDirectory, { recursive: true, mode: 0o700 });
+  chmodSync(stageDirectory, 0o700);
+  const directory = realpathSync(stageDirectory);
+
+  const stageOne = (
+    name: string,
+    source: Binary,
+    expectedIdentifiers: readonly string[],
+  ): Binary => {
+    const destination = join(directory, name);
+    rmSync(destination, { force: true });
+    copyFileSync(source.path, destination);
+    chmodSync(destination, 0o700);
+    try {
+      const verifiedPath = verifySigned(destination, expectedIdentifiers);
+      const stagedHash = localInspector.hash(verifiedPath);
+      if (stagedHash !== source.sha512)
+        throw new Error(`staged binary ${name} sha512 mismatch after copying from ${source.path}`);
+      return { path: verifiedPath, sha512: stagedHash };
+    } catch (error) {
+      rmSync(destination, { force: true });
+      throw error;
+    }
+  };
+
+  const codexRouter = stageOne("codex-router", build.binaries.codexRouter, routerIdentifiers);
+  const agentCollaboration = stageOne(
+    "agent-collaboration",
+    build.binaries.agentCollaboration,
+    collaborationIdentifiers,
+  );
+  const previewRouterHost = stageOne(
+    "preview-router-host",
+    build.binaries.previewRouterHost,
+    hostIdentifiers,
+  );
+  const receipt = buildReceiptSchema.parse({
+    ...build.receipt,
+    routerBinaryPath: previewRouterHost.path,
+    routerBinaryInode: inodeOf(previewRouterHost.path),
+    expectedRouterBinarySha512: previewRouterHost.sha512,
+    cliBinaryPath: agentCollaboration.path,
+    cliBinaryInode: inodeOf(agentCollaboration.path),
+    cliBinarySha512: agentCollaboration.sha512,
+  });
+  return {
+    checkout: build.checkout,
+    binaries: { codexRouter, agentCollaboration, previewRouterHost },
+    receipt,
   };
 }
 

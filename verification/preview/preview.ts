@@ -1,7 +1,7 @@
 import { configPath, readSettings, saveSettings, withSettings } from "./preview-config.ts";
 import { restartMac } from "./preview-restart.ts";
 import { automaticWalk, runWalkCommand, withInterruptSignal } from "./preview-tui-command.ts";
-import { existsSync, mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { z } from "zod";
@@ -15,9 +15,14 @@ import {
   required,
   switchboardPersonReportSchema,
 } from "../release/release-schemas.ts";
-import { initializeRoot, signInInstructions } from "./preview-accounts.ts";
+import { initializeRoot, requireDurablePlace, signInInstructions } from "./preview-accounts.ts";
 import { requiredChecksForCheckouts } from "./preview-required.ts";
-import { buildRouter, findWebsite, saveBuildReceipt } from "./preview-build.ts";
+import {
+  buildRouter,
+  findWebsite,
+  saveBuildReceipt,
+  stageRouterBinaries,
+} from "./preview-build.ts";
 import {
   lockCentral,
   newCentralRoot,
@@ -148,7 +153,11 @@ interface Candidate {
   readonly tui: TuiBuild | undefined;
 }
 
-function prepareCandidate(options: Options, stateDirectory: string): Candidate {
+function prepareCandidate(
+  options: Options,
+  stateDirectory: string,
+  routerStageDirectory: string = join(stateDirectory, "router-bin"),
+): Candidate {
   const allowDirty = options["allow-dirty"] === true;
   const website = findWebsite({
     say,
@@ -172,14 +181,15 @@ function prepareCandidate(options: Options, stateDirectory: string): Candidate {
     reuseBuilt: options["reuse-built"] === true,
     allowDirty,
   });
-  saveBuildReceipt(stateDirectory, router.receipt);
+  const staged = stageRouterBinaries(router, routerStageDirectory);
+  saveBuildReceipt(stateDirectory, staged.receipt);
   return {
     checkouts: {
-      router: router.checkout,
+      router: staged.checkout,
       website: website.checkout,
       ...(tui === undefined ? {} : { tui: tui.checkout }),
     },
-    binaries: router.binaries,
+    binaries: staged.binaries,
     signInHost: website.signInHost,
     tui,
   };
@@ -526,12 +536,13 @@ async function main(args: readonly string[]): Promise<boolean> {
       return runAll(values);
     case "init-central": {
       const root = newCentralRoot(required(values.root ?? values["central-root"], "root"));
-      const candidate = prepareCandidate(values, root);
+      const initBinDir = join(root, "init-bin");
       const controller = new AbortController();
       const stop = (): void => controller.abort();
       process.once("SIGINT", stop);
       process.once("SIGTERM", stop);
       try {
+        const candidate = prepareCandidate(values, root, initBinDir);
         process.stdout.write(
           await initializeCentral(
             root,
@@ -544,11 +555,13 @@ async function main(args: readonly string[]): Promise<boolean> {
       } finally {
         process.off("SIGINT", stop);
         process.off("SIGTERM", stop);
+        rmSync(initBinDir, { recursive: true, force: true });
       }
       return true;
     }
     case "init-root": {
-      const made = initializeRoot(resolve(required(values.root, "root")));
+      const root = requireDurablePlace(resolve(required(values.root, "root")));
+      const made = initializeRoot(root);
       const routerDir = resolve(values["router-dir"] ?? defaultRouterDir);
       process.stdout.write(signInInstructions(made, routerDir));
       return true;

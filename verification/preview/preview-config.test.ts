@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { requireDurablePlace } from "./preview-accounts.ts";
 import { reportedAddresses } from "./preview-report.ts";
 import { addressesSchema } from "./preview-schemas.ts";
 import { liveProviders } from "./preview-providers.ts";
@@ -181,4 +182,101 @@ test("tracked website changes still require permission", () => {
       }),
     /uncommitted/u,
   );
+});
+
+test("requireDurablePlace rejects ephemeral temporary roots and symlinks while allowing durable paths", (context) => {
+  const durable = mkdtempSync(join(import.meta.dirname, "durable-place-"));
+  context.after(() => rmSync(durable, { recursive: true, force: true }));
+  const linkToTmp = join(durable, "link-to-tmp");
+  const danglingToTmp = join(durable, "dangling-to-tmp");
+  symlinkSync("/private/tmp", linkToTmp);
+  symlinkSync("/private/tmp/sb-dangling-durable-check", danglingToTmp);
+
+  for (const ephemeral of [
+    "/tmp",
+    "/tmp/sb-root",
+    "/private/tmp",
+    "/private/tmp/sb-root",
+    "/var/tmp",
+    "/var/tmp/sb-root",
+    "/private/var/tmp",
+    "/private/var/tmp/sb-root",
+    "/System/Volumes/Data/private/tmp/sb-root",
+    ...(process.platform === "darwin" ? ["/private/TMP/sb-root"] : []),
+    linkToTmp,
+    join(linkToTmp, "nested"),
+    danglingToTmp,
+    join(danglingToTmp, "nested"),
+  ]) {
+    assert.throws(() => requireDurablePlace(ephemeral), /ephemeral temporary storage/u, ephemeral);
+  }
+
+  assert.equal(
+    requireDurablePlace("/durable-preview-root/central"),
+    "/durable-preview-root/central",
+  );
+  assert.equal(requireDurablePlace("/tmp-durable/root"), "/tmp-durable/root");
+  assert.equal(requireDurablePlace(durable), realpathSync(durable));
+});
+
+test("validatedSettings rejects ephemeral paths and symlinks across all durable options and accepts durable ones", (context) => {
+  const durable = mkdtempSync(join(import.meta.dirname, "durable-settings-"));
+  const ephemeralTarget = mkdtempSync("/private/tmp/sbp-ephemeral-cfg-");
+  context.after(() => {
+    rmSync(durable, { recursive: true, force: true });
+    rmSync(ephemeralTarget, { recursive: true, force: true });
+  });
+
+  const dirs = {
+    switchboard: join(durable, "switchboard"),
+    tui: join(durable, "tui"),
+    tuiBin: join(durable, "tui-bin"),
+    tuiScripts: join(durable, "tui-scripts"),
+  };
+  for (const dir of Object.values(dirs)) mkdirSync(dir, { mode: 0o700 });
+
+  const linkToExistingTmp = join(durable, "link-existing-tmp");
+  const linkToDanglingTmp = join(durable, "link-dangling-tmp");
+  symlinkSync(ephemeralTarget, linkToExistingTmp);
+  symlinkSync("/private/tmp/sb-dangling-root", linkToDanglingTmp);
+
+  const durableFlags = [
+    "switchboard-dir",
+    "tui-dir",
+    "tui-bin-dir",
+    "tui-scripts-dir",
+    "central-root",
+    "mac-a-root",
+    "mac-b-root",
+  ] as const;
+
+  for (const flag of durableFlags) {
+    for (const badPath of [
+      "/tmp/sb-bad",
+      "/private/tmp/sb-bad",
+      "/var/tmp/sb-bad",
+      ephemeralTarget,
+      linkToExistingTmp,
+      linkToDanglingTmp,
+    ]) {
+      assert.throws(
+        () => validatedSettings({ [flag]: badPath }),
+        /ephemeral temporary storage/u,
+        `${flag}=${badPath}`,
+      );
+    }
+  }
+
+  const valid = validatedSettings({
+    "switchboard-dir": dirs.switchboard,
+    "tui-dir": dirs.tui,
+    "tui-bin-dir": dirs.tuiBin,
+    "tui-scripts-dir": dirs.tuiScripts,
+    "central-root": "/durable-preview-root/central",
+  });
+  assert.equal(valid.switchboardDir, dirs.switchboard);
+  assert.equal(valid.tuiDir, dirs.tui);
+  assert.equal(valid.tuiBinDir, dirs.tuiBin);
+  assert.equal(valid.tuiScriptsDir, dirs.tuiScripts);
+  assert.equal(valid.centralRoot, "/durable-preview-root/central");
 });

@@ -14,6 +14,7 @@ import { requestIdentity } from "../clients/request-identity.ts";
 import {
   openLastingRoot,
   realOwnerHome,
+  requireDurablePlace,
   requireOutsideRepositories,
   requireSeparatePlace,
 } from "./preview-accounts.ts";
@@ -152,16 +153,15 @@ export function validatedSettings(options: Options): Settings {
     settings.tuiBinDir,
     settings.tuiScriptsDir,
   ]) {
-    if (
-      directory !== undefined &&
-      !statSync(requireSeparatePlace(resolve(directory))).isDirectory()
-    )
-      throw new Error("expected a directory: " + directory);
+    if (directory !== undefined) {
+      const resolved = requireSeparatePlace(requireDurablePlace(resolve(directory)));
+      if (!statSync(resolved).isDirectory()) throw new Error(`expected a directory: ${directory}`);
+    }
   }
   const roots: string[] = [];
   for (const input of [settings.centralRoot, settings.macARoot, settings.macBRoot]) {
     if (input === undefined) continue;
-    const root = requireSeparatePlace(resolve(input));
+    const root = requireSeparatePlace(requireDurablePlace(resolve(input)));
     requireOutsideRepositories(root);
     if (
       root.length > 48 ||
