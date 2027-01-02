@@ -30,6 +30,7 @@ async fn sqlite_sidecars_vanish_between_inventory_and_lsof() {
 #[tokio::test]
 async fn only_the_managed_single_chat_worker_can_be_stopped() {
     use std::os::unix::fs::symlink;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let root = tempfile::tempdir().expect("home");
     let dir = root
         .path()
@@ -57,11 +58,29 @@ async fn only_the_managed_single_chat_worker_can_be_stopped() {
             .arg(&db)
             .arg(if shared { &sibling } else { &db })
             .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .kill_on_drop(true)
             .spawn()
             .expect("worker");
         let pid = child.id().expect("pid");
+        // spawn confirms zsh started. Only cat can echo after both redirects and exec.
+        child
+            .stdin
+            .as_mut()
+            .expect("worker stdin")
+            .write_all(b"ready\n")
+            .await
+            .expect("probe");
+        let mut echo = [0; 6];
+        child
+            .stdout
+            .as_mut()
+            .expect("worker stdout")
+            .read_exact(&mut echo)
+            .await
+            .expect("worker ready");
+        assert_eq!(&echo, b"ready\n");
         let front = ManagedFront {
             pid: if managed { std::process::id() } else { pid },
             retirement: Default::default(),
