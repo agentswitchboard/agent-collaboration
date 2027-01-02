@@ -1,12 +1,10 @@
 use super::ManagedDoorSaves;
-use super::claude_managed_doors::{ClaudeManagedTopology, ClaudeSpawner};
 use super::harness_connection::{AccountDoorStarter, ApprovalInstaller, ProfileLaunch};
 use super::{
     ConnectionShutdown, ConversationOperationFailure, ConversationOperationFailureKind,
     ConversationOperationFailureStage, OperationId, ProviderOperationEffect, RuntimeBinding,
     SessionRef, failure,
 };
-use claude_account_adapter::ClaudePoolError;
 use codex_router_antigravity_pool::{
     AccountSlotTable, AntigravityAccountPool, DispatchLease, ModelFamily, PoolError,
 };
@@ -37,19 +35,17 @@ enum EndpointTopology {
         join_failed: Arc<AtomicBool>,
         exit_watchers: TaskTracker,
     },
-    ClaudeManaged(Arc<ClaudeManagedTopology>),
 }
 
 impl ManagedDoors {
     pub(super) fn new(
         door: Door,
-        launch: Option<ProfileLaunch>,
-        claude: Option<super::ClaudeManagedBoot>,
+        profile: ProfileLaunch,
         approvals: ApprovalInstaller,
         store: Arc<dyn super::SessionStore>,
     ) -> Result<Self, &'static str> {
         let saves = Arc::new(ManagedDoorSaves::default());
-        let topology = if let Some(profile) = &launch {
+        let topology = {
             let join_failed = Arc::new(AtomicBool::new(false));
             let failed = join_failed.clone();
             let saves = saves.clone();
@@ -72,14 +68,6 @@ impl ManagedDoors {
                 join_failed,
                 exit_watchers: TaskTracker::new(),
             }
-        } else if let Some(boot) = &claude {
-            EndpointTopology::ClaudeManaged(ClaudeManagedTopology::new(
-                boot,
-                door.clone(),
-                saves.clone(),
-            ))
-        } else {
-            return Err("expected a managed endpoint");
         };
         let pool = Self {
             topology,
@@ -87,43 +75,27 @@ impl ManagedDoors {
             approvals,
             store,
         };
-        if let Some(profile) = launch {
-            pool.install_boot(door, &profile)?;
-        }
+        pool.install_boot(door, &profile)?;
         Ok(pool)
     }
-    pub(super) fn pool(&self) -> Option<&Arc<AntigravityAccountPool>> {
+    pub(super) fn pool(&self) -> &Arc<AntigravityAccountPool> {
         match &self.topology {
-            EndpointTopology::ClaudeManaged(_) => None,
-            EndpointTopology::MultiAccount { pool, .. } => Some(pool),
+            EndpointTopology::MultiAccount { pool, .. } => pool,
         }
     }
     pub(super) fn table(&self) -> Option<&Arc<DoorTable>> {
         match &self.topology {
-            EndpointTopology::ClaudeManaged(_) => None,
             EndpointTopology::MultiAccount { table, .. } => Some(table),
-        }
-    }
-    /// The managed Claude topology, when this endpoint runs sessions under accounts.
-    pub(super) fn claude(&self) -> Option<&Arc<ClaudeManagedTopology>> {
-        match &self.topology {
-            EndpointTopology::ClaudeManaged(topology) => Some(topology),
-            EndpointTopology::MultiAccount { .. } => None,
         }
     }
     pub(super) fn is_active(&self) -> bool {
         match &self.topology {
             EndpointTopology::MultiAccount { pool, .. } => !pool.is_endpoint_retired(),
-            EndpointTopology::ClaudeManaged(topology) => topology.pool.is_open(),
         }
     }
     pub(super) fn live_doors(&self) -> Vec<Arc<RuntimeBinding>> {
         let mut doors = match &self.topology {
             EndpointTopology::MultiAccount { table, .. } => table.live_doors(),
-            EndpointTopology::ClaudeManaged(topology) => {
-                let doors = topology.pool.live_doors();
-                doors.into_iter().map(|door| door.0).collect()
-            }
         };
         doors.retain(|d| !d.retirement.is_cancelled());
         doors
@@ -131,13 +103,11 @@ impl ManagedDoors {
     pub(super) fn install_attachment(&self, record: impl FnOnce(&mut EndpointAttachments)) {
         match &self.topology {
             EndpointTopology::MultiAccount { table, .. } => table.install_attachment(record),
-            EndpointTopology::ClaudeManaged(topology) => topology.pool.install_attachment(record),
         }
     }
     fn with_hooks<T>(&self, read: impl FnOnce(&EndpointAttachments) -> T) -> T {
         match &self.topology {
             EndpointTopology::MultiAccount { table, .. } => table.with_hooks(read),
-            EndpointTopology::ClaudeManaged(topology) => topology.pool.with_attachments(read),
         }
     }
     async fn finish_agent_work(&self) -> ConnectionShutdown {
@@ -158,14 +128,11 @@ impl ManagedDoors {
                     super::ConnectionShutdown::Stopped
                 }
             }
-            EndpointTopology::ClaudeManaged(topology) => topology.finish_agent_work().await,
         }
     }
 
     async fn ensure_session_pin(&self, target: &SessionRef) -> Result<Option<Uuid>, PoolError> {
-        let Some(pool) = self.pool() else {
-            return Ok(None);
-        };
+        let pool = self.pool();
         let session = String::from(target.session_id.clone());
         if let Ok(id) = pool.pin(&session) {
             return Ok(Some(id));
@@ -184,12 +151,16 @@ impl ManagedDoors {
     }
 }
 
+#[expect(
+    irrefutable_let_patterns,
+    reason = "The Antigravity startup guards match the sole remaining endpoint topology."
+)]
 #[path = "account_door_startup.rs"]
 mod account_door_startup;
 
 impl ManagedDoors {
     fn pin(&self, target: &SessionRef) -> Option<Uuid> {
-        self.pool()?
+        self.pool()
             .pin(&String::from(target.session_id.clone()))
             .ok()
     }
@@ -200,19 +171,12 @@ impl EndpointDoorPoolPort for ManagedDoors {
         self.is_active()
     }
     fn retired_message(&self) -> String {
-        if self.pool().is_some() {
-            PoolError::EndpointRetired.to_string()
-        } else {
-            "external provider binding is retired".to_owned()
-        }
+        PoolError::EndpointRetired.to_string()
     }
     fn live_doors(&self) -> Vec<Door> {
         self.live_doors()
     }
     fn for_session(&self, target: &SessionRef) -> Option<Door> {
-        if let Some(pool) = self.claude() {
-            return pool.door_for(target);
-        }
         self.table()?.get(self.pin(target)?)
     }
     fn pin(&self, target: &SessionRef) -> Option<Uuid> {
@@ -237,58 +201,25 @@ impl EndpointDoorPoolPort for ManagedDoors {
         operation: &'a OperationId,
     ) -> BoxFuture<'a, DoorResult<CreateSeat<'a>>> {
         Box::pin(async move {
-            if let Some(pool) = self.pool() {
-                let guard = pool
-                    .select_and_reserve_waiting(
-                        ModelFamily::for_model(model),
-                        codex_router_antigravity_pool::DEFAULT_CREATE_WAIT_BUDGET,
-                    )
-                    .await
-                    .map_err(|e| pool_failure(e, operation, None))?;
-                let reserved = Arc::new(crate::session_authority_adapters::PoolReservation(guard));
-                let pending = reserved.clone();
-                let operation = operation.clone();
-                Ok(CreateSeat::Reserved {
-                    reservation: reserved,
-                    start: Box::pin(async move {
-                        self.account_door(builder, pending.0.id(), &pending.0.lease)
-                            .await
-                            .map_err(|e| pool_failure(e, &operation, None))
-                    }),
-                })
-            } else {
-                let topology = self
-                    .claude()
-                    .ok_or_else(|| super::unavailable_failure(operation.clone(), None))?;
-                let spawner = ClaudeSpawner {
-                    builder: &builder,
-                    topology,
-                    approvals: self.approvals.clone(),
-                };
-                let (door, ticket) =
-                    topology
-                        .pool
-                        .begin_create(model, &spawner)
+            let pool = self.pool();
+            let guard = pool
+                .select_and_reserve_waiting(
+                    ModelFamily::for_model(model),
+                    codex_router_antigravity_pool::DEFAULT_CREATE_WAIT_BUDGET,
+                )
+                .await
+                .map_err(|e| pool_failure(e, operation, None))?;
+            let reserved = Arc::new(crate::session_authority_adapters::PoolReservation(guard));
+            let pending = reserved.clone();
+            let operation = operation.clone();
+            Ok(CreateSeat::Reserved {
+                reservation: reserved,
+                start: Box::pin(async move {
+                    self.account_door(builder, pending.0.id(), &pending.0.lease)
                         .await
-                        .map_err(|error| {
-                            failure(
-                                ConversationOperationFailureKind::Unavailable,
-                                ConversationOperationFailureStage::Validation,
-                                ProviderOperationEffect::None,
-                                &error.to_string(),
-                                operation.clone(),
-                                None,
-                            )
-                        })?;
-                Ok(CreateSeat::Selected(
-                    door.0,
-                    Box::new(super::claude_create_settlement::ManagedCreate {
-                        store: self.store.clone(),
-                        topology: topology.clone(),
-                        ticket,
-                    }),
-                ))
-            }
+                        .map_err(|e| pool_failure(e, &operation, None))
+                }),
+            })
         })
     }
     fn fork_worker<'a>(
@@ -299,26 +230,9 @@ impl EndpointDoorPoolPort for ManagedDoors {
         account: Option<Uuid>,
     ) -> BoxFuture<'a, DoorResult<(Door, Option<ports::DispatchLease>)>> {
         Box::pin(async move {
-            if let Some(topology) = self.claude() {
-                let refusal = |error| claude_failure(&error, operation, target);
-                let session = topology.session(target).map_err(refusal)?;
-                let spawner = ClaudeSpawner {
-                    builder: &builder,
-                    topology,
-                    approvals: self.approvals.clone(),
-                };
-                let (door, reservation) = topology
-                    .pool
-                    .fork_worker(&session, &spawner)
-                    .await
-                    .map_err(refusal)?;
-                let lease = reservation
-                    .map(|guard| Box::new(ForkLease { _guard: guard }) as ports::DispatchLease);
-                return Ok((door.0, lease));
-            }
             let refusal = |error| pool_failure(error, operation, Some(target.clone()));
             let id = account.ok_or_else(|| refusal(PoolError::Unavailable))?;
-            let pool = self.pool().ok_or_else(|| refusal(PoolError::Unavailable))?;
+            let pool = self.pool();
             let lease = pool.dispatch_lease(id).await.map_err(refusal)?;
             let door = self
                 .account_door(builder, id, &lease)
@@ -335,14 +249,11 @@ impl EndpointDoorPoolPort for ManagedDoors {
         target: &'a SessionRef,
     ) -> BoxFuture<'a, Option<(Door, Option<ports::DispatchLease>)>> {
         Box::pin(async move {
-            if let Some(claude) = self.claude() {
-                return claude.door_for(target).map(|door| (door, None));
-            }
             let id = self.pin(target)?;
             let table = self.table()?;
             let (revision, epoch, _) = table.passive_live_door(id)?;
             let lease = self
-                .pool()?
+                .pool()
                 .try_live_dispatch_lease(id, revision)
                 .await
                 .ok()?;
@@ -369,12 +280,6 @@ impl EndpointDoorPoolPort for ManagedDoors {
         op: &'a OperationId,
     ) -> BoxFuture<'a, DoorResult<()>> {
         Box::pin(async move {
-            if let Some(pool) = self.claude() {
-                return pool
-                    .door_for(target)
-                    .map(|_| ())
-                    .ok_or_else(|| claude_failure(&ClaudePoolError::NotLoaded, op, target));
-            }
             self.ensure_session_pin(target)
                 .await
                 .map(|_| ())
@@ -388,21 +293,11 @@ impl EndpointDoorPoolPort for ManagedDoors {
         operation: &'a OperationId,
     ) -> BoxFuture<'a, DoorResult<Option<ports::DispatchLease>>> {
         Box::pin(async move {
-            if let Some(claude) = self.claude() {
-                let refusal = |error| claude_failure(&error, operation, target);
-                let session = claude.session(target).map_err(refusal)?;
-                claude
-                    .pool
-                    .admit_dispatch(&session)
-                    .await
-                    .map_err(refusal)?;
-                return Ok(None);
-            }
             let refusal = |error| pool_failure(error, operation, Some(target.clone()));
             let Some(id) = self.ensure_session_pin(target).await.map_err(refusal)? else {
                 return Ok(None);
             };
-            let pool = self.pool().ok_or_else(|| refusal(PoolError::Unavailable))?;
+            let pool = self.pool();
             let session = String::from(target.session_id.clone());
             if pool.is_endpoint_retired() {
                 return Err(refusal(PoolError::EndpointRetired));
@@ -437,43 +332,10 @@ impl EndpointDoorPoolPort for ManagedDoors {
         target: &'a SessionRef,
         operation: &'a OperationId,
     ) -> BoxFuture<'a, DoorResult<(Option<ports::DispatchLease>, Option<ports::LoadTicket>)>> {
-        Box::pin(async move {
-            let Some(topology) = self.claude() else {
-                return Ok((self.dispatch(builder, target, operation).await?, None));
-            };
-            let refusal = |error| claude_failure(&error, operation, target);
-            let session = topology.session(target).map_err(refusal)?;
-            let spawner = ClaudeSpawner {
-                builder: &builder,
-                topology,
-                approvals: self.approvals.clone(),
-            };
-            let ticket = topology
-                .pool
-                .begin_load(&session, &spawner)
-                .await
-                .map_err(refusal)?;
-            Ok((
-                None,
-                ticket.map(|ticket| {
-                    Box::new(move || ticket.confirm().map_err(|e| e.to_string()))
-                        as ports::LoadTicket
-                }),
-            ))
-        })
+        Box::pin(async move { Ok((self.dispatch(builder, target, operation).await?, None)) })
     }
-    fn on_session_closed(&self, target: &SessionRef) {
-        if let Some(claude) = self.claude()
-            && let Ok(session) = claude.session(target)
-        {
-            claude.pool.close_session(&session);
-        }
-    }
+    fn on_session_closed(&self, _target: &SessionRef) {}
 }
-struct ForkLease {
-    _guard: switchboard_account_controller::ReservationGuard,
-}
-impl ports::DispatchLeaseHandle for ForkLease {}
 pub(crate) struct Lease {
     pub(crate) _lease: DispatchLease,
 }
@@ -530,21 +392,6 @@ impl DoorProfile for ProfileLaunch {
             .map_err(|e| pool_failure(e, operation, Some(target.clone())))
     }
 }
-fn claude_failure(
-    error: &ClaudePoolError,
-    operation: &OperationId,
-    target: &SessionRef,
-) -> ConversationOperationFailure {
-    failure(
-        ConversationOperationFailureKind::Unavailable,
-        ConversationOperationFailureStage::Validation,
-        ProviderOperationEffect::None,
-        &error.to_string(),
-        operation.clone(),
-        Some(target.clone()),
-    )
-}
-
 pub(super) fn pool_failure(
     error: PoolError,
     operation: &OperationId,

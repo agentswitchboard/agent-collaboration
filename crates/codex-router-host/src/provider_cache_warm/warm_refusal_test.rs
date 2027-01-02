@@ -9,7 +9,6 @@ use provider_session_machines::{
 #[tokio::test]
 async fn cancellation_is_distinct_from_a_retired_supervisor() {
     let submitter = SupervisorWarmPromptSubmitter {
-        gate: None,
         helper_turn_notifier: None,
         supervisor: Weak::new(),
         store: Weak::new(),

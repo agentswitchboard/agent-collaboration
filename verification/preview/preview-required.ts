@@ -35,11 +35,7 @@ export function requiredChecksForChanges(input: {
   );
   if (shared || touches("crates/acp-client-runtime", "providers"))
     required.push("claude-live-prompt", "antigravity-live-prompt");
-  const codex = touches(
-    "crates/codex-native-integration",
-    "crates/codex-account-adapter",
-    "crates/codex-router-proxy",
-  );
+  const codex = touches("crates/codex-native-integration", "crates/codex-router-proxy");
   if (shared || codex) required.push("codex-live-prompt");
   // Omitting the app from the run cannot waive coverage required by the diff.
   if (

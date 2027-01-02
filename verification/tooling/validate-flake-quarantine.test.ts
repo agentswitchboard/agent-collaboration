@@ -79,7 +79,6 @@ test("protected crates reject even harmless test names", () => {
     "codex-router-secret-store",
     "switchboard-credentials-store",
     "switchboard-machine-core-store",
-    "switchboard-account-store",
     "switchboard-session-store",
     "switchboard-session-log",
     "codex-router-state",

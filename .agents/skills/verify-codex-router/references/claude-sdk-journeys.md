@@ -60,4 +60,4 @@ Validate every exported line of `claude_sdk_m3_examples.jsonl` via `cargo nextes
 ## Limits
 
 - `claude-sdk-host-live.ts` verifies persisted M3 items in `<serviceDirectory>/session-log.sqlite` and `session inspect` rather than HTTP `session_read_page` (Hop 1 agent `Bearer` tokens are refused on `session_read_page` by design; full HTTP `session_read_page` / `session_read_follow` over a minted `SwitchboardTicket` is covered by `codex-router-host`'s `v10_session_read_serving::live_claude_haiku` suite).
-- Permanent Rust suites (`cargo nextest run -p claude-sdk-harness`, `-p codex-router-host claude_sdk_test`, `-p switchboard-session-store`, `-p claude-account-adapter`) cover the controller/store/approval-custody seams, `V9` send-ledger races, `T-0160` 5s Keychain timeout, filled-store upgrade, and `sqlite-query-cost`.
+- Permanent Rust suites (`cargo nextest run -p claude-sdk-harness`, `-p codex-router-host claude_sdk_test`, `-p switchboard-session-store`) cover native SDK startup, approval custody, session persistence and filled-store upgrades.

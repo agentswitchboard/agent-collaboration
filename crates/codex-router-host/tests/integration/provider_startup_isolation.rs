@@ -248,3 +248,61 @@ async fn disabled_provider_is_listed_without_a_transport() {
     ));
     runtime.shutdown().await.expect("shutdown");
 }
+
+#[tokio::test]
+async fn without_accounts_the_boot_worker_keeps_the_legacy_environment() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let sdk = crate::provider_fixture_launch::sdk_package(
+        root.path(),
+        &format!(
+            r#"export * from {};
+        if (process.env.ANTHROPIC_BASE_URL !== 'http://127.0.0.1:9/anthropic' ||
+            process.env.ANTHROPIC_AUTH_TOKEN !== 'proxy-canary' ||
+            process.env.CLAUDE_CONFIG_DIR !== undefined ||
+            !Object.keys(process.env).some(name => /^(NEXTEST|CARGO)/.test(name))) {{
+            throw new Error('unexpected Claude worker environment');
+        }}"#,
+            serde_json::json!(crate::provider_fixture_launch::fake_sdk())
+        ),
+    );
+    let mut binding = ExternalProviderLaunchBinding::claude(
+        node_test_fixture::node_executable().unwrap(),
+        Vec::new(),
+    )
+    .unwrap();
+    codex_router_test_support::global_claude_fixture::declare_global_claude_fixture(
+        root.path(),
+        &mut binding.launch.environment,
+    )
+    .unwrap();
+    binding.launch.environment.extend([
+        (
+            "SWITCHBOARD_CLAUDE_SDK_PATH".into(),
+            sdk.display().to_string(),
+        ),
+        (
+            "ANTHROPIC_BASE_URL".into(),
+            "http://127.0.0.1:9/anthropic".into(),
+        ),
+        ("ANTHROPIC_AUTH_TOKEN".into(), "proxy-canary".into()),
+    ]);
+
+    let runtime = CollaborationRuntime::runtime_test_start_with_provider_clock(
+        runtime_inputs(root.path()),
+        vec![ExternalProviderStartup::Launch(Box::new(binding))],
+        crate::provider_test_clock(),
+    )
+    .await
+    .unwrap();
+    let client = CollaborationClient::connect(root.path(), "claude-environment", "1")
+        .await
+        .unwrap();
+    let inventory = client.list_endpoints().await.unwrap();
+    assert!(matches!(
+        endpoint(&inventory.endpoints, "claude-local").availability,
+        EndpointAvailability::Available { .. }
+    ));
+    runtime.shutdown().await.unwrap();
+    assert!(!root.path().join("harness-accounts.sqlite").exists());
+}

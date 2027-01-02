@@ -81,14 +81,7 @@ pub(crate) enum TerminalApprovalOutcome {
 }
 
 impl ClaudePeerTerminals {
-    pub(crate) async fn write_exhaustion_notice(
-        &self,
-        target: &MailSessionRef,
-        text: &str,
-    ) -> switchboard_message_system::approval_notice_driver::ApprovalNoticeDelivery {
-        self.approval(target, text, false).await
-    }
-
+    #[cfg(test)]
     pub(crate) async fn approval(
         &self,
         target: &MailSessionRef,

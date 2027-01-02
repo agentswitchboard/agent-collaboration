@@ -351,30 +351,39 @@ fn a_relative_extra_work_root_is_refused_naming_the_field() {
 }
 
 #[test]
-fn harness_accounts_v2_defaults_are_absent_and_opt_in_is_explicit() {
-    let mut section = serde_json::to_value(ProviderConfigurationEntries::default()).unwrap();
-    assert!(section.get("harnessAccountsV2").is_none());
-    assert!(!ProviderConfigurationEntries::default().harness_accounts_v2());
-    section["harnessAccountsV2"] = serde_json::json!(true);
-    let root = tempfile::tempdir().unwrap();
-    std::fs::write(
-        router_settings_path(root.path()),
-        serde_json::json!({"providers":section}).to_string(),
-    )
-    .unwrap();
-    assert!(
-        load_or_create_provider_settings(root.path())
-            .unwrap()
-            .harness_accounts_v2()
-    );
-    let config = crate::HostConfig::new(crate::HostConfigInputs {
-        coordination_paths: crate::HostCoordinationPaths::for_router_root(root.path()),
-        router_endpoint: "127.0.0.1:0".parse().unwrap(),
-        mcp_bind: "127.0.0.1:0".parse().unwrap(),
-        app_server_socket: root.path().join("socket"),
-        managed_executable: "codex".into(),
-        deadlines: crate::HostDeadlines::production(),
-    });
-    assert!(!config.harness_accounts_v2());
-    assert!(config.with_harness_accounts_v2(true).harness_accounts_v2());
+fn retired_account_setting_is_read_only_and_does_not_relax_the_provider_schema() {
+    for retired in [None, Some(false), Some(true)] {
+        let mut section = serde_json::json!({
+            "version":1, "workRoots":["/srv/source"],"extraWorkRoots":["/srv/extra"],
+            "providers":{
+                "claude":{"enabled":true,"arguments":[],"sdkPath":"/opt/fixture/sdk"},
+                "cursor":{"enabled":true,"arguments":["acp"]},
+                "antigravity":{"enabled":true,"arguments":["acp"]}
+            }
+        });
+        if let Some(value) = retired {
+            section["harnessAccountsV2"] = serde_json::json!(value);
+        }
+        let root = tempfile::tempdir().unwrap();
+        let path = router_settings_path(root.path());
+        std::fs::write(&path, serde_json::json!({"providers":section}).to_string()).unwrap();
+        let settings = load_or_create_provider_settings(root.path()).unwrap();
+        assert_eq!(
+            settings.has_retired_harness_accounts_v2(),
+            retired.unwrap_or(false)
+        );
+        let serialized = serde_json::to_value(settings).unwrap();
+        for name in ["cursor", "claude", "antigravity"] {
+            assert_eq!(serialized["providers"][name]["enabled"], true);
+            assert_eq!(
+                serialized["providers"][name]["arguments"],
+                section["providers"][name]["arguments"]
+            );
+        }
+        assert_eq!(serialized["workRoots"], section["workRoots"]);
+        assert_eq!(serialized["extraWorkRoots"], section["extraWorkRoots"]);
+        assert!(serialized.get("harnessAccountsV2").is_none());
+        section["unexpectedUnknownKey"] = serde_json::json!(true);
+        assert!(serde_json::from_value::<ProviderConfigurationEntries>(section).is_err());
+    }
 }

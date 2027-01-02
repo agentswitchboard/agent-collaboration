@@ -5,7 +5,7 @@ use collaboration_protocol::{
 
 #[tokio::test]
 async fn interrupt_confirms_the_cancel_and_the_queued_prompt_finishes_without_reconciliation() {
-    let host = Host::start(false).await;
+    let host = Host::start().await;
     let target = host.create().await;
     let held = host.submit_held_prompt(&target).await;
     let queued = host
@@ -45,7 +45,7 @@ async fn interrupt_confirms_the_cancel_and_the_queued_prompt_finishes_without_re
 
 #[tokio::test]
 async fn signed_out_turn_preserves_the_selected_model_and_allows_a_later_prompt() {
-    let host = Host::start(false).await;
+    let host = Host::start().await;
     let target = host.create().await;
     let failed = host
         .submit(&target, "auth failure", MessageDelivery::Auto)
@@ -71,7 +71,7 @@ async fn signed_out_turn_preserves_the_selected_model_and_allows_a_later_prompt(
 
 #[tokio::test]
 async fn background_agent_does_not_hold_the_next_foreground_prompt() {
-    let host = Host::start(false).await;
+    let host = Host::start().await;
     let target = host.create().await;
     let first = host
         .submit(&target, "bg-agent", MessageDelivery::Auto)

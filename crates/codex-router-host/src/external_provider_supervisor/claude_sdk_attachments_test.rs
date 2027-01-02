@@ -17,7 +17,7 @@ impl LiveSessionOwnershipCheck for NoPeer {
 
 #[tokio::test]
 async fn claude_sdk_live_attachment_limits_match_the_real_content_route() {
-    let host = Host::start(false).await;
+    let host = Host::start().await;
     let target = host.create().await;
     let limits = host.supervisor.live_attachment_limits(&target).unwrap();
     assert_eq!(

@@ -9,31 +9,11 @@ pub(super) enum DriverScenario {
     Case(Scenario),
 }
 
-impl DriverScenario {
-    pub(super) fn uses_managed_account(self) -> bool {
-        matches!(
-            self,
-            Self::Case(
-                Scenario::ManagedFork
-                    | Scenario::ManagedCompact
-                    | Scenario::ManagedColdControl
-                    | Scenario::LoadDuringClose(_)
-                    | Scenario::ManagedLostPlacement
-            )
-        )
-    }
-}
-
 /// Scenarios exercised through the shared Case fixture.
 #[derive(Clone, Copy)]
 pub(super) enum Scenario {
     SideQuestion { transcript: Option<&'static str> },
     ForkFailure(super::fork_reasons::Failure),
-    ManagedFork,
-    ManagedCompact,
-    ManagedColdControl,
-    LoadDuringClose(super::unbound_close::ClosePath),
-    ManagedLostPlacement,
     ForkAfterArchive,
     ForkAfterClose,
     ForkAfterDisconnect,

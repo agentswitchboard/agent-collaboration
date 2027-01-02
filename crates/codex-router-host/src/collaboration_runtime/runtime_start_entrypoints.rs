@@ -84,7 +84,6 @@ impl CollaborationRuntime {
         own_program_policy: switchboard_local_peer_auth::OwnProgramPolicy,
     ) -> io::Result<Self> {
         Box::pin(Self::start_with_optional_router_proxy_endpoint(
-            None,
             inputs,
             provider_launches,
             std::sync::Arc::new(collaboration_mcp::FixedRouterExecutableRelation(
@@ -108,7 +107,6 @@ impl CollaborationRuntime {
         provider_launches: Vec<crate::ExternalProviderStartup>,
     ) -> io::Result<Self> {
         Box::pin(Self::start_with_optional_router_proxy_endpoint(
-            None,
             inputs,
             provider_launches,
             std::sync::Arc::new(collaboration_mcp::FixedRouterExecutableRelation(
@@ -145,19 +143,6 @@ impl CollaborationRuntime {
         )
         .await?;
         let mut runtime = Box::pin(Self::start_with_optional_router_proxy_endpoint(
-            if host_inputs.harness_accounts_v2 {
-                Some(
-                    host_inputs
-                        .message_roots
-                        .as_ref()
-                        .map(|roots| roots.router_root())
-                        .or_else(|| host_inputs.collaboration_runtime.directory.parent())
-                        .ok_or_else(|| io::Error::other("missing account root"))?
-                        .to_owned(),
-                )
-            } else {
-                None
-            },
             host_inputs.collaboration_runtime,
             provider_launches,
             router_executable_check,
@@ -200,58 +185,6 @@ impl CollaborationRuntime {
     }
 
     #[cfg(feature = "runtime-test-support")]
-    pub async fn start_with_harness_accounts(
-        inputs: CollaborationRuntimeInputs,
-        clock: std::sync::Arc<dyn router_clock::RuntimeClock>,
-        account_root: Option<std::path::PathBuf>,
-    ) -> io::Result<Self> {
-        Box::pin(Self::start_with_optional_router_proxy_endpoint(
-            account_root,
-            inputs,
-            Vec::new(),
-            std::sync::Arc::new(collaboration_mcp::FixedRouterExecutableRelation(
-                RouterExecutableRelation::Match,
-            )),
-            None,
-            None,
-            clock,
-            None,
-            None,
-            false,
-            runtime_test_own_program_policy(),
-            &CancellationToken::new(),
-        ))
-        .await
-    }
-
-    /// Opt-in accounts (with `account_root`) together with real provider launches.
-    #[cfg(feature = "runtime-test-support")]
-    pub async fn start_with_account_providers(
-        inputs: CollaborationRuntimeInputs,
-        clock: std::sync::Arc<dyn router_clock::RuntimeClock>,
-        account_root: Option<std::path::PathBuf>,
-        providers: Vec<crate::ExternalProviderStartup>,
-    ) -> io::Result<Self> {
-        Box::pin(Self::start_with_optional_router_proxy_endpoint(
-            account_root,
-            inputs,
-            providers,
-            std::sync::Arc::new(collaboration_mcp::FixedRouterExecutableRelation(
-                RouterExecutableRelation::Match,
-            )),
-            None,
-            None,
-            clock,
-            None,
-            None,
-            false,
-            runtime_test_own_program_policy(),
-            &CancellationToken::new(),
-        ))
-        .await
-    }
-
-    #[cfg(feature = "runtime-test-support")]
     pub async fn wait_for_provider_retirement_for_test(&mut self) -> io::Result<()> {
         self.provider_retirement_tasks
             .join_next()
@@ -275,7 +208,6 @@ impl CollaborationRuntime {
         worker_clock: std::sync::Arc<dyn router_clock::RuntimeClock>,
     ) -> io::Result<Self> {
         Box::pin(Self::start_with_optional_router_proxy_endpoint(
-            None,
             inputs,
             providers,
             std::sync::Arc::new(collaboration_mcp::FixedRouterExecutableRelation(

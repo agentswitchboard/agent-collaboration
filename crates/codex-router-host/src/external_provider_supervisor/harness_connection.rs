@@ -64,7 +64,6 @@ impl ExternalProviderBinding {
 }
 pub struct ExternalProviderBinding {
     pub(crate) profile: Option<ProfileLaunch>,
-    pub(crate) claude: Option<super::ClaudeManagedBoot>,
     pub(super) identity: ProviderBindingIdentity,
     pub(super) connection: Arc<dyn HostConnection>,
     pub(super) retirement: CancellationToken,
@@ -87,7 +86,6 @@ impl ExternalProviderBinding {
     ) -> Self {
         Self {
             profile: None,
-            claude: None,
             identity,
             connection,
             retirement,
