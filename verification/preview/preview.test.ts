@@ -20,6 +20,14 @@ import { parse } from "smol-toml";
 import { targetSchema } from "../observations/features/target.ts";
 import { requestIdentity } from "../clients/request-identity.ts";
 import {
+  buildReceiptSchema,
+  readJson,
+  sha512,
+  type BuildReceipt,
+} from "../release/release-schemas.ts";
+import type { RouterBuild } from "./preview-build.ts";
+import { main as runPreviewMain, prepareCandidate } from "./preview.ts";
+import {
   featureTarget,
   initializeRoot,
   macEnvironment,
@@ -772,6 +780,163 @@ test("init-root and init-central refuse ephemeral temporary roots and leave no d
       `init-central must leave no directory at ${centralTarget}`,
     );
   }
+});
+
+function fixtureRouterBuild(sourceDir: string): RouterBuild {
+  const routerPath = join(sourceDir, "codex-router");
+  const cliPath = join(sourceDir, "agent-collaboration");
+  const hostPath = join(sourceDir, "preview-router-host");
+  writeFileSync(routerPath, "router-bytes", { mode: 0o700 });
+  writeFileSync(cliPath, "cli-bytes", { mode: 0o700 });
+  writeFileSync(hostPath, "host-bytes", { mode: 0o700 });
+  const routerSha = sha512("router-bytes");
+  const cliSha = sha512("cli-bytes");
+  const hostSha = sha512("host-bytes");
+  const receipt: BuildReceipt = {
+    schemaVersion: 1,
+    routerCommit: commit,
+    routerDirty: false,
+    routerVersion: "0.1.294",
+    routerBinaryPath: hostPath,
+    routerBinaryInode: String(statSync(hostPath, { bigint: true }).ino),
+    expectedRouterBinarySha512: hostSha,
+    cliBinaryPath: cliPath,
+    cliBinaryInode: String(statSync(cliPath, { bigint: true }).ino),
+    cliBinarySha512: cliSha,
+    recordedAt: "2027-01-02T09:00:00.000Z",
+  };
+  return {
+    checkout: { directory: sourceDir, commit, dirty: false },
+    receipt,
+    binaries: {
+      codexRouter: { path: routerPath, sha512: routerSha },
+      agentCollaboration: { path: cliPath, sha512: cliSha },
+      previewRouterHost: { path: hostPath, sha512: hostSha },
+    },
+  };
+}
+
+test("prepareCandidate stages binaries into router-bin and writes staged paths to build-receipt.json", () => {
+  const sourceDir = folder("cand-src");
+  const stateDir = folder("cand-state");
+  const sourceBuild = fixtureRouterBuild(sourceDir);
+  const candidate = prepareCandidate({ "switchboard-dir": "/website" }, stateDir, {
+    findWebsite: () => ({
+      checkout: { directory: "/website", commit, dirty: false },
+      signInHost: "/website/sign-in-host.js",
+    }),
+    buildRouter: () => sourceBuild,
+    verifySigned: (executable) => executable,
+  });
+
+  const stageDir = join(stateDir, "router-bin");
+  assert.equal(candidate.binaries.codexRouter.path, join(stageDir, "codex-router"));
+  assert.equal(candidate.binaries.agentCollaboration.path, join(stageDir, "agent-collaboration"));
+  assert.equal(candidate.binaries.previewRouterHost.path, join(stageDir, "preview-router-host"));
+
+  const savedReceipt = readJson(join(stateDir, "build-receipt.json"), buildReceiptSchema);
+  assert.equal(savedReceipt.routerBinaryPath, join(stageDir, "preview-router-host"));
+  assert.equal(
+    savedReceipt.routerBinaryInode,
+    String(statSync(join(stageDir, "preview-router-host"), { bigint: true }).ino),
+  );
+  assert.notEqual(savedReceipt.routerBinaryInode, sourceBuild.receipt.routerBinaryInode);
+  assert.equal(savedReceipt.cliBinaryPath, join(stageDir, "agent-collaboration"));
+  assert.equal(
+    savedReceipt.cliBinaryInode,
+    String(statSync(join(stageDir, "agent-collaboration"), { bigint: true }).ino),
+  );
+
+  rmSync(sourceDir, { recursive: true, force: true });
+  assert.ok(existsSync(savedReceipt.routerBinaryPath));
+  assert.ok(existsSync(savedReceipt.cliBinaryPath));
+  assert.ok(existsSync(candidate.binaries.codexRouter.path));
+});
+
+test("init-central stages into init-bin and removes init-bin on success, post-staging failure, and mid-staging failure", async () => {
+  const missingConfig = join(folder("init-cfg"), "no-cfg.json");
+  const baseDeps = (sourceDir: string, centralRoot: string) => ({
+    newCentralRoot: () => centralRoot,
+    findWebsite: () => ({
+      checkout: { directory: "/website", commit, dirty: false },
+      signInHost: "/website/sign-in-host.js",
+    }),
+    buildRouter: () => fixtureRouterBuild(sourceDir),
+    verifySigned: (executable: string) => executable,
+  });
+
+  // 1. Failure after staging (initializeCentral throws): init-bin must be removed.
+  const failRoot = folder("init-central-fail");
+  let observedFailRouter: string | undefined;
+  await assert.rejects(
+    runPreviewMain(
+      [
+        "init-central",
+        "--config",
+        missingConfig,
+        "--root",
+        failRoot,
+        "--switchboard-dir",
+        "/website",
+      ],
+      {
+        ...baseDeps(folder("init-src-fail"), failRoot),
+        initializeCentral: async (_root, codexRouter) => {
+          observedFailRouter = codexRouter;
+          assert.ok(existsSync(codexRouter), "staged binary must exist while Central initializes");
+          throw new Error("simulated init failure");
+        },
+      },
+    ),
+    /simulated init failure/u,
+  );
+  assert.equal(observedFailRouter, join(failRoot, "init-bin", "codex-router"));
+  assert.ok(!existsSync(join(failRoot, "init-bin")), "init-bin must be removed on failure");
+
+  // 2. Failure mid-staging (after first binary is copied): init-bin must still be removed.
+  const midRoot = folder("init-central-mid");
+  let verifyCalls = 0;
+  await assert.rejects(
+    runPreviewMain(
+      [
+        "init-central",
+        "--config",
+        missingConfig,
+        "--root",
+        midRoot,
+        "--switchboard-dir",
+        "/website",
+      ],
+      {
+        ...baseDeps(folder("init-src-mid"), midRoot),
+        verifySigned: (executable) => {
+          verifyCalls += 1;
+          if (verifyCalls === 2) throw new Error("second binary signature failed");
+          return executable;
+        },
+      },
+    ),
+    /second binary signature failed/u,
+  );
+  assert.ok(!existsSync(join(midRoot, "init-bin")), "init-bin must be removed on mid-staging fail");
+
+  // 3. Success path: staged binary used during init, zero binaries remain in centralRoot after.
+  const okRoot = folder("init-central-ok");
+  let observedOkRouter: string | undefined;
+  const succeeded = await runPreviewMain(
+    ["init-central", "--config", missingConfig, "--root", okRoot, "--switchboard-dir", "/website"],
+    {
+      ...baseDeps(folder("init-src-ok"), okRoot),
+      initializeCentral: async (_root, codexRouter) => {
+        observedOkRouter = codexRouter;
+        assert.ok(existsSync(codexRouter), "staged binary must exist during init");
+        return "";
+      },
+    },
+  );
+  assert.equal(succeeded, true);
+  assert.equal(observedOkRouter, join(okRoot, "init-bin", "codex-router"));
+  assert.ok(!existsSync(join(okRoot, "init-bin")), "init-bin must be removed on success");
 });
 
 test("an aborted app walk stops before looking for scripts", async () => {

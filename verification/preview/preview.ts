@@ -153,35 +153,40 @@ interface Candidate {
   readonly tui: TuiBuild | undefined;
 }
 
-function prepareCandidate(
+export interface PreviewOverrides {
+  readonly routerStageDir?: string;
+  readonly findWebsite?: typeof findWebsite;
+  readonly buildRouter?: typeof buildRouter;
+  readonly verifySigned?: Parameters<typeof stageRouterBinaries>[2];
+  readonly newCentralRoot?: typeof newCentralRoot;
+  readonly initializeCentral?: typeof initializeCentral;
+}
+
+export function prepareCandidate(
   options: Options,
   stateDirectory: string,
-  routerStageDirectory: string = join(stateDirectory, "router-bin"),
+  deps: PreviewOverrides = {},
 ): Candidate {
   const allowDirty = options["allow-dirty"] === true;
-  const website = findWebsite({
+  const website = (deps.findWebsite ?? findWebsite)({
     say,
     switchboardDir: resolve(required(options["switchboard-dir"], "switchboard-dir")),
     allowDirty,
   });
-  const tuiDir = options["tui-dir"];
-  const binDir = options["tui-bin-dir"];
+  const tuiDir = options["tui-dir"] === undefined ? undefined : resolve(options["tui-dir"]);
+  const binDir = options["tui-bin-dir"] === undefined ? undefined : resolve(options["tui-bin-dir"]);
   const tui =
-    tuiDir === undefined && binDir === undefined
-      ? undefined
-      : prepareTui({
-          tuiDir: tuiDir === undefined ? undefined : resolve(tuiDir),
-          binDir: binDir === undefined ? undefined : resolve(binDir),
-          stateDirectory,
-          allowDirty,
-        });
-  const router = buildRouter({
+    tuiDir !== undefined || binDir !== undefined
+      ? prepareTui({ tuiDir, binDir, stateDirectory, allowDirty })
+      : undefined;
+  const router = (deps.buildRouter ?? buildRouter)({
     say,
     routerDir: resolve(options["router-dir"] ?? defaultRouterDir),
     reuseBuilt: options["reuse-built"] === true,
     allowDirty,
   });
-  const staged = stageRouterBinaries(router, routerStageDirectory);
+  const stageDir = deps.routerStageDir ?? join(stateDirectory, "router-bin");
+  const staged = stageRouterBinaries(router, stageDir, deps.verifySigned);
   saveBuildReceipt(stateDirectory, staged.receipt);
   return {
     checkouts: {
@@ -490,7 +495,7 @@ async function runAll(options: Options): Promise<boolean> {
   return report(state, evidence, result, await takeDown(state));
 }
 
-async function main(args: readonly string[]): Promise<boolean> {
+export async function main(args: readonly string[], deps: PreviewOverrides = {}): Promise<boolean> {
   const { values: cli, positionals } = readOptions(args);
   const [command, ...rest] = positionals;
   if (cli.help === true || command === undefined || rest.length > 0) {
@@ -535,16 +540,17 @@ async function main(args: readonly string[]): Promise<boolean> {
     case "run":
       return runAll(values);
     case "init-central": {
-      const root = newCentralRoot(required(values.root ?? values["central-root"], "root"));
+      const makeRoot = deps.newCentralRoot ?? newCentralRoot;
+      const root = makeRoot(required(values.root ?? values["central-root"], "root"));
       const initBinDir = join(root, "init-bin");
       const controller = new AbortController();
       const stop = (): void => controller.abort();
       process.once("SIGINT", stop);
       process.once("SIGTERM", stop);
       try {
-        const candidate = prepareCandidate(values, root, initBinDir);
+        const candidate = prepareCandidate(values, root, { ...deps, routerStageDir: initBinDir });
         process.stdout.write(
-          await initializeCentral(
+          await (deps.initializeCentral ?? initializeCentral)(
             root,
             candidate.binaries.codexRouter.path,
             candidate.signInHost,

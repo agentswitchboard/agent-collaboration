@@ -4,7 +4,7 @@ import { requireDurablePlace } from "./preview-accounts.ts";
 import { reportedAddresses } from "./preview-report.ts";
 import { addressesSchema } from "./preview-schemas.ts";
 import { liveProviders } from "./preview-providers.ts";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 import {
   configPath,
@@ -185,10 +185,10 @@ test("tracked website changes still require permission", () => {
 });
 
 test("requireDurablePlace rejects ephemeral temporary roots and symlinks while allowing durable paths", (context) => {
-  const durable = mkdtempSync(join(import.meta.dirname, "durable-place-"));
-  context.after(() => rmSync(durable, { recursive: true, force: true }));
-  const linkToTmp = join(durable, "link-to-tmp");
-  const danglingToTmp = join(durable, "dangling-to-tmp");
+  const scratchBase = mkdtempSync(join(import.meta.dirname, "durable-place-"));
+  context.after(() => rmSync(scratchBase, { recursive: true, force: true }));
+  const linkToTmp = join(scratchBase, "link-to-tmp");
+  const danglingToTmp = join(scratchBase, "dangling-to-tmp");
   symlinkSync("/private/tmp", linkToTmp);
   symlinkSync("/private/tmp/sb-dangling-durable-check", danglingToTmp);
 
@@ -211,32 +211,75 @@ test("requireDurablePlace rejects ephemeral temporary roots and symlinks while a
     assert.throws(() => requireDurablePlace(ephemeral), /ephemeral temporary storage/u, ephemeral);
   }
 
+  // Also test live and dangling symlink resolution against a sibling ephemeral root so it stays
+  // independent of whether the repository checkout itself lives under /tmp.
+  const customEphemeral = join(scratchBase, "ephemeral");
+  const customHolder = join(scratchBase, "holder");
+  mkdirSync(customEphemeral, { mode: 0o700 });
+  mkdirSync(customHolder, { mode: 0o700 });
+  const customLiveLink = join(customHolder, "live-link");
+  const customDanglingLink = join(customHolder, "dangling-link");
+  symlinkSync(customEphemeral, customLiveLink);
+  symlinkSync(join(customEphemeral, "missing-leaf"), customDanglingLink);
+  for (const target of [
+    customLiveLink,
+    join(customLiveLink, "nested"),
+    customDanglingLink,
+    join(customDanglingLink, "nested"),
+  ]) {
+    assert.throws(
+      () => requireDurablePlace(target, [customEphemeral]),
+      /ephemeral temporary storage/u,
+      target,
+    );
+  }
+  assert.equal(requireDurablePlace(customHolder, [customEphemeral]), realpathSync(customHolder));
+
+  const existingDurableDir = dirname(process.execPath);
   assert.equal(
     requireDurablePlace("/durable-preview-root/central"),
     "/durable-preview-root/central",
   );
   assert.equal(requireDurablePlace("/tmp-durable/root"), "/tmp-durable/root");
-  assert.equal(requireDurablePlace(durable), realpathSync(durable));
+  assert.equal(requireDurablePlace(existingDurableDir), realpathSync(existingDurableDir));
 });
 
 test("validatedSettings rejects ephemeral paths and symlinks across all durable options and accepts durable ones", (context) => {
-  const durable = mkdtempSync(join(import.meta.dirname, "durable-settings-"));
+  const scratchBase = mkdtempSync(join(import.meta.dirname, "durable-settings-"));
   const ephemeralTarget = mkdtempSync("/private/tmp/sbp-ephemeral-cfg-");
   context.after(() => {
-    rmSync(durable, { recursive: true, force: true });
+    rmSync(scratchBase, { recursive: true, force: true });
     rmSync(ephemeralTarget, { recursive: true, force: true });
   });
 
-  const dirs = {
-    switchboard: join(durable, "switchboard"),
-    tui: join(durable, "tui"),
-    tuiBin: join(durable, "tui-bin"),
-    tuiScripts: join(durable, "tui-scripts"),
-  };
-  for (const dir of Object.values(dirs)) mkdirSync(dir, { mode: 0o700 });
+  const checkoutIsDurable = (() => {
+    try {
+      requireDurablePlace(scratchBase);
+      return true;
+    } catch {
+      return false;
+    }
+  })();
 
-  const linkToExistingTmp = join(durable, "link-existing-tmp");
-  const linkToDanglingTmp = join(durable, "link-dangling-tmp");
+  const dirs = checkoutIsDurable
+    ? {
+        switchboard: join(scratchBase, "switchboard"),
+        tui: join(scratchBase, "tui"),
+        tuiBin: join(scratchBase, "tui-bin"),
+        tuiScripts: join(scratchBase, "tui-scripts"),
+      }
+    : {
+        switchboard: dirname(process.execPath),
+        tui: dirname(process.execPath),
+        tuiBin: dirname(process.execPath),
+        tuiScripts: dirname(process.execPath),
+      };
+  if (checkoutIsDurable) {
+    for (const dir of Object.values(dirs)) mkdirSync(dir, { mode: 0o700 });
+  }
+
+  const linkToExistingTmp = join(scratchBase, "link-existing-tmp");
+  const linkToDanglingTmp = join(scratchBase, "link-dangling-tmp");
   symlinkSync(ephemeralTarget, linkToExistingTmp);
   symlinkSync("/private/tmp/sb-dangling-root", linkToDanglingTmp);
 
