@@ -76,6 +76,7 @@ unlock_profile() {
 # The EXIT trap also runs after a refusal deep inside a sweep. Keep the
 # paths here so the trap still knows which files belong to this launch.
 twin_link=""
+unsigned_snapshot=""
 signed_copy=""
 sweep_listing=""
 sweep_verified=""
@@ -86,7 +87,15 @@ remove_private_copy() {
   fi
 }
 
+remove_unsigned_snapshot() {
+  if [[ -n "$unsigned_snapshot" ]]; then
+    rm -f -- "$unsigned_snapshot"
+    unsigned_snapshot=""
+  fi
+}
+
 cleanup_signing_files() {
+  remove_unsigned_snapshot
   remove_private_copy
   if [[ -n "$twin_link" ]]; then rm -f -- "$twin_link"; fi
   if [[ -n "$sweep_listing" ]]; then rm -f -- "$sweep_listing"; fi
@@ -161,7 +170,7 @@ prepare_signed_copy() {
   if [[ "$profile_locked" == true ]]; then
     local leftover
     for leftover in "${executable}".signing.?????? "${executable}".signing.??????.cstemp; do
-      if [[ -f "$leftover" && ! -L "$leftover" ]]; then
+      if [[ "$leftover" != "$unsigned_snapshot" && -f "$leftover" && ! -L "$leftover" ]]; then
         rm -f -- "$leftover"
       fi
     done
@@ -237,30 +246,65 @@ file_inode() {
   fi
 }
 
-# Called with the profile lock held. A matching stem alone can also name a
-# unit-test harness, so keep only actual hard links to the old executable.
+file_size() {
+  if stat --version > /dev/null 2>&1; then
+    stat -L -c '%s' "$1"
+  else
+    stat -L -f '%z' "$1"
+  fi
+}
+
+# Cargo can copy the executable instead of hard-linking it. A test harness
+# can share its stem and size, so compare the entire file before signing.
+same_bin_contents() {
+  local candidate_size
+  if [[ "$1" -ef "$2" ]]; then return 0; fi
+  candidate_size="$(file_size "$1" 2>/dev/null)" || return 1
+  [[ "$candidate_size" == "$3" ]] && cmp -s "$1" "$2"
+}
+
 collect_bin_twins() {
   local executable="$1" name="${1##*/}" directory candidate
   directory="$(cd "$(dirname "$executable")" && pwd)"
   [[ "$profile_locked" == true && -d "$directory/deps" && ! -L "$directory/deps" ]] || return 0
   case "${directory##*/}" in deps | examples) return 0 ;; esac
+  local exec_size candidate_identity
+  exec_size="$(file_size "$executable" 2>/dev/null)" || return 0
   for candidate in "$directory/deps/${name//-/_}"-*; do
     [[ -f "$candidate" && -x "$candidate" && ! -L "$candidate" ]] || continue
     [[ "${candidate%-*}" == "$directory/deps/${name//-/_}" ]] || continue
-    [[ "${candidate##*-}" =~ ^[0-9a-f]{16}$ && "$candidate" -ef "$executable" ]] || continue
-    twins+=("$candidate")
+    [[ "${candidate##*-}" =~ ^[0-9a-f]{16}$ ]] || continue
+    candidate_identity="$(file_identity "$candidate" 2>/dev/null)" || continue
+    same_bin_contents "$candidate" "$executable" "$exec_size" || continue
+    if [[ "$candidate" -ef "$executable" && -z "$unsigned_snapshot" ]]; then
+      unsigned_snapshot="$(mktemp "$executable.signing.XXXXXX")"
+      cp -cp "$executable" "$unsigned_snapshot"
+    fi
+    twins+=("$candidate" "$candidate_identity")
   done
 }
 
 relink_bin_twins() {
   local executable="$1" old_inode="$2" twin
   shift 2
-  for twin in "$@"; do
+  local expected_twin_identity current_identity
+  while (( $# )); do
+    twin="$1"
+    expected_twin_identity="$2"
+    shift 2
+    # Replacing the top-level name changes ctime on its old hard links.
+    # Only refresh that timestamp after proving the inode and bytes survived.
+    if [[ "${expected_twin_identity%%:*}" == "$old_inode" ]]; then
+      current_identity="$(file_identity "$twin" 2>/dev/null)" || continue
+      [[ "${current_identity%%:*}" == "$old_inode" && ! -L "$twin" ]] || continue
+      cmp -s "$unsigned_snapshot" "$twin" || continue
+      expected_twin_identity="$current_identity"
+    fi
     twin_link="$(mktemp "$twin.signing.XXXXXX")"
     ln -f "$executable" "$twin_link"
     # Cargo does not take .debug-signing-lock. As for the top-level rename,
     # a rebuild can still land between this final check and mv.
-    if [[ ! -L "$twin" && "$(file_inode "$twin" 2>/dev/null)" == "$old_inode" ]]; then
+    if [[ ! -L "$twin" && "$(file_identity "$twin" 2>/dev/null)" == "$expected_twin_identity" ]]; then
       mv -f "$twin_link" "$twin"
     else
       rm -f -- "$twin_link"
@@ -284,9 +328,11 @@ audit_profile() {
     name="${file##*/}"
     if [[ "${file%/*}" == "$profile/deps" && "$name" =~ ^(.+)-[0-9a-f]{16}$ ]]; then
       for bin in "$profile"/*; do
-        [[ -f "$bin" && ! -L "$bin" && -x "$bin" && "$file" -ef "$bin" ]] || continue
+        [[ -f "$bin" && ! -L "$bin" && -x "$bin" ]] || continue
         local stem="${bin##*/}"
-        if [[ "${name%-*}" == "${stem//-/_}" ]] && has_debug_identity "$file" "$(debug_identifier_for "$bin")"; then
+        if [[ "${name%-*}" == "${stem//-/_}" ]] &&
+           same_bin_contents "$file" "$bin" "$(file_size "$bin")" &&
+           has_debug_identity "$file" "$(debug_identifier_for "$bin")"; then
           continue 2
         fi
       done
@@ -318,6 +364,7 @@ sign_with_debug_identity() {
   local old_inode
   for ((attempt=1; attempt<=3; attempt++)); do
     read_program_identity identity "$executable" "$requested" || return 0
+    remove_unsigned_snapshot
     twins=()
     signature_valid=true
     if ! has_debug_identity "$executable" "$debug_identifier"; then
@@ -359,6 +406,7 @@ sign_with_debug_identity() {
     fi
     if (( ${#twins[@]} )); then
       relink_bin_twins "$executable" "$old_inode" "${twins[@]}"
+      remove_unsigned_snapshot
       # Creating links changes ctime. Cache the final identity only.
       read_program_identity current "$executable" "$requested" || return 0
       if [[ "${current%%:*}" != "${identity%%:*}" ]]; then continue; fi
@@ -476,6 +524,7 @@ if [[ "${1:-}" == "--sign-only" ]]; then
     program_exists "$executable"
     lock_profile "$(profile_directory_for "$executable")"
     sign_with_debug_identity "$executable" "$(debug_identifier_for "$executable")" "$executable"
+    remove_unsigned_snapshot
     unlock_profile
   done
   exit 0

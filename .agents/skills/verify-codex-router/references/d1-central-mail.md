@@ -22,7 +22,7 @@ scripts/cargo_debug_signing_runner.sh target/debug/codex-router-tailnet-verifica
 
 Build only after the shared build owner releases the slot. The owner-private JSON follows `D1NativeReadinessPlan` in `crates/tailnet-verification-host/src/d1_host_plan.rs`: canonical repository, fresh direct child of `tmp/d1-verify/allocation/`, exact declared native path/hash/version, explicit auth policy, timezone-aware deadline. The policy variants are `awaitingOwner`, `sharedDebugProxy` with a loopback origin, or `dedicatedDebugAccounts`. Pending policy is allowed only because this entry sends no model input.
 
-The launcher test starts `CARGO_BIN_EXE` directly. On macOS, sign the helper after every `cargo build` and verify its signature again after Cargo runs. The runner also atomically re-links the matching `deps/` executable to the signed inode when it still shares the original inode at the final check.
+The launcher test starts `CARGO_BIN_EXE` directly. On macOS, sign the helper after every `cargo build` and verify its signature again after Cargo runs. The runner also atomically re-links the matching `deps/` executable to the signed inode when it was a hard link or a byte-identical copy before signing and remains unchanged at the final check.
 
 ```sh
 scripts/cargo_debug_signing_runner.sh --sign-only target/debug/codex-router-tailnet-verification-host

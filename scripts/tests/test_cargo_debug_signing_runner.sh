@@ -83,6 +83,9 @@ case "$1" in
       chmod +x "$FAKE_REBUILD_TWIN.new"
       mv -f "$FAKE_REBUILD_TWIN.new" "$FAKE_REBUILD_TWIN"
     fi
+    if [[ -n "${FAKE_REWRITE_TWIN:-}" ]]; then
+      printf 'changed in place\n' > "$FAKE_REWRITE_TWIN"
+    fi
     echo "# SIGNED $identifier" >> "$file"
     echo "$identifier" >> "$FAKE_SIGN_LOG"
     ;;
@@ -741,9 +744,21 @@ for signal in TERM INT HUP KILL; do
   echo "$signal group: exit $status, no signing files left"
 done
 exec 6>&- 7>&-
-# A bin and its hashed hard link share one signature. A test harness with
-# the same stem belongs to a separate build.
-for mode in sweep sign-only rebuild; do
+
+# Interrupt the runner after ln creates the temporary link, before mv.
+cat > "$fake_tools/ln" <<'EOF'
+#!/usr/bin/env bash
+set -eu
+/bin/ln "$@"
+if [[ "${INTERRUPT_TWIN_LINK:-}" == true && "$1" == -f && "$3" == */deps/*.signing.?????? ]]; then
+  kill -TERM "$PPID"
+fi
+EOF
+chmod +x "$fake_tools/ln"
+
+# Cargo can hard-link or copy a binary. A test harness with the same
+# stem and byte count belongs to a separate build.
+for mode in sweep sign-only rebuild rewrite interrupt; do
   root="$fixture_root/$mode-twins"
   mkdir -p "$root/deps" "$root/examples"
   bin="$root/codex-router"
@@ -751,9 +766,14 @@ for mode in sweep sign-only rebuild; do
   harness="$root/deps/codex_router-fedcba9876543210"
   make_executable "$bin"
   ln "$bin" "$twin"
+  clone="$root/deps/codex_router-0011223344556677"
+  cp "$bin" "$clone"
+  [[ ! "$clone" -ef "$bin" ]]
   unrelated="$root/deps/codex_router-other-0123456789abcdef"
   ln "$bin" "$unrelated"
-  make_executable "$harness"
+  sed 's/codex-router/other-runner/' "$bin" > "$harness"
+  chmod +x "$harness"
+  [[ $(wc -c < "$bin") -eq $(wc -c < "$harness") ]]
   touch "$twin.signing.ABC123" "$twin.signing.ABC123.cstemp"
   : > "$FAKE_SIGN_LOG"
   case "$mode" in
@@ -762,9 +782,21 @@ for mode in sweep sign-only rebuild; do
     rebuild)
       FAKE_REBUILD_TWIN="$twin" "$runner" --sign-only "$bin"
       grep -qx 'new build' "$twin"
+      [[ -z "$(find "$root/deps" -name '*.signing.*')" ]]
+      continue ;;
+    interrupt)
+      status=0
+      INTERRUPT_TWIN_LINK=true "$runner" --sign-only "$bin" || status=$?
+      [[ $status == 143 ]]
+      [[ -z "$(find "$root" -name '*.signing.*')" ]]
+      continue ;;
+    rewrite)
+      FAKE_REWRITE_TWIN="$clone" "$runner" --sign-only "$bin"
+      grep -qx 'changed in place' "$clone"
+      [[ -z "$(find "$root/deps" -name '*.signing.*')" ]]
       continue ;;
   esac
-  [[ "$bin" -ef "$twin" && ! "$bin" -ef "$harness" ]]
+  [[ "$bin" -ef "$clone" && "$bin" -ef "$twin" && ! "$bin" -ef "$harness" ]]
   if grep -q SIGNED "$harness" "$unrelated"; then exit 1; fi
   rm -f "$unrelated"
   grep -Fxq '# SIGNED dev.shravansunder.codex-router.debug' "$twin"
@@ -781,6 +813,10 @@ for mode in sweep sign-only rebuild; do
   done
   [[ $(wc -l < "$root/errors") -eq 3 ]]
   "$runner" --sign-only "$harness" "$root/unsigned" "$root/examples/example"
+  "$runner" --audit-unsigned "$root"
+  rm -f "$clone"
+  cp "$bin" "$clone"
+  [[ ! "$bin" -ef "$clone" ]]
   "$runner" --audit-unsigned "$root"
 done
 echo "cargo debug signing runner: all checks passed"
