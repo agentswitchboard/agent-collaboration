@@ -21,11 +21,18 @@ struct Terminal {
     enabled: AtomicBool,
     unavailable: AtomicBool,
     refuse_writes: AtomicBool,
+    compaction: AtomicBool,
+    probes: AtomicUsize,
+    max_pings: u32,
     reads: AtomicUsize,
     writes: AtomicUsize,
 }
 
 impl TerminalClaudePeerPort for Terminal {
+    fn last_activity_was_idle_compaction(&self, _: &str) -> BoxFuture<'_, bool> {
+        self.probes.fetch_add(1, Ordering::SeqCst);
+        Box::pin(std::future::ready(self.compaction.load(Ordering::SeqCst)))
+    }
     fn live_interactive_cli_sessions(&self) -> BoxFuture<'_, Option<Vec<TerminalPeerSnapshot>>> {
         let peer = self.peer.lock().unwrap().clone();
         Box::pin(std::future::ready(Some(peer.into_iter().collect())))
@@ -61,7 +68,7 @@ impl TerminalKeepWarmPolicyPort for Terminal {
         self.reads.fetch_add(1, Ordering::SeqCst);
         let cadence = PolicyWarmCadence {
             every: EVERY,
-            max_pings: 44,
+            max_pings: self.max_pings,
         };
         Box::pin(std::future::ready(
             if self.unavailable.load(Ordering::SeqCst) {
@@ -83,6 +90,9 @@ struct Fixture {
 
 impl Fixture {
     async fn start(enabled: bool) -> Self {
+        Self::with_budget(enabled, 44).await
+    }
+    async fn with_budget(enabled: bool, max_pings: u32) -> Self {
         let clock = Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH));
         let terminal = Arc::new(Terminal {
             health: Mutex::default(),
@@ -95,6 +105,9 @@ impl Fixture {
             enabled: AtomicBool::new(enabled),
             unavailable: AtomicBool::new(false),
             refuse_writes: AtomicBool::new(false),
+            compaction: AtomicBool::new(false),
+            probes: AtomicUsize::new(0),
+            max_pings,
             reads: AtomicUsize::new(0),
             writes: AtomicUsize::new(0),
         });
@@ -263,7 +276,8 @@ async fn missed_warm_after_sleep_or_reenable_sends_no_writes() {
 }
 
 #[tokio::test]
-async fn unchanged_idle_timestamp_settles_at_grace_and_allows_another_warm() {
+async fn unobserved_terminal_write_stops_at_grace_without_a_record() {
+    let (events, _guard) = super::super::ping_capture::PingCapture::install();
     use TerminalPeerStatus::Idle;
     let mut fixture = Fixture::start(true).await;
     fixture.poll(EVERY, Idle, 240).await;
@@ -274,7 +288,12 @@ async fn unchanged_idle_timestamp_settles_at_grace_and_allows_another_warm() {
     fixture.poll(SECOND, Idle, 240).await;
     assert!(!fixture.in_flight());
     fixture.poll(EVERY, Idle, 240).await;
-    assert_eq!(fixture.writes(), 2);
+    assert_eq!(
+        fixture.writes(),
+        1,
+        "no follow-up after an unobserved write"
+    );
+    assert!(events.take().is_empty());
     assert_eq!(fixture.terminal.reads.load(Ordering::SeqCst), 1);
 }
 
@@ -373,5 +392,55 @@ async fn terminal_owed_work_releases_its_wake_on_resolution_or_disconnect() {
         );
         stop.cancel();
         run.await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn terminal_records_one_unknown_only_for_observed_completion() {
+    use TerminalPeerStatus::{Busy, Idle};
+    let (events, _guard) = super::super::ping_capture::PingCapture::install();
+    for fast in [true, false] {
+        let mut fixture = Fixture::start(true).await;
+        fixture.poll(EVERY, Idle, 0).await;
+        assert!(fixture.in_flight());
+        assert!(events.take().is_empty());
+        if !fast {
+            fixture.poll(SECOND, Busy, 240).await;
+        }
+        fixture.poll(SECOND, Idle, 241).await;
+        fixture.poll(SECOND, Idle, 241).await;
+        assert_eq!(events.take(), ["unknown"]);
+        assert_eq!(fixture.terminal.probes.load(Ordering::SeqCst), 0);
+        fixture.terminal.refuse_writes.store(true, Ordering::SeqCst);
+        fixture.poll(EVERY - SECOND, Idle, 241).await;
+        assert_eq!(fixture.writes(), 2);
+        assert!(!fixture.in_flight());
+        assert!(events.take().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn idle_compaction_does_not_renew_an_exhausted_terminal_budget() {
+    use TerminalPeerStatus::{Busy, Idle};
+    let mut fixture = Fixture::with_budget(true, 3).await;
+    for index in 1..=3 {
+        fixture.poll(EVERY, Idle, 0).await;
+        assert!(fixture.in_flight());
+        fixture.poll(SECOND, Busy, 0).await;
+        fixture.poll(SECOND, Idle, index * 242).await;
+    }
+    fixture.poll(EVERY, Idle, 726).await;
+    assert_eq!(fixture.writes(), 3);
+    assert_eq!(fixture.terminal.probes.load(Ordering::SeqCst), 0);
+    for (compaction, expected, probes) in [(true, 3, 1), (false, 4, 2)] {
+        fixture
+            .terminal
+            .compaction
+            .store(compaction, Ordering::SeqCst);
+        fixture.poll(SECOND, Busy, 0).await;
+        fixture.poll(SECOND, Idle, 0).await;
+        fixture.poll(EVERY, Idle, 0).await;
+        assert_eq!(fixture.writes(), expected);
+        assert_eq!(fixture.terminal.probes.load(Ordering::SeqCst), probes);
     }
 }

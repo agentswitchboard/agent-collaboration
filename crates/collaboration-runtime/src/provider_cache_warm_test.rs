@@ -339,3 +339,154 @@ mod ordered_runs;
 
 #[path = "provider_cache_warm_managed_test.rs"]
 mod managed_tests;
+
+#[tokio::test]
+async fn runtime_records_only_completed_warm_turns() {
+    use super::{TurnTokenUsage, ping_capture::PingCapture};
+    let (events, _guard) = PingCapture::install();
+    for (read, expected) in [(Some(100), "hit"), (Some(0), "miss"), (None, "unknown")] {
+        let mut h = harness();
+        h.real_turn("session", "real");
+        h.advance(MINUTES_55).await;
+        let (_, input) = h.next_sent().expect("one ping");
+        h.start_turn("session", "ping", &input);
+        assert!(events.take().is_empty());
+        let usage = read.map(|cached| TurnTokenUsage {
+            cached_read_tokens: Some(cached),
+            input_tokens: Some(10),
+            ..Default::default()
+        });
+        h.warm.observe_turn_end("session", fixture_run(), usage);
+        h.warm.observe_turn_end("session", fixture_run(), usage);
+        assert_eq!(events.take(), [expected]);
+        h.warm.shutdown().await;
+    }
+    let mut refused = harness_with(1);
+    refused.real_turn("session", "real");
+    refused.advance(MINUTES_55).await;
+    assert_eq!(refused.attempts(), 1);
+    assert!(refused.next_sent().is_none());
+    assert!(events.take().is_empty());
+    refused.warm.shutdown().await;
+    let mut h = harness();
+    h.real_turn("session", "real");
+    h.advance(MINUTES_55).await;
+    let (_, input) = h.next_sent().unwrap();
+    h.start_turn("session", "ping", &input);
+    h.observe(
+        "session",
+        SessionEvent::InputAccepted {
+            input_id: InputId::new("human").unwrap(),
+            turn_id: "ping".into(),
+        },
+    );
+    h.end_turn("session", "ping");
+    assert!(events.take().is_empty());
+    h.warm.shutdown().await;
+}
+
+struct RestoredSubmitter {
+    saved: switchboard_session_store::WarmProgress,
+    sends: Arc<RecordingSubmitter>,
+}
+impl super::WarmHistory for RestoredSubmitter {
+    fn last_end<'a>(
+        &'a self,
+        _: &'a SessionRef,
+    ) -> futures_util::future::BoxFuture<'a, Option<switchboard_session_store::WarmProgress>> {
+        Box::pin(std::future::ready(Some(self.saved)))
+    }
+    fn record_end<'a>(
+        &'a self,
+        _: &'a SessionRef,
+        _: i64,
+    ) -> futures_util::future::BoxFuture<'a, ()> {
+        panic!("restoring history must not record a real turn")
+    }
+    fn finish_ping<'a>(
+        &'a self,
+        _: &'a SessionRef,
+        _: &'a InputId,
+        progress: switchboard_session_store::WarmProgress,
+    ) -> futures_util::future::BoxFuture<'a, ()> {
+        assert_eq!(progress.pings_sent, 2);
+        Box::pin(std::future::ready(()))
+    }
+}
+impl WarmPromptSubmitter for RestoredSubmitter {
+    fn history(&self) -> Option<&dyn super::WarmHistory> {
+        Some(self)
+    }
+    fn submit_warm_prompt(
+        &self,
+        target: SessionRef,
+        run: WarmRun,
+        previous: u32,
+        input: InputId,
+        fence: CancellationToken,
+        model: WarmModelFence,
+    ) -> WarmPromptFuture<'_> {
+        self.sends
+            .submit_warm_prompt(target, run, previous, input, fence, model)
+    }
+}
+
+#[tokio::test]
+async fn runtime_restores_last_ping_end_count_and_stop_independently() {
+    use router_clock::ClockNow;
+    use switchboard_session_store::{WarmProgress, WarmStop};
+    for stopped in [
+        None,
+        Some(WarmStop::PingBudgetExhausted),
+        Some(WarmStop::CacheMissed),
+    ] {
+        let mut h = harness();
+        let now = h.clock.utc_now().timestamp_millis();
+        let saved = WarmProgress {
+            last_real_end_ms: now - 56 * 60000,
+            last_turn_end_ms: now - 60000,
+            pings_sent: 1,
+            stopped,
+        };
+        let submitter = Arc::new(RestoredSubmitter {
+            saved,
+            sends: h.submitter.clone(),
+        });
+        h.warm = ProviderCacheWarmRuntime::for_standalone(
+            WarmHarness::Claude,
+            WarmCadence {
+                every: MINUTES_55,
+                max_pings: 2,
+            },
+            endpoint(),
+            h.clock.clone(),
+            submitter,
+            Arc::default(),
+        );
+        h.warm
+            .observe_session_settings("restored", fixture_run(), &BTreeMap::new());
+        h.settle().await;
+        let due = h.clock.monotonic_now().after(Duration::from_secs(54 * 60));
+        assert_eq!(
+            h.clock.has_not_due_check_now(due),
+            stopped.is_none(),
+            "restored timer for {stopped:?}"
+        );
+        h.advance(Duration::from_secs(54 * 60 - 1)).await;
+        assert_eq!(h.attempts(), 0);
+        h.advance(Duration::from_secs(1)).await;
+        if stopped.is_none() {
+            let (_, input) = h
+                .next_sent()
+                .expect("ping due exactly 55 minutes after the saved ping end");
+            h.warm_turn("restored", "second", &input);
+        }
+        h.advance(MINUTES_55).await;
+        assert_eq!(
+            h.attempts(),
+            usize::from(stopped.is_none()),
+            "restored stop: {stopped:?}"
+        );
+        h.warm.shutdown().await;
+    }
+}

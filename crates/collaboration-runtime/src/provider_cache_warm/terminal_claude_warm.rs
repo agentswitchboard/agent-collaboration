@@ -40,6 +40,9 @@ pub enum TerminalWarmWriteOutcome {
 }
 
 pub trait TerminalClaudePeerPort: Send + Sync {
+    fn last_activity_was_idle_compaction(&self, _session_id: &str) -> BoxFuture<'_, bool> {
+        Box::pin(std::future::ready(false))
+    }
     fn live_interactive_cli_sessions(&self) -> BoxFuture<'_, Option<Vec<TerminalPeerSnapshot>>>;
     /// Recheck the same idle peer observed by the last inventory before writing.
     fn write_warm_if_idle(
@@ -112,15 +115,23 @@ impl TerminalActivity {
             TerminalPeerStatus::Idle => {}
         }
         // A short turn may never be seen busy. Some peers round or omit status times.
-        if !self.busy
-            && initial.is_none()
-            && !self.warm_in_flight.as_ref().is_some_and(|warm| {
-                peer.status_updated_at
-                    .is_some_and(|stamp| stamp > warm.warm_submitted_utc)
-                    || at.elapsed_since(warm.warm_submitted) >= WARM_IN_FLIGHT_SETTLE_GRACE
-            })
-        {
-            return;
+        if !self.busy && initial.is_none() {
+            let Some(warm) = self.warm_in_flight.as_ref() else {
+                return;
+            };
+            if peer
+                .status_updated_at
+                .is_none_or(|stamp| stamp <= warm.warm_submitted_utc)
+            {
+                if at.elapsed_since(warm.warm_submitted) >= WARM_IN_FLIGHT_SETTLE_GRACE
+                    && let Some(warm) = self.warm_in_flight.take()
+                {
+                    self.cell.apply(Event::WarmRefused { input: warm.input });
+                    self.next = None;
+                    tracing::debug!(event="keep_warm_terminal_unobserved",session=%peer.session_id);
+                }
+                return;
+            }
         }
         self.busy = false;
         let input = self.warm_in_flight.take().map(|warm| {
@@ -267,6 +278,15 @@ impl TerminalClaudeWarmCoordinator {
                 .filter(|at| prior.is_none() && *at >= peer.started_at && *at <= utc)
                 .map(|at| now.before(Duration::from_secs(utc.abs_diff(at))));
             let mut state = prior.unwrap_or_else(|| TerminalActivity::new(peer.started_at));
+            if state.busy
+                && peer.status == TerminalPeerStatus::Idle
+                && state.warm_in_flight.is_none()
+                && self.peers.last_activity_was_idle_compaction(&key).await
+            {
+                state.busy = false;
+                self.sessions.insert(key, state);
+                continue;
+            }
             state.observe(&peer, now, initial);
             if peer.status == TerminalPeerStatus::Idle
                 && state.warm_in_flight.is_none()

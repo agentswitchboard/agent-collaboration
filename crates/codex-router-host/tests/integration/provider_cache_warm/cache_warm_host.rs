@@ -359,16 +359,28 @@ impl CacheWarmHost {
         )
         .await
         .expect("open Host receipts");
-        loop {
+        let deadline = self.clock.monotonic_now().after(FIFTY_FIVE_MINUTES);
+        for _ in 0..4096 {
+            assert!(
+                !self.clock.has_not_due_check_now(deadline),
+                "Claude rearmed a ping after expected {expected} at ping {count}"
+            );
+            assert!(
+                i64::try_from(warm_prompts_to(&self.receipt, session))
+                    .expect("wire prompt count fits SQLite integer")
+                    <= count,
+                "Claude sent an extra ping after expected {expected}"
+            );
             let row: (Option<i64>,Option<String>)=sqlx::query_as("SELECT warm_pings_sent,warm_stopped_reason FROM provider_session_records WHERE target_session_id=?")
                 .bind(String::from(session.session_id.clone())).fetch_one(&mut db).await.expect("read durable ping state");
             if let Some(reason) = row.1 {
                 assert_eq!(reason, expected);
                 assert_eq!(row.0, Some(count));
-                break;
+                return;
             }
             tokio::task::yield_now().await;
         }
+        panic!("Claude failed to persist {expected} at ping {count}");
     }
 
     pub(super) fn working_directory(&self) -> ProviderWorkingDirectory {

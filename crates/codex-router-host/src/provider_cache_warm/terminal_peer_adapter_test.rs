@@ -68,3 +68,35 @@ async fn only_the_observed_idle_cli_receives_the_warm_message() {
             .is_empty()
     );
 }
+
+#[tokio::test]
+async fn terminal_compaction_reads_only_the_latest_substantive_record_in_the_tail() {
+    use std::io::Write;
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join(".claude");
+    let project = home.join("projects/proj");
+    std::fs::create_dir_all(&project).unwrap();
+    let peers = ClaudePeers::new(Arc::new(ClaudeCodeSessionRegistry::new(
+        home.join("sessions"),
+    )));
+    assert!(!peers.last_activity_was_idle_compaction("missing").await);
+    let boundary = r#"{"type":"system","subtype":"compact_boundary"}"#;
+    let tag = r#"{"type":"system","tag":"compacted_while_away"}"#;
+    let path = project.join("session.jsonl");
+    for marker in [boundary, tag] {
+        let mut file = std::fs::File::create(&path).unwrap();
+        writeln!(file, "{}\n{marker}", "x".repeat(33000)).unwrap();
+        for kind in ["last-prompt", "ai-title", "mode", "api-request-route"] {
+            writeln!(file, "{}", json!({"type":kind})).unwrap();
+        }
+        assert!(peers.last_activity_was_idle_compaction("session").await);
+        writeln!(file, r#"{{"type":"assistant"}}"#).unwrap();
+        assert!(!peers.last_activity_was_idle_compaction("session").await);
+    }
+    std::fs::write(&path, format!("{boundary}\n{}", "x".repeat(32768))).unwrap();
+    assert!(!peers.last_activity_was_idle_compaction("session").await);
+    std::fs::write(home.join("projects/escape.jsonl"), tag).unwrap();
+    for invalid in ["../escape", "a/b", "a\\b", "..", ""] {
+        assert!(!peers.last_activity_was_idle_compaction(invalid).await);
+    }
+}

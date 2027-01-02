@@ -89,6 +89,17 @@ fn snapshot(peer: PeerSessionSummary) -> Option<TerminalPeerSnapshot> {
 }
 
 impl TerminalClaudePeerPort for ClaudePeers {
+    fn last_activity_was_idle_compaction(&self, session_id: &str) -> BoxFuture<'_, bool> {
+        let root = self.registry.directory().parent();
+        let projects = root.map(|dir| dir.join("projects"));
+        Box::pin(
+            collaboration_runtime::provider_cache_warm::last_activity_was_idle_compaction(
+                projects,
+                session_id.to_owned(),
+            ),
+        )
+    }
+
     fn live_interactive_cli_sessions(&self) -> BoxFuture<'_, Option<Vec<TerminalPeerSnapshot>>> {
         let registry = self.registry.clone();
         Box::pin(async move {

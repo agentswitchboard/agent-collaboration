@@ -500,16 +500,35 @@ async fn acp_wire_usage_stops_on_a_miss_and_caps_a_hit_chain() {
             }
         }
         let mut store = rig.store().await;
-        loop {
+        let deadline = rig.clock.monotonic_now().after(WARM_INTERVAL);
+        let mut observed = None;
+        for _ in 0..4096 {
+            assert!(
+                !rig.clock.has_not_due_check_now(deadline),
+                "ACP rearmed a ping after expected {reason:?} at ping {count}"
+            );
+            assert!(
+                prompt_receipts(&rig, 0)
+                    .iter()
+                    .filter(|r| r.text == WARM_TEXT)
+                    .count()
+                    <= usize::try_from(count).unwrap(),
+                "ACP sent an extra ping after expected {reason:?}"
+            );
             if let Some(progress) = store.warm_progress(&session).await.unwrap()
                 && let Some(stopped) = progress.stopped
             {
-                assert_eq!(stopped, reason);
+                observed = Some(stopped);
                 assert_eq!(progress.pings_sent, count);
                 break;
             }
             tokio::task::yield_now().await;
         }
+        assert_eq!(
+            observed,
+            Some(reason),
+            "ACP failed to persist stop at ping {count}"
+        );
         store.close().await.unwrap();
         rig.clock.advance(WARM_INTERVAL).unwrap();
         running.host.shutdown().await.unwrap();

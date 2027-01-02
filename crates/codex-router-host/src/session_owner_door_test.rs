@@ -657,7 +657,31 @@ async fn merged_warm_snapshot_uses_completion_usage_before_arming_again() {
         let before = clock.wait_checkpoint();
         warm.observe("snapshot", 1, &previous, &current);
         if cached == Some(0) {
-            assert!(clock.wait_registrations_since(before).is_empty());
+            // Give a newly spawned timer a poll on this current-thread executor before checking its registration.
+            let witness = clock.clone();
+            let deadline = clock.monotonic_now().after(interval);
+            let barrier = tokio::spawn(async move {
+                tokio::task::yield_now().await;
+                witness.wait_checkpoint()
+            });
+            assert_eq!(
+                barrier.await.unwrap(),
+                before,
+                "merged miss armed another warm timer"
+            );
+            clock.advance(interval).unwrap();
+            tokio::task::yield_now().await;
+            assert!(
+                rx.try_recv().is_err(),
+                "merged miss submitted an extra ping"
+            );
+            assert!(
+                !clock
+                    .wait_registrations_since(before)
+                    .iter()
+                    .any(|wait| wait.deadline == deadline),
+                "merged miss scheduled an extra ping"
+            );
         } else {
             clock
                 .not_due_check_now(clock.monotonic_now().after(interval))

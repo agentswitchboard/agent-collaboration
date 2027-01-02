@@ -53,6 +53,10 @@ mod invalidated_scopes;
 mod session_model_ledger;
 mod session_warm_cell;
 mod terminal_claude_warm;
+mod terminal_transcript;
+pub use terminal_transcript::last_activity_was_idle_compaction;
+#[cfg(test)]
+mod ping_capture;
 pub use terminal_claude_warm::{
     TerminalClaudePeerPort, TerminalClaudeWarmCoordinator, TerminalKeepWarmPolicyPort,
     TerminalPeerSnapshot, TerminalPeerStatus, TerminalWarmPolicyLookup, TerminalWarmWriteOutcome,

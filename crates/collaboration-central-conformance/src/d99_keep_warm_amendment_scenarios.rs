@@ -179,7 +179,7 @@ fn enabled(every_minutes: u16, max_pings: u16) -> KeepWarmPolicyWire {
     }
 }
 
-/// Antigravity resolves to its compiled 25m/3h and Cursor to disabled with no
+/// Antigravity and Cursor both resolve to disabled with no
 /// override; a Cursor model override at the machine applies to a session
 /// running that model only.
 pub async fn keep_warm_antigravity_default_and_cursor_model_override(
