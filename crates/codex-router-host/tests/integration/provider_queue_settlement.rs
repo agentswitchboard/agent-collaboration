@@ -11,13 +11,14 @@ use super::provider_fixture_launch;
 use codex_router_host::{ExternalProviderRuntime, ExternalProviderSupervisor};
 use collaboration_contracts::ProviderConversationBackend;
 use collaboration_protocol::{
-    ConversationOperationSettlement, ConversationOperationShowRequest,
-    ConversationOperationWaitOutput, ConversationOperationWaitRequest, ConversationPromptRequest,
-    MessageContent, MessageDelivery, MessageText, OperationId, PositiveSeconds,
-    ProviderOperationStage, ProviderRequestedPolicy, ProviderWorkingDirectory, RouterAccess,
-    SessionId, SessionRef,
+    ConversationOperationReconcileRequest, ConversationOperationSettlement,
+    ConversationOperationShowRequest, ConversationOperationWaitOutput,
+    ConversationOperationWaitRequest, ConversationPromptRequest, MessageContent, MessageDelivery,
+    MessageText, OperationId, PositiveSeconds, ProviderKind, ProviderOperationStage,
+    ProviderRequestedPolicy, ProviderWorkingDirectory, RouterAccess, SessionId, SessionRef,
 };
 use std::sync::Arc;
+use switchboard_harness_controller::binding_store_fixture::BindingFixtureWait;
 use switchboard_session_store::ProviderOperationStore;
 use switchboard_session_store_contracts::ProviderSessionRecord;
 use tokio::sync::Mutex;
@@ -47,13 +48,35 @@ fn prompt_request(
 /// terminal write and mark commit in order.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_queued_message_commits_only_after_the_previous_settlement_is_written() {
+    check_queued_settlement(ProviderKind::Cursor).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn claude_queued_prompt_wakes_on_custody_release_after_a_live_reconcile() {
+    check_queued_settlement(ProviderKind::ClaudeCode).await;
+}
+
+async fn check_queued_settlement(provider: ProviderKind) {
     let fixture_clock = crate::provider_test_clock();
     // Arrange
     let root = tempfile::tempdir().expect("fixture root");
     let receipt = root.path().join("wire.json");
     let mut target = target();
     target.session_id = SessionId::try_from("reactive-session-1".to_owned()).expect("session ID");
-    let binding = provider_binding(&target);
+    target.endpoint.endpoint_id = provider
+        .canonical_endpoint_id()
+        .to_owned()
+        .try_into()
+        .expect("endpoint");
+    let mut binding = provider_binding(&target);
+    binding.runtime.provider = provider;
+    if provider == ProviderKind::ClaudeCode {
+        binding.binding_id = "claude-fixture-binding"
+            .to_owned()
+            .try_into()
+            .expect("binding");
+        binding.runtime.runtime_name = "claude-fixture".to_owned().try_into().expect("runtime");
+    }
     let runtime = ExternalProviderRuntime::initialize(
         provider_fixture_launch::launch(
             "cursor-settings-agent.ts",
@@ -127,6 +150,8 @@ async fn a_queued_message_commits_only_after_the_previous_settlement_is_written(
         .await
         .expect("the first reaches its terminal write");
     let dispatch_observed = supervisor.observe_queued_dispatch_fixture(&target, &second);
+    let parked =
+        supervisor.observe_turn_start_fixture(&target, BindingFixtureWait::QueuedDispatchParked);
     supervisor
         .prompt(prompt_request(
             MessageDelivery::Queue,
@@ -154,6 +179,23 @@ async fn a_queued_message_commits_only_after_the_previous_settlement_is_written(
         .expect("the store can still be read")
         .stage;
     let prompts_while_held = recorded_requests(&receipt, "session/prompt");
+    if provider == ProviderKind::ClaudeCode {
+        // The second input actually parked. Neither live writer can be
+        // displaced by an explicit reconciliation of its durable row.
+        parked.await.expect("queued behind the terminal writer");
+        for (operation, expected) in [
+            (&first, ProviderOperationStage::MayHaveDispatched),
+            (&second, ProviderOperationStage::Admitted),
+        ] {
+            let live = supervisor
+                .reconcile(ConversationOperationReconcileRequest {
+                    operation_id: operation.clone(),
+                })
+                .await
+                .expect("inspect live operation");
+            assert_eq!(live.stage, expected);
+        }
+    }
     release_first.send(()).expect("release the first");
     let first_settled = wait(&first).await.expect("first settles");
     let second_settled = wait(&second).await.expect("second settles");

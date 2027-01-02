@@ -279,6 +279,264 @@ fn expected_operation() -> TestResult<ProviderOperationRecord> {
 }
 
 #[tokio::test]
+async fn startup_settles_prior_prompts_but_preserves_active_and_recoverable_operations() {
+    use collaboration_protocol::{ProviderKind, UuidIdentity};
+    use switchboard_session_store_contracts::ProviderOperationAdmission;
+
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("provider-operations.sqlite");
+    fs::write(&path, HISTORICAL_DATABASE).unwrap();
+    let previous = expected_operation().unwrap();
+    let mut store = ProviderOperationStore::open(&path).await.unwrap();
+    let current =
+        UuidIdentity::try_from("019abcde-f001-7a23-8b45-6789abcdef33".to_owned()).unwrap();
+    let [queued, marked, recovery, active] = [(); 4].map(|()| OperationId::generate());
+    for id in [&queued, &marked, &recovery, &active] {
+        let mut binding = previous.binding.external_provider().unwrap().clone();
+        let mut target = previous.target.clone().unwrap();
+        if id == &active {
+            binding.generation.service_epoch = current.clone();
+        }
+        let (operation_kind, pin) = if id == &recovery {
+            binding.runtime.provider = ProviderKind::Antigravity;
+            target = session_ref("antigravity-local", "recover-me").unwrap();
+            binding.endpoint = target.endpoint.clone();
+            (
+                ProviderOperationKind::ConversationCreate,
+                Some(uuid::Uuid::parse_str("019abcde-f001-7a23-8b45-6789abcdef34").unwrap()),
+            )
+        } else {
+            (ProviderOperationKind::ConversationPrompt, None)
+        };
+        let admission = ProviderOperationAdmission {
+            operation_id: id.clone(),
+            operation_kind,
+            binding: ConversationBindingIdentity::ExternalProvider { binding },
+            admitted_at_ms: 1,
+        };
+        store
+            .admit_with_target(
+                admission,
+                Some(&target),
+                (id != &queued).then_some(2),
+                pin,
+                || true,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    store.close().await.unwrap();
+    let mut db = SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&path))
+        .await
+        .unwrap();
+    let unresolved = "SELECT count(*) FROM provider_operations WHERE stage = 'mayHaveDispatched' AND reconciliation_state = 'unresolved'";
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(unresolved)
+            .fetch_one(&mut db)
+            .await
+            .unwrap(),
+        3
+    );
+    let mut store = ProviderOperationStore::open(&path).await.unwrap();
+    let recovery_before = store.inspect(&recovery).await.unwrap().unwrap();
+    let active_before = store.inspect(&active).await.unwrap().unwrap();
+    assert_eq!(
+        store
+            .settle_prior_epoch_operations(&current, 3)
+            .await
+            .unwrap(),
+        2
+    );
+    assert_eq!(
+        store
+            .settle_prior_epoch_operations(&current, 4)
+            .await
+            .unwrap(),
+        0
+    );
+    store.close().await.unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(unresolved)
+            .fetch_one(&mut db)
+            .await
+            .unwrap(),
+        2
+    );
+    db.close().await.unwrap();
+    let mut store = ProviderOperationStore::open(&path).await.unwrap();
+    for (id, effect, reconciliation) in [
+        (
+            queued,
+            ProviderOperationEffect::None,
+            ProviderReconciliationState::Confirmed,
+        ),
+        (
+            marked,
+            ProviderOperationEffect::Unknown,
+            ProviderReconciliationState::NotReconcilable,
+        ),
+    ] {
+        let row = store.inspect(&id).await.unwrap().unwrap();
+        assert_eq!(row.stage, ProviderOperationStage::Terminal);
+        assert_eq!(
+            (row.effect, row.reconciliation_state),
+            (effect, reconciliation)
+        );
+        assert_eq!(row.terminal_at_ms, Some(3));
+    }
+    for row in [recovery_before, active_before] {
+        assert_eq!(row.stage, ProviderOperationStage::MayHaveDispatched);
+        assert_eq!(row.effect, ProviderOperationEffect::Unknown);
+        assert_eq!(
+            row.reconciliation_state,
+            ProviderReconciliationState::Unresolved
+        );
+        assert_eq!(
+            store.inspect(&row.operation_id).await.unwrap().as_ref(),
+            Some(&row)
+        );
+    }
+    assert_eq!(
+        store.inspect(&previous.operation_id).await.unwrap(),
+        Some(previous)
+    );
+    store.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn startup_leaves_codex_and_saved_session_admissions_untouched() {
+    use switchboard_session_store_contracts::ProviderOperationAdmission;
+
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("provider-operations.sqlite");
+    fs::write(&path, HISTORICAL_DATABASE).unwrap();
+    let mut store = ProviderOperationStore::open(&path).await.unwrap();
+    let target = session_ref("codex-local", "saved").unwrap();
+    let generation = expected_operation()
+        .unwrap()
+        .binding
+        .external_provider()
+        .unwrap()
+        .generation
+        .clone();
+    let mut original = Vec::new();
+    for binding in [
+        ConversationBindingIdentity::CodexAcp {
+            endpoint: target.endpoint.clone(),
+            listener_path: "/tmp/test.sock".to_owned().try_into().unwrap(),
+            generation,
+        },
+        ConversationBindingIdentity::SavedSession {
+            endpoint: target.endpoint.clone(),
+        },
+    ] {
+        let id = OperationId::generate();
+        store
+            .admit_with_target(
+                ProviderOperationAdmission {
+                    operation_id: id.clone(),
+                    operation_kind: ProviderOperationKind::ConversationClose,
+                    binding,
+                    admitted_at_ms: 1,
+                },
+                Some(&target),
+                None,
+                None,
+                || true,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        original.push(store.inspect(&id).await.unwrap().unwrap());
+    }
+    let current = "019abcde-f001-7a23-8b45-6789abcdef33"
+        .to_owned()
+        .try_into()
+        .unwrap();
+    assert_eq!(
+        store
+            .settle_prior_epoch_operations(&current, 3)
+            .await
+            .unwrap(),
+        0
+    );
+    for record in original {
+        assert_eq!(
+            store.inspect(&record.operation_id).await.unwrap().as_ref(),
+            Some(&record)
+        );
+    }
+    store.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn reopened_claude_queue_confirms_only_the_prompt_without_a_dispatch_mark() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("operations.sqlite");
+    fs::write(&path, HISTORICAL_DATABASE).unwrap();
+    let previous = expected_operation().unwrap();
+    let mut store = ProviderOperationStore::open(&path).await.unwrap();
+    let running = OperationId::generate();
+    let queued = OperationId::generate();
+    for (id, mark) in [(&running, Some(2)), (&queued, None)] {
+        let admission = switchboard_session_store_contracts::ProviderOperationAdmission {
+            operation_id: id.clone(),
+            operation_kind: ProviderOperationKind::ConversationPrompt,
+            binding: previous.binding.clone(),
+            admitted_at_ms: 1,
+        };
+        store
+            .admit_with_target(admission, previous.target.as_ref(), mark, None, || true)
+            .await
+            .unwrap()
+            .expect("admission committed");
+    }
+    store.close().await.unwrap();
+
+    let mut store = ProviderOperationStore::open(&path).await.unwrap();
+    for (id, stage, effect, reconciliation) in [
+        (
+            &running,
+            ProviderOperationStage::MayHaveDispatched,
+            ProviderOperationEffect::Unknown,
+            ProviderReconciliationState::NotReconcilable,
+        ),
+        (
+            &queued,
+            ProviderOperationStage::Admitted,
+            ProviderOperationEffect::None,
+            ProviderReconciliationState::Confirmed,
+        ),
+    ] {
+        let before = store.inspect(id).await.unwrap().unwrap();
+        assert_eq!(before.stage, stage);
+        let after = store
+            .reconcile_unowned_operation(before.clone(), 3)
+            .await
+            .unwrap();
+        assert_eq!(after.stage, ProviderOperationStage::Terminal);
+        assert_eq!(after.effect, effect);
+        assert_eq!(after.reconciliation_state, reconciliation);
+        assert_eq!(after.dispatched_at_ms, before.dispatched_at_ms);
+        assert_eq!(after.target, previous.target);
+        assert_eq!(
+            store
+                .reconcile_unowned_operation(after.clone(), 4)
+                .await
+                .unwrap(),
+            after
+        );
+        assert_eq!(store.inspect(id).await.unwrap(), Some(after));
+    }
+    assert_eq!(
+        store.inspect(&previous.operation_id).await.unwrap(),
+        Some(previous)
+    );
+    store.close().await.unwrap();
+}
+
+#[tokio::test]
 #[expect(
     clippy::panic_in_result_fn,
     reason = "Comparison failures show the changed historic row or migration field."

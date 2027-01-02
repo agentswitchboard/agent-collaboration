@@ -1,9 +1,8 @@
-//! Host-owned provider operation retention and its shutdown-bound worker. The worker
-//! sleeps until the operation store commits, a live operation publishes its result, or the
-//! first moment the retention rule allows a settled operation to go, and deletes only then.
+//! Settle abandoned operations on startup. The retention worker then wakes on
+//! store commits, published results or the next retention deadline.
 use super::{CollaborationRuntime, io};
 use crate::ExternalProviderSupervisor;
-use collaboration_protocol::OperationId;
+use collaboration_protocol::{OperationId, UuidIdentity};
 use collaboration_runtime::{BatchOutcome, WakeDrivenWorkerLoop, WorkerObservation, WorkerPass};
 use router_clock::RuntimeClock;
 use runtime_primitives::SyncTime;
@@ -18,32 +17,28 @@ impl CollaborationRuntime {
         &mut self,
         retention_days: Option<NonZeroU32>,
     ) -> io::Result<u64> {
-        let clock = self.clock.clone();
-        let now_ms = clock.now().unix_millis();
-        let protected = self
-            .external_provider_supervisor
-            .as_ref()
-            .map(|supervisor| supervisor.live_operation_ids())
-            .unwrap_or_default();
         let Some(store) = &self.provider_store else {
             return Ok(0);
         };
+        let clock = self.clock.clone();
+        let now_ms = clock.now().unix_millis();
+        let epoch = &self.service_epoch;
+        let supervisor = self.external_provider_supervisor.clone();
+        let protected = supervisor
+            .as_ref()
+            .map(|supervisor| supervisor.live_operation_ids())
+            .unwrap_or_default();
         let pruned = {
             let mut store = store.lock().await;
-            first_prune(&mut store, now_ms, retention_days, &protected).await
+            first_prune(&mut store, epoch, now_ms, retention_days, &protected).await
         };
-        // Clean-up never decides whether the Router starts. The worker below tries it again.
+        // Only pruning is retried by the worker. Startup settlement runs once per epoch.
         let pruned = pruned.unwrap_or_else(|error| {
-            tracing::warn!(%error, "the first provider operation clean-up failed; the worker retries it");
+            tracing::warn!(%error, "provider operation startup cleanup failed");
             0
         });
-        let (worker_loop, mut pass) = provider_retention_loop(
-            Arc::clone(store),
-            self.external_provider_supervisor.clone(),
-            retention_days,
-            clock,
-        )
-        .await;
+        let (worker_loop, mut pass) =
+            provider_retention_loop(store.clone(), supervisor, retention_days, clock).await;
         #[cfg(test)]
         {
             self.provider_retention_observation = Some(worker_loop.observation());
@@ -59,11 +54,15 @@ impl CollaborationRuntime {
 /// One batch when the Host starts, before the worker takes over.
 async fn first_prune(
     store: &mut ProviderOperationStore,
+    service_epoch: &UuidIdentity,
     now_ms: i64,
     retention_days: Option<NonZeroU32>,
     protected: &HashSet<OperationId>,
 ) -> Result<u64, ProviderOperationStoreError> {
     let cutoff_ms = provider_operation_retention_cutoff_ms(now_ms, retention_days)?;
+    store
+        .settle_prior_epoch_operations(service_epoch, now_ms)
+        .await?;
     let pruned = store.prune_terminal_before(cutoff_ms, protected).await?;
     store.incremental_vacuum_step().await?;
     Ok(pruned)

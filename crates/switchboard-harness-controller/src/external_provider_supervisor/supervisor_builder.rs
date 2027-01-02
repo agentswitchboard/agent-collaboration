@@ -14,6 +14,8 @@ use collaboration_protocol::{
     ProviderOperationKind, SessionRef,
 };
 
+use provider_session_machines::session_owner::SessionSnapshot;
+use provider_session_machines::session_turn_machine::{SessionTurn, TurnId};
 use session_event_model::CapabilityReport;
 
 use tokio::sync::Mutex;
@@ -131,13 +133,42 @@ impl ExternalProviderSupervisor {
             })
     }
 
-    pub fn owner_session_snapshot(
+    /// Subscribe to the existing owner on the target's pinned door without opening a session.
+    pub fn owner_session_snapshots(
         &self,
         target: &SessionRef,
-    ) -> Option<provider_session_machines::session_owner::SessionSnapshot> {
-        let owner = self.inner.for_session(target)?.owners.existing(target)?;
-        let snapshot = owner.snapshots().borrow().clone();
-        Some(snapshot)
+    ) -> Option<tokio::sync::watch::Receiver<SessionSnapshot>> {
+        Some(
+            self.inner
+                .for_session(target)?
+                .owners
+                .existing(target)?
+                .snapshots(),
+        )
+    }
+
+    pub fn owner_session_snapshot(&self, target: &SessionRef) -> Option<SessionSnapshot> {
+        Some(self.owner_session_snapshots(target)?.borrow().clone())
+    }
+
+    /// Observe the existing owner until this turn leaves the snapshot or the owner closes.
+    pub fn wait_for_turn_settled(
+        &self,
+        target: &SessionRef,
+        ended: TurnId,
+    ) -> Option<std::pin::Pin<Box<dyn Future<Output = ()> + Send + 'static>>> {
+        let mut snapshots = self.owner_session_snapshots(target)?;
+        Some(Box::pin(async move {
+            let _ = snapshots
+                .wait_for(|snapshot| {
+                    !matches!(
+                        snapshot.turn,
+                        SessionTurn::Running { turn } | SessionTurn::Cancelling { turn }
+                            if turn == ended
+                    )
+                })
+                .await;
+        }))
     }
 
     pub fn has_binding(&self, endpoint: &EndpointRef) -> bool {

@@ -304,6 +304,17 @@ impl SessionLogStore {
         Ok(keys.into_iter().map(SessionLogKey::new).collect())
     }
 
+    /// Recover watches for queued and paused sessions, including those without a placement.
+    pub async fn sessions_with_waiting_prompts(
+        &mut self,
+    ) -> Result<Vec<SessionLogKey>, SessionLogStoreError> {
+        let keys: Vec<String> = sqlx::query_scalar(WAITING_SESSIONS_SQL)
+            .fetch_all(self.connection.get().await?)
+            .await
+            .map_err(SessionLogStoreError::from_sqlx)?;
+        Ok(keys.into_iter().map(SessionLogKey::new).collect())
+    }
+
     /// The next fixed place an item may be given in the session's current history.
     pub async fn next_item_place(
         &mut self,
@@ -496,6 +507,9 @@ pub(crate) const PLACEMENTS_SQL: &str = "SELECT receipts.request_id, \
              WHERE headers.session_key = ? AND receipts.receipt_state = ? \
                AND placed.history_id = headers.current_history_id \
              ORDER BY placed.event_number";
+
+pub(crate) const WAITING_SESSIONS_SQL: &str = "SELECT headers.session_key FROM (SELECT DISTINCT session_log_id FROM session_waiting_prompts) AS waiting \
+     JOIN session_headers AS headers ON headers.session_log_id = waiting.session_log_id";
 
 pub(crate) const RECOVERY_SQL: &str = "SELECT DISTINCT headers.session_key \
              FROM session_command_receipts AS receipts \

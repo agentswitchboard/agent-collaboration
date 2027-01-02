@@ -1,7 +1,7 @@
 //! The command owner's own view of each session it has been asked about: one watcher on the
 //! log writer's live stream telling the owner each `TurnEnded` the log records (R66, D37), and,
 //! when the hub is given, one watcher on the hub's typed items telling it the agent's output
-//! (R62). Every session the log holds a placed prompt for is watched from the start; whoever
+//! (R62). Sessions with placed or waiting prompts are watched from the start; whoever
 //! drives the agent (the Host's adapter) asks for any other session to be watched. The watches
 //! run on a task tracker the composer stops.
 
@@ -10,11 +10,13 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use switchboard_session_events::{SessionLiveChange, SessionLogWriter, TypedItemsFollowPort};
 use switchboard_session_log::{SessionLogEventPayload, SessionLogKey};
+use switchboard_session_payloads::TurnId;
 use tokio::sync::{broadcast, mpsc};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use crate::agent_output_watch::watch_agent_output;
+use crate::command_ports::PortCall;
 use crate::command_service::SessionCommandService;
 
 /// Asks for a session's turn ends and agent output to be watched; asking again for a session
@@ -81,11 +83,6 @@ impl TurnEndRequests {
         shutdown: CancellationToken,
         tasks: TaskTracker,
     ) {
-        tasks.spawn(watch_recording(
-            service.clone(),
-            writer.clone(),
-            shutdown.clone(),
-        ));
         let watches = SessionWatches {
             service,
             writer,
@@ -100,9 +97,21 @@ impl TurnEndRequests {
             () = watches.shutdown.cancelled() => return,
             placed = watches.writer.sessions_with_placed_prompts() => placed.unwrap_or_default(),
         };
-        for session in placed {
+        let waiting = tokio::select! {
+            biased;
+            () = watches.shutdown.cancelled() => return,
+            waiting = watches.writer.sessions_with_waiting_prompts() => waiting.unwrap_or_default(),
+        };
+        for session in placed.into_iter().chain(waiting) {
             watches.start(session);
         }
+        // Subscribe to directory changes after recovering the startup inventory.
+        // The initial directory and authority reads include changes during the scan.
+        watches.tasks.spawn(watch_recording(
+            watches.service.clone(),
+            watches.writer.clone(),
+            watches.shutdown.clone(),
+        ));
         loop {
             let session = tokio::select! {
                 biased;
@@ -229,6 +238,16 @@ async fn has_log_for_watch(
     }
 }
 
+type PendingSettlement = (TurnId, PortCall<'static, ()>);
+
+async fn settled_turn(pending: &mut Option<PendingSettlement>) -> TurnId {
+    let Some((turn, signal)) = pending else {
+        return std::future::pending().await;
+    };
+    signal.await;
+    turn.clone()
+}
+
 async fn watch_turn_ends(
     session: SessionLogKey,
     service: SessionCommandService,
@@ -236,15 +255,26 @@ async fn watch_turn_ends(
     watched: WatchedSessions,
     shutdown: CancellationToken,
 ) {
-    // The watch has no replay. The head only confirms that the log exists.
+    // Subscribe before reconciling so a concurrent end cannot fall between the two.
     let subscription = writer.subscribe_live(&session).map(|live| live.changes);
     #[cfg(feature = "test-support")]
     if subscription.is_ok() {
         service.core.step(crate::CommandStep::TurnEndSubscribed);
     }
-    if let Ok(mut changes) = subscription
-        && has_log_for_watch(&writer, &session, &shutdown).await
-    {
+    if let Ok(mut changes) = subscription {
+        if !has_log_for_watch(&writer, &session, &shutdown).await {
+            // A post-save request could have been coalesced during the head read.
+            // Unregister before rechecking so either that request or this task wins.
+            watched
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(&session);
+            if !has_log_for_watch(&writer, &session, &shutdown).await
+                || !start_watching(&watched, &session)
+            {
+                return;
+            }
+        }
         service
             .observe_turn_ends(&session, &mut changes, &shutdown)
             .await;
@@ -262,10 +292,31 @@ impl SessionCommandService {
         changes: &mut broadcast::Receiver<switchboard_session_events::SessionLiveEntry>,
         shutdown: &CancellationToken,
     ) {
+        // The service has released the command lock before we subscribe.
+        // Keep one owned future across unrelated log events, never a detached task.
+        let subscribe = |turn: TurnId| {
+            let signal = self.core.agent.subscribe_turn_settled(session, &turn)?;
+            Some((turn, signal))
+        };
+        let mut pending_settlement = self
+            .dispatch_waiting_awaiting_settlement(session)
+            .await
+            .and_then(subscribe);
         loop {
             let change = tokio::select! {
                 biased;
                 () = shutdown.cancelled() => break,
+                settled = settled_turn(&mut pending_settlement) => {
+                    pending_settlement = None;
+                    // Re-read the ending under the lock so an outside cancellation
+                    // parks the queue. A closed or premature signal must not spin.
+                    if let Some(next) = self.turn_ended_awaiting_settlement(session, &settled).await
+                        && next != settled
+                    {
+                        pending_settlement = subscribe(next);
+                    }
+                    continue;
+                }
                 change = changes.recv() => change,
             };
             match change {
@@ -274,11 +325,17 @@ impl SessionCommandService {
                         && let SessionLogEventPayload::TurnEnded { turn_id, .. } =
                             &event.record.payload
                     {
-                        self.turn_ended(session, turn_id).await;
+                        pending_settlement = self
+                            .turn_ended_awaiting_settlement(session, turn_id)
+                            .await
+                            .and_then(subscribe);
                     }
                 }
                 Err(broadcast::error::RecvError::Lagged(_)) => {
-                    self.dispatch_waiting(session).await;
+                    pending_settlement = self
+                        .dispatch_waiting_awaiting_settlement(session)
+                        .await
+                        .and_then(subscribe);
                     self.recheck_pending_switch_after_lag(session).await;
                 }
                 Err(broadcast::error::RecvError::Closed) => break,

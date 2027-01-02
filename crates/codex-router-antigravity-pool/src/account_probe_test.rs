@@ -34,6 +34,8 @@ use uuid::Uuid;
 
 #[path = "cold_profiles_fixture.rs"]
 mod cold_profiles_fixture;
+#[path = "create_wait_test.rs"]
+mod create_wait;
 use cold_profiles_fixture::profiles;
 
 fn bind_profiles(pool: &AntigravityAccountPool, ids: [Uuid; 2]) {
@@ -179,6 +181,7 @@ enum StatusResponse {
 
 #[derive(Default)]
 struct ProfileProbes {
+    usage_calls: AtomicUsize,
     calls: AtomicUsize,
     response: StatusResponse,
     entered: Notify,
@@ -204,6 +207,7 @@ impl AntigravityCliPort for ProfileProbes {
     }
     fn usage<'a>(&'a self, home: &'a Path) -> Probe<'a, Usage> {
         Box::pin(async move {
+            self.usage_calls.fetch_add(1, Ordering::SeqCst);
             Ok(Usage {
                 gemini: Some(vec![UsageBucket {
                     id: "gemini-weekly".into(),
@@ -529,14 +533,18 @@ async fn waiting_create(
 async fn waiting_create_acquires_the_released_account_on_commit_or_rollback() {
     for committed in [false, true] {
         let clock = test_clock();
-        let (_root, pool, ids) =
-            enrolled_profiles(clock.clone(), Arc::new(ProfileProbes::default())).await;
+        let cli = Arc::new(ProfileProbes::default());
+        let (_root, pool, ids) = enrolled_profiles(clock.clone(), cli.clone()).await;
         bind_profiles(&pool, ids);
         let _other = pool.select_and_reserve(ModelFamily::Gemini).await.unwrap();
         let held = pool.select_and_reserve(ModelFamily::Gemini).await.unwrap();
         let released = held.id();
         held.record_pin("pending".into()).unwrap();
+        cli.calls.store(0, Ordering::SeqCst);
+        cli.usage_calls.store(0, Ordering::SeqCst);
         let waiter = waiting_create(&pool, &clock, Duration::from_secs(15)).await;
+        assert_eq!(cli.calls.load(Ordering::SeqCst), 0);
+        assert_eq!(cli.usage_calls.load(Ordering::SeqCst), 0);
         if committed {
             held.commit_to_live_session();
         }

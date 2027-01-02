@@ -1,16 +1,108 @@
 use super::{
     OneStatementWrite, ProviderOperationRecord, ProviderOperationStore,
-    ProviderOperationStoreError, RETENTION_BATCH_LIMIT, TransactionStart, encode_enum,
-    first_retention_ms,
+    ProviderOperationStoreError, RETENTION_BATCH_LIMIT, StoredProviderOperationRow,
+    TransactionStart, decode_record, encode_enum, first_retention_ms,
 };
 use collaboration_protocol::{
-    OperationId, ProviderOperationEffect, ProviderOperationStage, ProviderPromptStopReason,
-    ProviderReconciliationState, SessionRef,
+    ConversationBindingIdentity, OperationId, ProviderOperationEffect, ProviderOperationStage,
+    ProviderPromptStopReason, ProviderReconciliationState, SessionRef, UuidIdentity,
 };
 use sqlx::{Executor, Row};
 use std::{collections::HashSet, num::NonZeroU32};
 
+// Both nonterminal stages require a NULL terminal time. Seek in the retention
+// index so startup never walks completed history. Look up the next page's
+// first key by rowid inside SQLite, even when that key is not valid UTF-8.
+const STARTUP_PAGE: u16 = 256;
+const STARTUP_OPERATIONS: &str =
+    "SELECT rowid, operation_id, operation_kind, binding_json,
+            target_service_id, target_endpoint_id, target_session_id,
+            stage, effect, reconciliation_state, admitted_at_ms, dispatched_at_ms,
+            terminal_at_ms, terminal_stop_reason, updated_at_ms, antigravity_account_id,
+            caller_central_session_id, turn_id, history_id
+     FROM provider_operations
+     WHERE terminal_at_ms IS NULL AND stage != ?
+       AND operation_id >= COALESCE((SELECT operation_id FROM provider_operations WHERE rowid = ?), '')
+     ORDER BY operation_id LIMIT ?";
+
+fn decode_startup_operation(
+    row: &sqlx::sqlite::SqliteRow,
+) -> Result<ProviderOperationRecord, ProviderOperationStoreError> {
+    decode_record(StoredProviderOperationRow {
+        operation_id: row.try_get("operation_id")?,
+        operation_kind: row.try_get("operation_kind")?,
+        binding_json: row.try_get("binding_json")?,
+        target_service_id: row.try_get("target_service_id")?,
+        target_endpoint_id: row.try_get("target_endpoint_id")?,
+        target_session_id: row.try_get("target_session_id")?,
+        stage: row.try_get("stage")?,
+        effect: row.try_get("effect")?,
+        reconciliation_state: row.try_get("reconciliation_state")?,
+        admitted_at_ms: row.try_get("admitted_at_ms")?,
+        dispatched_at_ms: row.try_get("dispatched_at_ms")?,
+        terminal_at_ms: row.try_get("terminal_at_ms")?,
+        terminal_stop_reason: row.try_get("terminal_stop_reason")?,
+        updated_at_ms: row.try_get("updated_at_ms")?,
+        antigravity_account_id: row.try_get("antigravity_account_id")?,
+        caller_central_session_id: row.try_get("caller_central_session_id")?,
+        turn_id: row.try_get("turn_id")?,
+        history_id: row.try_get("history_id")?,
+    })
+}
+
 impl ProviderOperationStore {
+    /// A previous process can no longer own an external provider operation.
+    /// Reuse the live custody rules, including recovery of pinned creates.
+    pub async fn settle_prior_epoch_operations(
+        &mut self,
+        current_service_epoch: &UuidIdentity,
+        observed_at_ms: i64,
+    ) -> Result<u64, ProviderOperationStoreError> {
+        let mut settled = 0_u64;
+        let mut next_row: Option<i64> = None;
+        let terminal = encode_enum(ProviderOperationStage::Terminal)?;
+        loop {
+            let mut rows = sqlx::query(STARTUP_OPERATIONS)
+                .bind(&terminal)
+                .bind(next_row)
+                .bind(i64::from(STARTUP_PAGE) + 1)
+                .fetch_all(self.connection_mut().await?)
+                .await?;
+            // Leave the extra row untouched until the next page. Settling a
+            // row removes it from the index range, so OFFSET would skip work.
+            next_row = if rows.len() > usize::from(STARTUP_PAGE) {
+                rows.pop().map(|row| row.try_get("rowid")).transpose()?
+            } else {
+                None
+            };
+            for row in rows {
+                let Ok(record) = decode_startup_operation(&row) else {
+                    tracing::warn!(
+                        table = "provider_operations",
+                        "startup skipped an unreadable operation"
+                    );
+                    continue;
+                };
+                let ConversationBindingIdentity::ExternalProvider { binding } = &record.binding
+                else {
+                    continue;
+                };
+                if binding.generation.service_epoch == *current_service_epoch {
+                    continue;
+                }
+                let result = self
+                    .reconcile_unowned_operation(record, observed_at_ms)
+                    .await?;
+                if result.stage == ProviderOperationStage::Terminal {
+                    settled += 1;
+                }
+            }
+            if next_row.is_none() {
+                return Ok(settled);
+            }
+        }
+    }
+
     pub async fn mark_may_have_dispatched(
         &mut self,
         operation_id: &OperationId,
@@ -157,8 +249,8 @@ impl ProviderOperationStore {
         .await
     }
 
-    /// A reserved profile without a dispatch mark is known unsent. After the
-    /// native ID is recorded, neither replay nor guessing settlement is safe.
+    /// The caller checks custody and reads this row under the same store guard.
+    /// An external provider cannot receive a send before the dispatch mark commits.
     pub async fn reconcile_unowned_operation(
         &mut self,
         record: ProviderOperationRecord,
@@ -167,22 +259,27 @@ impl ProviderOperationStore {
         if record.reconciliation_state != ProviderReconciliationState::Unresolved {
             return Ok(record);
         }
-        if record.antigravity_account_id.is_some() {
-            if record.stage == ProviderOperationStage::Admitted {
-                return self
-                    .record_terminal(
-                        &record.operation_id,
-                        ProviderOperationEffect::None,
-                        ProviderReconciliationState::Confirmed,
-                        None,
-                        observed_at_ms,
-                    )
-                    .await;
-            }
-            if record.target.is_some() && record.stage == ProviderOperationStage::MayHaveDispatched
-            {
-                return Ok(record);
-            }
+        if matches!(
+            record.binding,
+            ConversationBindingIdentity::ExternalProvider { .. }
+        ) && record.stage == ProviderOperationStage::Admitted
+        {
+            return self
+                .record_terminal(
+                    &record.operation_id,
+                    ProviderOperationEffect::None,
+                    ProviderReconciliationState::Confirmed,
+                    None,
+                    observed_at_ms,
+                )
+                .await;
+        }
+        // Keep an unresolved native Antigravity session available for recovery.
+        if record.antigravity_account_id.is_some()
+            && record.target.is_some()
+            && record.stage == ProviderOperationStage::MayHaveDispatched
+        {
+            return Ok(record);
         }
         self.record_not_reconcilable(&record.operation_id, observed_at_ms)
             .await

@@ -1,14 +1,22 @@
 use crate::command_core::{CommandCore, OwnerState};
 #[cfg(feature = "test-support")]
 use crate::command_steps::CommandStep;
-use crate::command_values::{Delivered, Delivery, DeliveryOrigin, QueueTrigger, command};
+use crate::command_values::{
+    Delivered, Delivery, DeliveryOrigin, DispatchSource, QueueTrigger, command,
+};
 use crate::owner_state_machine::GateEvent;
 use crate::queue_commands::RecordingBlocked;
 use switchboard_session_calls::CommandEnding;
 use switchboard_session_log::{
     CommandEvent, PromptVerb, QueuePauseReason, SessionLogKey, WaitingEntryChange, WaitingState,
 };
-use switchboard_session_payloads::{CommandRefusalCode, WaitingReason};
+use switchboard_session_payloads::{CommandRefusalCode, TurnId, WaitingReason};
+
+enum QueueWait {
+    Reason(WaitingReason),
+    AwaitingSnapshot(TurnId),
+}
+
 enum QueuedDelivery {
     AgentUnavailable,
     HandBackOwed(Vec<switchboard_session_log::SessionLogEventPayload>),
@@ -51,6 +59,18 @@ impl From<Delivered> for QueuedDelivery {
 }
 
 impl CommandCore {
+    /// A manual release or deletion must not charge another snapshot wait
+    /// while the turn-end watcher is already waiting outside the owner lock.
+    pub(crate) async fn dispatch_after_edit(
+        &self,
+        state: &mut OwnerState,
+        log_key: &SessionLogKey,
+        trigger: QueueTrigger<'_>,
+    ) {
+        self.run_dispatch(state, log_key, trigger, DispatchSource::QueueEdit)
+            .await;
+    }
+
     /// Runs the named waiting entry, or the first queued one, when the session is idle, no
     /// stop is unsettled and recording is current (R66, R68, D41). Entries that may not run
     /// stay waiting, including any whose sender may no longer drive (R70).
@@ -59,14 +79,30 @@ impl CommandCore {
         state: &mut OwnerState,
         log_key: &SessionLogKey,
         trigger: QueueTrigger<'_>,
-    ) {
+    ) -> Option<TurnId> {
+        self.run_dispatch(state, log_key, trigger, DispatchSource::Observation)
+            .await
+    }
+
+    async fn run_dispatch(
+        &self,
+        state: &mut OwnerState,
+        log_key: &SessionLogKey,
+        trigger: QueueTrigger<'_>,
+        source: DispatchSource,
+    ) -> Option<TurnId> {
         // Register before any read or save. A recovery between failure and
         // resumption of this task must remain visible to the single listener.
         self.writer.wait_for_recording(log_key);
-        let outcome = self.dispatch_pass(state, log_key, trigger).await;
-        let reason = outcome
-            .as_ref()
-            .map_or(Some(WaitingReason::RecordingBehind), |result| *result);
+        let outcome = self.dispatch_pass(state, log_key, trigger, source).await;
+        let (reason, unsettled) = match outcome {
+            Ok(None) => (None, None),
+            Ok(Some(QueueWait::Reason(reason))) => (Some(reason), None),
+            Ok(Some(QueueWait::AwaitingSnapshot(turn))) => {
+                (Some(WaitingReason::TurnRunning), Some(turn))
+            }
+            Err(RecordingBlocked) => (Some(WaitingReason::RecordingBehind), None),
+        };
         self.report_wait(log_key, reason);
         if !matches!(
             reason,
@@ -75,16 +111,17 @@ impl CommandCore {
             self.writer.clear_recording_wait(log_key);
         }
         #[cfg(feature = "test-support")]
-        if outcome.is_err() {
+        if reason == Some(WaitingReason::RecordingBehind) {
             self.step(CommandStep::QueueRecordingFailed);
         }
+        unsettled
     }
 
     async fn pause_for_agent(
         &self,
         state: &mut OwnerState,
         key: &SessionLogKey,
-    ) -> Result<Option<WaitingReason>, RecordingBlocked> {
+    ) -> Result<Option<QueueWait>, RecordingBlocked> {
         state.advance_gate(GateEvent::SetAuthorityWait(None));
         state.advance_gate(GateEvent::SetPause(Some(
             QueuePauseReason::AgentUnavailable,
@@ -98,7 +135,8 @@ impl CommandCore {
         state: &mut OwnerState,
         log_key: &SessionLogKey,
         mut trigger: QueueTrigger<'_>,
-    ) -> Result<Option<WaitingReason>, RecordingBlocked> {
+        source: DispatchSource,
+    ) -> Result<Option<QueueWait>, RecordingBlocked> {
         let mut retried = Vec::new();
         loop {
             state.advance_gate(GateEvent::SetAwaitingRecord(false));
@@ -144,12 +182,34 @@ impl CommandCore {
                 return Ok(None);
             }
             if self.switch_held(log_key).await {
-                return Ok(Some(WaitingReason::AccountSwitching));
+                return Ok(Some(QueueWait::Reason(WaitingReason::AccountSwitching)));
             }
             if state.gate.stop_fence.is_some() {
-                return Ok(Some(WaitingReason::StopSettling));
+                return Ok(Some(QueueWait::Reason(WaitingReason::StopSettling)));
             }
-            let live = self.agent.live_state(log_key).await;
+            let mut live = self.agent.live_state(log_key).await;
+            // Initial attachment and broadcast lag can both lose the live event.
+            // Wait only when this exact turn has a durable end in the current history.
+            if matches!(source, DispatchSource::Observation)
+                && let Some(turn) = live.as_ref().and_then(|snapshot| snapshot.running_turn())
+                && (matches!(trigger, QueueTrigger::TurnEnded(ended) if ended == turn)
+                    || self
+                        .writer
+                        .turn_end_outcome(log_key, turn)
+                        .await
+                        .map_err(|_| RecordingBlocked)?
+                        .is_some())
+            {
+                let updated = self.live_state_after_turn_end(log_key, turn).await;
+                if updated
+                    .as_ref()
+                    .and_then(|snapshot| snapshot.running_turn())
+                    == Some(turn)
+                {
+                    return Ok(Some(QueueWait::AwaitingSnapshot(turn.clone())));
+                }
+                live = updated;
+            }
             if let Some(snapshot) = &live
                 && let Some((ended, ending)) = &snapshot.last_ended
                 && (snapshot.running_turn().is_none()
@@ -168,17 +228,17 @@ impl CommandCore {
                 .is_some_and(|live| live.stopping_turn().is_some())
             {
                 state.advance_gate(GateEvent::SetAuthorityWait(None));
-                return Ok(Some(WaitingReason::StopSettling));
+                return Ok(Some(QueueWait::Reason(WaitingReason::StopSettling)));
             }
             if live.is_some_and(|live| live.running_turn().is_some()) {
-                return Ok(Some(WaitingReason::TurnRunning));
+                return Ok(Some(QueueWait::Reason(WaitingReason::TurnRunning)));
             }
             if state
                 .gate
                 .authority_wait
                 .is_some_and(|seen| !self.gate.ready_since(seen))
             {
-                return Ok(Some(WaitingReason::CentralUnavailable));
+                return Ok(Some(QueueWait::Reason(WaitingReason::CentralUnavailable)));
             }
             state.advance_gate(GateEvent::SetAuthorityWait(None));
             let waiting = self
@@ -232,7 +292,7 @@ impl CommandCore {
                 }
                 QueuedDelivery::TextUnreadable => {
                     self.writer.retry_waiting_text(log_key, &entry.request_id);
-                    return Ok(Some(WaitingReason::TextUnreadable));
+                    return Ok(Some(QueueWait::Reason(WaitingReason::TextUnreadable)));
                 }
                 QueuedDelivery::HandedBack {
                     reason:
@@ -290,7 +350,9 @@ impl CommandCore {
                         )));
                         self.settle_queue_obligations(state, log_key).await?;
                     }
-                    return Ok(retry_after.map(|_| WaitingReason::CentralUnavailable));
+                    return Ok(
+                        retry_after.map(|_| QueueWait::Reason(WaitingReason::CentralUnavailable))
+                    );
                 }
                 QueuedDelivery::Claimed => {
                     state.renewals.remove(&request_id);
@@ -301,7 +363,7 @@ impl CommandCore {
                             other.request_id != entry.request_id
                                 && other.state == WaitingState::Queued
                         })
-                        .then_some(WaitingReason::TurnRunning));
+                        .then_some(QueueWait::Reason(WaitingReason::TurnRunning)));
                 }
             }
         }

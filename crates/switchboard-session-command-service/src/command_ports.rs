@@ -402,6 +402,19 @@ pub trait CommandAgentPort: Send + Sync {
         session: &'call SessionLogKey,
     ) -> PortCall<'call, Option<AgentLiveState>>;
 
+    /// Resolves when this turn is no longer active or the snapshot stream closes.
+    /// A port without a live stream cannot supply a wake.
+    fn subscribe_turn_settled(
+        &self,
+        _session: &SessionLogKey,
+        _ended_turn: &TurnId,
+    ) -> Option<PortCall<'static, ()>> {
+        None
+    }
+
+    /// Reattach after a queue save if the earlier watch found no log.
+    fn ensure_turn_end_watch(&self, _session: &SessionLogKey) {}
+
     /// Starts a new turn `turn_id` with `prompt`.
     fn start_turn<'call>(
         &'call self,

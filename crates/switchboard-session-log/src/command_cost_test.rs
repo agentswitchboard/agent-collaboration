@@ -101,11 +101,26 @@ async fn command_cost_is_bounded_by_visible_results() {
         let head = store.head(&key).await.expect("head").expect("session");
         assert_eq!(head.newest_event_number, n * 3 + 3);
         use crate::command_store as commands;
+        use crate::session_log_test_support::{command_event, queued_command, save_commands};
+        assert!(
+            store
+                .sessions_with_waiting_prompts()
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let queued = (1..=2)
+            .map(|order| {
+                command_event(&store, &store.ids().mint_text(AT_MS), queued_command(order))
+            })
+            .collect();
+        save_commands(&mut store, &key, queued).await;
         for (name, sql) in [
             ("archive", commands::ARCHIVED_SQL),
             ("receipt", commands::RECEIPT_SQL),
             ("placed", commands::PLACEMENTS_SQL),
             ("recovery", commands::RECOVERY_SQL),
+            ("waiting sessions", commands::WAITING_SESSIONS_SQL),
         ] {
             eprintln!("{n} {name}");
             explain(&mut store, sql).await;
@@ -167,6 +182,12 @@ async fn command_cost_is_bounded_by_visible_results() {
             .expect("recovery");
         assert_eq!(watched, std::slice::from_ref(&key));
         let recovery = count();
+        let queues = store
+            .sessions_with_waiting_prompts()
+            .await
+            .expect("waiting keys");
+        assert_eq!(queues, std::slice::from_ref(&key));
+        let waiting = count();
         store
             .connection
             .get()
@@ -177,7 +198,8 @@ async fn command_cost_is_bounded_by_visible_results() {
             .expect("handle")
             .remove_progress_handler();
         eprintln!("{n} VM steps hit={hit} miss={miss} recovery={recovery}");
-        samples.push([hit, miss, recovery]);
+        eprintln!("{n} waiting sessions VM steps={waiting}");
+        samples.push([hit, miss, recovery, waiting]);
     }
     for (small, large) in samples[0].iter().zip(samples[1]) {
         assert!(*small > 0 && large > 0 && large < 2 * small, "{samples:?}")

@@ -161,6 +161,22 @@ fn every_recorded_screen_is_judged_as_what_it_was() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+#[test]
+fn antigravity_1_6_5_truecolor_composer_keeps_work_separate_from_drafts() {
+    let rule = "\x1b[38;2;60;64;67m────────────────────────────────\x1b[0m";
+    for (above, input, column, footer, expected) in [
+        ("", "", 3, "? for shortcuts", EMPTY),
+        ("⣽ Generating...", "", 3, "esc to cancel", EMPTY),
+        ("", "\x1b[1Chello", 8, "? for shortcuts", TYPED),
+        ("⣽ Generating...", "\x1b[1Cx", 3, "esc to cancel", TYPED),
+    ] {
+        let screen = format!(
+            "{above}\r\n{rule}\r\n\x1b[38;2;138;180;248m>\x1b[0m{input}\r\n{rule}\r\n\x1b[38;2;154;160;166m{footer}\x1b[3;{column}H"
+        );
+        assert_eq!(probe_composer(Harness::Antigravity, &screen), expected);
+    }
+}
+
 /// Draws a draft the way the recorded screens show one: never dim, cursor on any of its cells.
 fn draw_draft(harness: Harness, draft: &[String], row: usize, column: usize, band: bool) -> String {
     let paint = |line: usize, text: &str| -> String {
