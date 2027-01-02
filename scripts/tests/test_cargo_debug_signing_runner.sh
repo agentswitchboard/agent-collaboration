@@ -8,6 +8,7 @@ repository_root="$(git rev-parse --show-toplevel)"
 runner="$repository_root/scripts/cargo_debug_signing_runner.sh"
 fixture_root="$(mktemp -d "${TMPDIR:-/tmp}/cargo-debug-signing-runner.XXXXXX")"
 trap 'rm -rf "$fixture_root"' EXIT
+fixture_root="$(cd "$fixture_root" && pwd)"
 
 fake_tools="$fixture_root/bin"
 mkdir -p "$fake_tools"
@@ -482,8 +483,7 @@ for unavailable in utility file; do
 done
 
 # 20. Launching one test must not evict the other test from the same profile.
-# Match the runner's absolute paths even when TMPDIR ends in a slash.
-alternate="$(cd "$fixture_root" && pwd)/alternate profile"
+alternate="$fixture_root/alternate profile"
 first="$alternate/deps/first test"
 second="$alternate/deps/second test"
 verified="$alternate/.debug-signing-verified"
@@ -818,5 +818,32 @@ for mode in sweep sign-only rebuild rewrite interrupt; do
   cp "$bin" "$clone"
   [[ ! "$bin" -ef "$clone" ]]
   "$runner" --audit-unsigned "$root"
+done
+
+# A feature change replaces the top-level bin but leaves the older signed
+# artifact in deps. Its identity must still belong to that program.
+mixed="$fixture_root/mixed"
+mkdir -p "$mixed/deps"
+for program in codex-router agent-collaboration agent-sessions board-debug-runtime codex-router-tailnet-verification-host; do
+  current="$mixed/$program"
+  previous="$mixed/deps/${program//-/_}-0123456789abcdef"
+  make_executable "$current"
+  case "$program" in
+    codex-router-tailnet-verification-host) identifier="dev.shravansunder.test.$program" ;;
+    *) identifier="dev.shravansunder.$program.debug" ;;
+  esac
+  echo "# SIGNED $identifier" >> "$current"
+  cp "$current" "$previous"
+  echo '# earlier feature set' >> "$previous"
+done
+"$runner" --audit-unsigned "$mixed"
+older="$mixed/deps/codex_router-0123456789abcdef"
+for marker in 'ADHOC dev.shravansunder.codex-router.debug' \
+              'WRONGTEAM dev.shravansunder.codex-router.debug' \
+              'SIGNED dev.shravansunder.agent-sessions.debug'; do
+  echo "# $marker" >> "$older"
+  status=0
+  "$runner" --audit-unsigned "$mixed" 2> "$mixed/errors" || status=$?
+  [[ $status == 1 && "$(cat "$mixed/errors")" == "$older" ]]
 done
 echo "cargo debug signing runner: all checks passed"

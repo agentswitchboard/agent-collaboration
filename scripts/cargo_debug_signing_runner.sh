@@ -107,22 +107,23 @@ trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-debug_identifier_for() {
-  case "$(basename "$1")" in
+program_identifier() {
+  case "$1" in
     codex-router | agent-collaboration | agent-sessions | board-debug-runtime)
-      echo "dev.shravansunder.$(basename "$1").debug"
+      echo "dev.shravansunder.$1.debug"
       ;;
-    *)
-      # Cargo test and example artifacts end in "-<16 hex digits>"; keep the
-      # stable name. Bin targets have no hash and may contain "-".
-      local name
-      name="$(basename "$1")"
-      if [[ "${name}" =~ ^(.+)-[0-9a-f]{16}$ ]]; then
-        name="${BASH_REMATCH[1]}"
-      fi
-      echo "dev.shravansunder.test.${name}"
-      ;;
+    *) echo "dev.shravansunder.test.$1" ;;
   esac
+}
+
+debug_identifier_for() {
+  local name="${1##*/}"
+  # Strip the Cargo hash once, before decoding any underscores in the stem.
+  if [[ "$name" =~ ^(.+)-[0-9a-f]{16}$ ]]; then
+    echo "dev.shravansunder.test.${BASH_REMATCH[1]}"
+  else
+    program_identifier "$name"
+  fi
 }
 
 warn_unsigned() {
@@ -314,7 +315,7 @@ relink_bin_twins() {
 }
 
 audit_profile() {
-  local profile directory file name bin failed=0
+  local profile directory file name stem failed=0
   profile="$(cd "$1" && pwd)"
   sweep_listing="$(mktemp "${TMPDIR:-/tmp}/debug-signing-audit.XXXXXX")"
   for directory in "$profile" "$profile/deps" "$profile/examples"; do
@@ -326,16 +327,11 @@ audit_profile() {
   while IFS= read -r -d '' file; do
     if has_debug_identity "$file" "$(debug_identifier_for "$file")"; then continue; fi
     name="${file##*/}"
-    if [[ "${file%/*}" == "$profile/deps" && "$name" =~ ^(.+)-[0-9a-f]{16}$ ]]; then
-      for bin in "$profile"/*; do
-        [[ -f "$bin" && ! -L "$bin" && -x "$bin" ]] || continue
-        local stem="${bin##*/}"
-        if [[ "${name%-*}" == "${stem//-/_}" ]] &&
-           same_bin_contents "$file" "$bin" "$(file_size "$bin")" &&
-           has_debug_identity "$file" "$(debug_identifier_for "$bin")"; then
-          continue 2
-        fi
-      done
+    # Cargo retains earlier feature builds after replacing the profile bin.
+    # Check the bin identity encoded by the artifact name independently.
+    if [[ "${file%/*}" == "$profile/deps" && "$name" =~ ^([[:alnum:]_]+)-[0-9a-f]{16}$ ]]; then
+      stem="${BASH_REMATCH[1]}"
+      if has_debug_identity "$file" "$(program_identifier "${stem//_/-}")"; then continue; fi
     fi
     printf '%s\n' "$file" >&2
     failed=1
