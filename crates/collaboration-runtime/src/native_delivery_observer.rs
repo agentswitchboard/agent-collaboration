@@ -33,8 +33,16 @@ pub(crate) fn track_start(
         // Another reader already owns this turn.
         return;
     };
+    let rescan = (!schemas.supports_operation(codex_native_integration::NativeOperation::QueueAdd))
+        .then(|| holder.wake_rescan.clone());
     holder.host_tasks().spawn(async move {
-        observe(connection, &schemas, &thread, &turn, owner, retired).await;
+        if observe(connection, &schemas, &thread, &turn, owner, retired)
+            .await
+            .is_some()
+            && let Some(rescan) = rescan
+        {
+            rescan.notify_one();
+        }
     });
 }
 

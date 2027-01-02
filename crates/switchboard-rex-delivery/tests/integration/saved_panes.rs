@@ -141,6 +141,40 @@ async fn switched_off_rex_is_asked_nothing_and_the_chat_is_remembered() {
 }
 
 #[tokio::test]
+async fn live_terminal_status_retries_failed_load_and_checks_the_current_chat() {
+    use switchboard_rex_delivery::{
+        domain::OpenChat,
+        registrar::LiveTerminalPresence::{Absent, Live, Unknown},
+    };
+    let first = Rig::new(false).await;
+    first.fake.state().failure = Some("load");
+    let mut next = first.restarted(RexFallbackConfig {
+        enabled: true,
+        ..Default::default()
+    });
+    next.drive(0).await;
+    let services = &next.registrar.services;
+    let target = session(1);
+    assert_eq!(services.live_terminal_status(&target).await, Unknown);
+    next.fake.state().failure = None;
+    assert_eq!(services.live_terminal_status(&target).await, Live);
+    assert_eq!(services.live_terminal_status(&session(2)).await, Absent);
+    next.fake.state().failure = Some("ps");
+    assert_eq!(services.live_terminal_status(&target).await, Unknown);
+    next.fake.state().failure = Some("load");
+    for (open, expected) in [
+        (OpenChat::NoAnswer, Unknown),
+        (OpenChat::Is(session(2).session_id), Absent),
+        (OpenChat::Is(target.session_id.clone()), Live),
+    ] {
+        next.fake.state().open_chat = open;
+        assert_eq!(services.live_terminal_status(&target).await, expected);
+    }
+    next.fake.state().started = None;
+    assert_eq!(services.live_terminal_status(&target).await, Absent);
+}
+
+#[tokio::test]
 async fn router_foreground_and_router_spawned_helpers_never_bind_or_nudge_the_pane() {
     use switchboard_rex_delivery::domain::{
         RexInteractiveHarness as Harness, RexNudgeKind, RexUnavailableReason as Failure,

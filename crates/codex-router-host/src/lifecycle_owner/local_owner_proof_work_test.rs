@@ -154,6 +154,7 @@ impl OperatorDispatch {
                 reexecuting_ack,
             },
             OperatorRuntimeContext {
+                host_clock: self.clock.clone(),
                 rex_binding: None,
                 state: &mut self.state,
                 app_server: &mut app_server,
@@ -241,6 +242,7 @@ impl OperatorDispatch {
                 reexecuting_ack,
             },
             OperatorRuntimeContext {
+                host_clock: self.clock.clone(),
                 rex_binding: None,
                 state: &mut self.state,
                 app_server: &mut app_server,

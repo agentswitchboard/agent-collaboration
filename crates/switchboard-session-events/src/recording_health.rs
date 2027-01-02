@@ -10,7 +10,7 @@ use std::{
 use router_clock::ClockInstant;
 use switchboard_session_log::{SessionLogKey, SessionLogTrouble};
 
-/// Only the forced transaction and its busy retries count toward a file-wide stall.
+/// A file-wide stall includes the transaction, busy retries, reconciliation and live publication.
 pub const FORCE_STALL_ALLOWANCE: Duration = Duration::from_secs(3);
 /// While recording is behind because the file was busy, the writer checks this often, on the
 /// injected clock, whether a save could take the lock again; an idle Router recovers without

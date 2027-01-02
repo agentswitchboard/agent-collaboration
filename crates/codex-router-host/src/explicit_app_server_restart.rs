@@ -46,6 +46,7 @@ pub(crate) fn restart_app_server(
     current_child: Option<AppServerChild>,
     stop_intent: StopIntent,
     progress: mpsc::Sender<OperatorFrame>,
+    clock: Arc<dyn router_clock::RuntimeClock>,
 ) -> AppServerRestartFuture {
     Box::pin(async move {
         let timing = std::time::Instant::now();
@@ -165,6 +166,7 @@ pub(crate) fn restart_app_server(
                 config.app_server_socket(),
                 config.deadlines().app_server_start(),
                 config.deadlines().remote_control(),
+                clock.as_ref(),
             )
             .await
         {
@@ -224,7 +226,15 @@ mod tests {
         let stop_intent = StopIntent::default();
         stop_intent.request();
         let (progress, _received) = tokio::sync::mpsc::channel(4);
-        let completion = restart_app_server(config, launch_plan, None, stop_intent, progress).await;
+        let completion = restart_app_server(
+            config,
+            launch_plan,
+            None,
+            stop_intent,
+            progress,
+            Arc::new(router_clock::ManualClock::new(chrono::DateTime::UNIX_EPOCH)),
+        )
+        .await;
         if completion.child.is_some() || completion.succeeded {
             return Err("stop intent spawned an app-server replacement".into());
         }

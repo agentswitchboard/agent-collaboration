@@ -54,6 +54,10 @@ pub type WakeDeliveryFuture<'call> = Pin<
 >;
 
 pub trait WakeDeliveryPort: Send + Sync {
+    /// A native turn ended on a backend that cannot queue while busy.
+    fn wake_rescan(&self) -> Option<Arc<tokio::sync::Notify>> {
+        None
+    }
     /// Resolve the address to exactly one current session before submitting the wake.
     /// A present generation guard must match that session's active Central registration.
     /// A known mismatch is `UnknownSession`; a temporarily unavailable lookup can defer.

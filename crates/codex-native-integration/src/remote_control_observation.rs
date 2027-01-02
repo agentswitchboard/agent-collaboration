@@ -44,8 +44,21 @@ pub enum RemoteControlObservation {
     },
 }
 
+impl RemoteControlObservation {
+    /// Upstream display name, including while the relay is unavailable.
+    #[must_use]
+    pub fn server_name(&self) -> &str {
+        match self {
+            Self::Connected { server_name, .. }
+            | Self::Connecting { server_name, .. }
+            | Self::Errored { server_name, .. }
+            | Self::Disabled { server_name, .. } => server_name,
+        }
+    }
+}
+
 pub(crate) async fn observe(
-    exchange: &mut InitializedControlExchange,
+    exchange: &mut InitializedControlExchange<'_>,
     remote_control_wait: Duration,
 ) -> Result<RemoteControlObservation, CodexProtocolError> {
     exchange
@@ -71,11 +84,11 @@ pub(crate) async fn observe(
 }
 
 async fn wait_for_remote_status_change(
-    exchange: &mut InitializedControlExchange,
+    exchange: &mut InitializedControlExchange<'_>,
     initial: RemoteStatus,
     remote_control_wait: Duration,
 ) -> Result<RemoteControlObservation, CodexProtocolError> {
-    let changed = tokio::time::timeout(remote_control_wait, async {
+    let changed = router_clock::timeout(exchange.clock, remote_control_wait, async {
         loop {
             let value = exchange
                 .read_json(CONTROL_RESPONSE_TIMEOUT, "Remote Control status change")
