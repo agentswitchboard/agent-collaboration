@@ -23,6 +23,7 @@ struct WorkspaceCreatePlan {
     pub result: OrganizationAdminResult,
     pub statements: Vec<GuardedStatement>,
     pub operation: RequestId,
+    pub changed: bool,
 }
 
 /// The person link admits its person and reserves its floor guards under the owning organization turn.
@@ -53,9 +54,14 @@ pub(crate) async fn apply_workspace_create<H: CentralStore, S: WorkspaceStores>(
             statements,
             alarm: AlarmUpdate::Unchanged,
         })
-        .await?
+        .await
     {
-        BatchOutcome::Applied { .. } => {
+        Ok(BatchOutcome::Applied { .. }) => {
+            if created.changed {
+                runtime
+                    .live_changes
+                    .mark_committed(central_link_protocol::LiveTopic::Workspaces);
+            }
             #[cfg(feature = "test-support")]
             if runtime.execution.take_lost_reply(&created.operation) {
                 return Err(StoreFailure::AnswerLost);
@@ -64,10 +70,19 @@ pub(crate) async fn apply_workspace_create<H: CentralStore, S: WorkspaceStores>(
             let _operation = created.operation;
             Ok(created.result)
         }
-        BatchOutcome::StatementRejected { .. } => Err(StoreFailure::Unavailable),
-        BatchOutcome::GuardFailed { .. } | BatchOutcome::ConstraintViolated { .. } => {
+        Err(StoreFailure::AnswerLost) => {
+            if created.changed {
+                runtime
+                    .live_changes
+                    .mark_committed(central_link_protocol::LiveTopic::Workspaces);
+            }
+            Err(StoreFailure::AnswerLost)
+        }
+        Ok(BatchOutcome::StatementRejected { .. }) => Err(StoreFailure::Unavailable),
+        Ok(BatchOutcome::GuardFailed { .. } | BatchOutcome::ConstraintViolated { .. }) => {
             Ok(refused(AdminRefusal::Conflict))
         }
+        Err(error) => Err(error),
     }
 }
 
@@ -145,6 +160,7 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
                 result,
                 statements: vec![],
                 operation,
+                changed: false,
             });
         }
         let name: ResourceName = request
@@ -160,8 +176,8 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
             .map_err(|_| corrupt("workspace.description"))?;
         let mut statements = actor.statements;
         let directory = CentralWorkspaceDirectory::new(self.execution.statement_host());
-        let result = if directory.read_by_name(&name).await?.is_some() {
-            refused(AdminRefusal::NameInUse)
+        let (result, changed) = if directory.read_by_name(&name).await?.is_some() {
+            (refused(AdminRefusal::NameInUse), false)
         } else {
             let workspace_id: WorkspaceId = request
                 .operation_id
@@ -194,14 +210,17 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
                     .try_into()
                     .map_err(|_| corrupt("signin_change_records.created_at"))?,
             })?);
-            OrganizationAdminResult::Applied {
-                workspace: directory.workspace_view(DirectoryWorkspace {
-                    workspace_id,
-                    name,
-                    description,
-                    state: WorkspaceState::Active,
-                })?,
-            }
+            (
+                OrganizationAdminResult::Applied {
+                    workspace: directory.workspace_view(DirectoryWorkspace {
+                        workspace_id,
+                        name,
+                        description,
+                        state: WorkspaceState::Active,
+                    })?,
+                },
+                true,
+            )
         };
         statements.extend(fleet_request_log::retain_organization_request(
             &operation,
@@ -215,6 +234,7 @@ impl<H: CentralStore, S: WorkspaceStores> WorkspaceRuntime<H, S> {
             result,
             statements,
             operation,
+            changed,
         })
     }
 }

@@ -1,5 +1,8 @@
 //! Real person and machine links, shared by the native and Worker integration suites.
+pub mod boards_inbox_workspaces;
+pub mod membership_inbox_visibility;
 pub mod session_expiry;
+mod workspaces_governance;
 
 use super::super::{NOW_SECONDS, fresh_request_id, machine_token};
 use super::{
@@ -271,8 +274,8 @@ pub async fn subscribed_tabs(host: &impl PersonLinkEdgeHost) -> Result<Vec<WebSo
         let mut socket = web(host, true, 7200).await?;
         subscribe(
             &mut socket,
-            &["approvals", "machines"],
-            &["approvals", "machines"],
+            &["approvals", "machines", "boards", "inbox", "workspaces"],
+            &["approvals", "machines", "boards", "inbox", "workspaces"],
         )
         .await?;
         expect_pong(&mut socket).await?;

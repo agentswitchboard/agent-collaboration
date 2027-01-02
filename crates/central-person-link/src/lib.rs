@@ -7,10 +7,12 @@ mod board_dispatch;
 use board_dispatch::board;
 mod connection_registry;
 mod gateway_policy;
+mod live_topics;
 mod person_board_call;
 mod person_frame;
 pub use connection_registry::{PersonConnectionRegistry, RegisteredPersonConnection};
 use gateway_policy::{gateway_permits, mcp_person, refusal, refuse_request, reply};
+pub use live_topics::granted_live_topics;
 pub use person_board_call::PersonBoardCall;
 pub use person_frame::PersonFrame;
 
@@ -20,9 +22,8 @@ mod connection_lifetime;
 pub use connection_lifetime::{PersonConnectionState, PersonRevision};
 
 use central_link_protocol::{
-    CentralCall, DataFrame, FrameDirection, LinkCallRefusal, LinkFrame, LiveTopic, LiveTopicSet,
-    ProtocolError, RequestRefusal, RequestStatusAnswer, TokenRenewalRefusal, TokenRenewalResult,
-    decode_text,
+    CentralCall, DataFrame, FrameDirection, LinkCallRefusal, LinkFrame, ProtocolError,
+    RequestRefusal, RequestStatusAnswer, TokenRenewalRefusal, TokenRenewalResult, decode_text,
     mcp_control_plane_rpc::McpPersonOp,
     ticket_authority_feed::{TicketAuthorityRefusal, TicketAuthorityRefused},
 };
@@ -30,22 +31,6 @@ use fleet_rpc::Envelope;
 use fleet_signin::approval_person_commands::{
     ApprovalDecideRequest, ApprovalListRequest, ApprovalPersonOperation, ApprovalReadRequest,
 };
-
-pub fn granted_live_topics(
-    connection: &PersonSocketAttachment,
-    topics: Vec<LiveTopic>,
-) -> LiveTopicSet {
-    topics
-        .into_iter()
-        .filter(|topic| {
-            connection.client_type() == PersonClientType::Web
-                && match topic {
-                    LiveTopic::Approvals => connection.client_type().allows_approval(),
-                    LiveTopic::Machines => connection.permits(FleetPermission::ViewOrganization),
-                }
-        })
-        .collect()
-}
 
 /// The close reason for a frame central will not serve.
 pub const UNSUPPORTED_PERSON_FRAME: &str = "unsupported person frame";

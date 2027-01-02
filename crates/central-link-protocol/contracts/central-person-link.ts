@@ -602,7 +602,7 @@ export type ListWorkspaceThreads_Serialize = {
 	limit: PersonBoardPageLimit,
 };
 
-export type LiveTopic = "approvals" | "machines";
+export type LiveTopic = "approvals" | "machines" | "boards" | "inbox" | "workspaces";
 
 export type Location = Location_Serialize | Location_Deserialize;
 
