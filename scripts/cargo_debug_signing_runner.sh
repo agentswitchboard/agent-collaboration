@@ -20,6 +20,7 @@
 # such as the debug Router a debug-host binary launches, or a debug Host
 # (board-debug-runtime and the other codex-router-debug-hosts binaries) another process starts.
 #
+# Use --audit-unsigned <profile-dir> to report invalid signatures without signing.
 # Tests also launch bin targets directly (env!("CARGO_BIN_EXE_<name>"), often
 # from a copy), bypassing the runner. So before running any executable the
 # runner also signs every executable at the top of its profile directory
@@ -37,7 +38,7 @@ set -euo pipefail
 exec 9>&-
 
 if [[ "$(uname -s)" != Darwin ]]; then
-  if [[ "${1:-}" == --sign-only ]]; then
+  if [[ "${1:-}" == --sign-only || "${1:-}" == --audit-unsigned ]]; then
     exit 0
   fi
   exec "$@"
@@ -53,6 +54,12 @@ lock_profile() {
   if [[ -x "$lockf" ]] && { exec 9>>"$1/.debug-signing-lock"; } 2>/dev/null; then
     if "$lockf" 9; then
       profile_locked=true
+      local leftover
+      if [[ -d "$1/deps" && ! -L "$1/deps" ]]; then
+        for leftover in "$1/deps/"*.signing.?????? "$1/deps/"*.signing.??????.cstemp; do
+          if [[ -f "$leftover" && ! -L "$leftover" ]]; then rm -f -- "$leftover"; fi
+        done
+      fi
     else
       exec 9>&-
     fi
@@ -68,6 +75,8 @@ unlock_profile() {
 
 # The EXIT trap also runs after a refusal deep inside a sweep. Keep the
 # paths here so the trap still knows which files belong to this launch.
+twin_copy=""
+unsigned_snapshot=""
 signed_copy=""
 sweep_listing=""
 sweep_verified=""
@@ -78,8 +87,17 @@ remove_private_copy() {
   fi
 }
 
+remove_unsigned_snapshot() {
+  if [[ -n "$unsigned_snapshot" ]]; then
+    rm -f -- "$unsigned_snapshot"
+    unsigned_snapshot=""
+  fi
+}
+
 cleanup_signing_files() {
+  remove_unsigned_snapshot
   remove_private_copy
+  if [[ -n "$twin_copy" ]]; then rm -f -- "$twin_copy"; fi
   if [[ -n "$sweep_listing" ]]; then rm -f -- "$sweep_listing"; fi
   if [[ -n "$sweep_verified" ]]; then rm -f -- "$sweep_verified"; fi
 }
@@ -89,22 +107,23 @@ trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-debug_identifier_for() {
-  case "$(basename "$1")" in
+program_identifier() {
+  case "$1" in
     codex-router | agent-collaboration | agent-sessions | board-debug-runtime)
-      echo "dev.shravansunder.$(basename "$1").debug"
+      echo "dev.shravansunder.$1.debug"
       ;;
-    *)
-      # Cargo test and example artifacts end in "-<16 hex digits>"; keep the
-      # stable name. Bin targets have no hash and may contain "-".
-      local name
-      name="$(basename "$1")"
-      if [[ "${name}" =~ ^(.+)-[0-9a-f]{16}$ ]]; then
-        name="${BASH_REMATCH[1]}"
-      fi
-      echo "dev.shravansunder.test.${name}"
-      ;;
+    *) echo "dev.shravansunder.test.$1" ;;
   esac
+}
+
+debug_identifier_for() {
+  local name="${1##*/}"
+  # Strip the Cargo hash once, before decoding any underscores in the stem.
+  if [[ "$name" =~ ^(.+)-[0-9a-f]{16}$ ]]; then
+    echo "dev.shravansunder.test.${BASH_REMATCH[1]}"
+  else
+    program_identifier "$name"
+  fi
 }
 
 warn_unsigned() {
@@ -152,7 +171,7 @@ prepare_signed_copy() {
   if [[ "$profile_locked" == true ]]; then
     local leftover
     for leftover in "${executable}".signing.?????? "${executable}".signing.??????.cstemp; do
-      if [[ -f "$leftover" && ! -L "$leftover" ]]; then
+      if [[ "$leftover" != "$unsigned_snapshot" && -f "$leftover" && ! -L "$leftover" ]]; then
         rm -f -- "$leftover"
       fi
     done
@@ -177,6 +196,7 @@ prepare_signed_copy() {
   # cp clones where supported and otherwise copies the bytes. A failure
   # leaves the original in place. Only GitHub Actions may run it unsigned.
   if ! signed_copy="$(mktemp "${executable}.signing.XXXXXX")"; then
+    program_exists "$executable" "$requested" || return 0
     warn_unsigned "${executable}" "could not create a private copy"
     return 0
   fi
@@ -220,6 +240,116 @@ file_identity() {
   fi
 }
 
+file_size() {
+  if stat --version > /dev/null 2>&1; then
+    stat -L -c '%s' "$1"
+  else
+    stat -L -f '%z' "$1"
+  fi
+}
+
+# Cargo can copy the executable instead of hard-linking it. A test harness
+# can share its stem and size, so compare the entire file before signing.
+same_bin_contents() {
+  local candidate_size
+  if [[ "$1" -ef "$2" ]]; then return 0; fi
+  candidate_size="$(file_size "$1" 2>/dev/null)" || return 1
+  [[ "$candidate_size" == "$3" ]] && cmp -s "$1" "$2"
+}
+
+collect_bin_twins() {
+  local executable="$1" name="${1##*/}" directory candidate
+  directory="$(cd "$(dirname "$executable")" && pwd)"
+  [[ "$profile_locked" == true && -d "$directory/deps" && ! -L "$directory/deps" ]] || return 0
+  case "${directory##*/}" in deps | examples) return 0 ;; esac
+  local exec_size candidate_identity
+  exec_size="$(file_size "$executable" 2>/dev/null)" || return 0
+  for candidate in "$directory/deps/${name//-/_}"-*; do
+    [[ -f "$candidate" && -x "$candidate" && ! -L "$candidate" ]] || continue
+    [[ "${candidate%-*}" == "$directory/deps/${name//-/_}" ]] || continue
+    [[ "${candidate##*-}" =~ ^[0-9a-f]{16}$ ]] || continue
+    candidate_identity="$(file_identity "$candidate" 2>/dev/null)" || continue
+    same_bin_contents "$candidate" "$executable" "$exec_size" || continue
+    if [[ "$candidate" -ef "$executable" && -z "$unsigned_snapshot" ]]; then
+      if ! unsigned_snapshot="$(mktemp "$executable.signing.XXXXXX" 2>/dev/null)" ||
+         ! cp -cp "$executable" "$unsigned_snapshot" 2>/dev/null; then
+        remove_unsigned_snapshot
+        program_exists "$executable" "$requested" || return 0
+        warn_unsigned "$executable" "could not snapshot the hard-linked build"
+        return 0
+      fi
+    fi
+    twins+=("$candidate" "$candidate_identity")
+  done
+}
+
+sync_bin_twins() {
+  local executable="$1" old_inode="$2" expected_exec_identity="$3" twin
+  shift 3
+  local expected_twin_identity current_identity
+  while (( $# )); do
+    twin="$1"
+    expected_twin_identity="$2"
+    shift 2
+    # Replacing the top-level name changes ctime on its old hard links.
+    # Only refresh that timestamp after proving the inode and bytes survived.
+    if [[ "${expected_twin_identity%%:*}" == "$old_inode" ]]; then
+      current_identity="$(file_identity "$twin" 2>/dev/null)" || continue
+      [[ "${current_identity%%:*}" == "$old_inode" && ! -L "$twin" ]] || continue
+      cmp -s "$unsigned_snapshot" "$twin" || continue
+      expected_twin_identity="$current_identity"
+    fi
+    # Clone into a private file. A running program must never share an
+    # inode with an executable that Cargo can replace independently.
+    if [[ "$(file_identity "$executable" 2>/dev/null)" != "$expected_exec_identity" ]]; then return 0; fi
+    if ! twin_copy="$(mktemp "$twin.signing.XXXXXX" 2>/dev/null)" ||
+       ! cp -cp "$executable" "$twin_copy" 2>/dev/null; then
+      if [[ -n "$twin_copy" ]]; then rm -f -- "$twin_copy"; twin_copy=""; fi
+      if [[ "$(file_identity "$executable" 2>/dev/null)" != "$expected_exec_identity" ]]; then return 0; fi
+      [[ -f "$twin" ]] || continue
+      warn_unsigned "$twin" "could not clone the signed executable"
+      continue
+    fi
+    # Cargo does not take .debug-signing-lock. A rebuild can still land
+    # between the final identity checks and the atomic rename.
+    if [[ "$(file_identity "$executable" 2>/dev/null)" == "$expected_exec_identity" &&
+          ! -L "$twin" && "$(file_identity "$twin" 2>/dev/null)" == "$expected_twin_identity" ]]; then
+      if ! mv -f "$twin_copy" "$twin" 2>/dev/null; then
+        rm -f -- "$twin_copy"
+        if [[ -f "$twin" && -f "$executable" ]]; then warn_unsigned "$twin" "could not install the signed clone"; fi
+      fi
+    else
+      rm -f -- "$twin_copy"
+    fi
+    twin_copy=""
+  done
+}
+
+audit_profile() {
+  local profile directory file name stem failed=0
+  profile="$(cd "$1" && pwd)"
+  sweep_listing="$(mktemp "${TMPDIR:-/tmp}/debug-signing-audit.XXXXXX")"
+  for directory in "$profile" "$profile/deps" "$profile/examples"; do
+    [[ -d "$directory" ]] || continue
+    find "$directory" -maxdepth 1 -type f -perm -u+x ! -name '*.dylib' \
+      ! -name '*.d' ! -name '*.rlib' ! -name '*.rmeta' ! -name '*.o' \
+      ! -name '*.a' ! -name '*.so' ! -name '*.signing.*' -print0 >> "$sweep_listing"
+  done
+  while IFS= read -r -d '' file; do
+    if has_debug_identity "$file" "$(debug_identifier_for "$file")"; then continue; fi
+    name="${file##*/}"
+    # Cargo retains earlier feature builds after replacing the profile bin.
+    # Check the bin identity encoded by the artifact name independently.
+    if [[ "${file%/*}" == "$profile/deps" && "$name" =~ ^([[:alnum:]_]+)-[0-9a-f]{16}$ ]]; then
+      stem="${BASH_REMATCH[1]}"
+      if has_debug_identity "$file" "$(program_identifier "${stem//_/-}")"; then continue; fi
+    fi
+    printf '%s\n' "$file" >&2
+    failed=1
+  done < "$sweep_listing"
+  return "$failed"
+}
+
 # Set the caller's variable on success. Return false only for a missing
 # neighbor. Keep refusals in the runner even when checking the cache.
 read_program_identity() {
@@ -236,11 +366,18 @@ read_program_identity() {
 sign_with_debug_identity() {
   local executable="$1" debug_identifier="$2" requested="$3"
   local identity current attempt signing_output signature_valid
+  # collect_bin_twins fills this per-attempt array via Bash dynamic scope.
+  local -a twins
+  local old_inode
   for ((attempt=1; attempt<=3; attempt++)); do
     read_program_identity identity "$executable" "$requested" || return 0
+    remove_unsigned_snapshot
+    twins=()
     signature_valid=true
     if ! has_debug_identity "$executable" "$debug_identifier"; then
       program_exists "$executable" "$requested" || return 0
+      old_inode="${identity%%:*}"
+      collect_bin_twins "$executable"
       prepare_signed_copy "$executable" "$debug_identifier" "$requested"
       # A missing neighbor or a CI warning leaves no verified entry.
       if [[ -z "$signed_copy" ]]; then return 0; fi
@@ -273,6 +410,12 @@ sign_with_debug_identity() {
     if [[ "$signature_valid" == false ]]; then
       warn_unsigned "$executable" "installed program failed signature verification"
       return 0
+    fi
+    if (( ${#twins[@]} )); then
+      sync_bin_twins "$executable" "$old_inode" "$identity" "${twins[@]}"
+      remove_unsigned_snapshot
+      read_program_identity current "$executable" "$requested" || return 0
+      if [[ "$identity" != "$current" ]]; then continue; fi
     fi
     if [[ -n "$sweep_verified" ]]; then
       printf 'runtime-hard-kill:%s %s\n' "$identity" "$executable" >> "$sweep_verified"
@@ -370,12 +513,19 @@ sign_profile_bins() {
   sweep_verified=""
 }
 
+if [[ "${1:-}" == "--audit-unsigned" ]]; then
+  [[ $# == 2 && -d "$2" ]] || { echo 'usage: --audit-unsigned <profile-dir>' >&2; exit 1; }
+  audit_profile "$2"
+  exit 0
+fi
+
 if [[ "${1:-}" == "--sign-only" ]]; then
   shift
   for executable in "$@"; do
     program_exists "$executable"
     lock_profile "$(profile_directory_for "$executable")"
     sign_with_debug_identity "$executable" "$(debug_identifier_for "$executable")" "$executable"
+    remove_unsigned_snapshot
     unlock_profile
   done
   exit 0

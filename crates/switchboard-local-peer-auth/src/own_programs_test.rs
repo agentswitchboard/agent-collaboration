@@ -120,3 +120,13 @@ fn non_macos_uses_same_user_policy_and_names_it() {
     assert!(policy.is_same_user_only());
     assert_eq!(policy.policy_summary(), "same user, as today");
 }
+
+#[cfg(all(target_os = "macos", debug_assertions))]
+#[test]
+fn only_github_actions_allows_a_mismatched_debug_identity() {
+    let program = OwnProgram::Router;
+    program.require_signed_debug_self(true).unwrap();
+    let refusal = program.require_signed_debug_self(false).unwrap_err();
+    assert!(refusal.contains("scripts/cargo_debug_signing_runner.sh --sign-only"));
+    assert!(refusal.contains(program.debug_identifier()));
+}

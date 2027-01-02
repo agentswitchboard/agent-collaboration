@@ -533,7 +533,8 @@ const LAYER_POLICY: [(&str, &[&str]); 85] = [
             "collaboration-contracts",
             "collaboration-runtime",
             "collaboration-service",
-            // Its binaries install the post-quantum TLS provider first.
+            // On macOS, debug startup verifies its own signature before TLS setup.
+            "switchboard-local-peer-auth",
             "switchboard-outbound-tls",
             // Its binary makes the clock that bounds the Rex pane announcement.
             "router-clock",
@@ -651,7 +652,8 @@ const LAYER_POLICY: [(&str, &[&str]); 85] = [
             "codex-router-selection",
             "collaboration-runtime",
             "collaboration-service",
-            // Every entry installs the post-quantum TLS provider first.
+            // On macOS, debug startup verifies its own signature before TLS setup.
+            "switchboard-local-peer-auth",
             "switchboard-outbound-tls",
         ],
     ),

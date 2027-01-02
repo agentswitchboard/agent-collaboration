@@ -15,6 +15,8 @@ unsafe extern "C" {
     static kSecCodeInfoEntitlements: Ref;
     static kSecCodeInfoEntitlementsDict: Ref;
     static kSecCodeInfoPList: Ref;
+    #[cfg(any(debug_assertions, test))]
+    fn SecCodeCopySelf(flags: u32, out: Output) -> i32;
     fn SecCodeCopyGuestWithAttributes(host: Ref, attrs: Ref, flags: u32, out: Output) -> i32;
     fn SecCodeCheckValidityWithErrors(code: Ref, flags: u32, req: Ref, error: Output) -> i32;
     fn SecStaticCodeCreateWithPath(url: Ref, flags: u32, out: Output) -> i32;
@@ -106,6 +108,20 @@ fn requirement(id: &str, team: &str) -> Check<Owned> {
     #[expect(unsafe_code, reason = "text held through Security.framework Create")]
     unsafe {
         copied(|out| SecRequirementCreateWithString(text.0, 0, out))
+    }
+}
+
+#[cfg(debug_assertions)]
+pub fn verify_current_process(rule: &PeerPolicy<'_>) -> Check<Hash> {
+    let req = requirement(rule.identifier, rule.team_id)?;
+    #[expect(
+        unsafe_code,
+        reason = "Self code and requirement held through live validation"
+    )]
+    unsafe {
+        let code = copied(|out| SecCodeCopySelf(0, out))?;
+        require(SecCodeCheckValidityWithErrors(code.0, 0, req.0, null_mut()) == 0)?;
+        signing_identity(&code, true, rule)
     }
 }
 
