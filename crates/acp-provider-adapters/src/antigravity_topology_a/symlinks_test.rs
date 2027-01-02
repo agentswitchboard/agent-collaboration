@@ -1,5 +1,53 @@
 use super::*;
 #[test]
+fn agy_skills_links_preserve_legacy_and_reject_foreign_targets() {
+    use crate::antigravity_profile_adapter::prepare_profile_for_launch;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let home = root.join("home");
+    let data = home.join(".gemini/antigravity-cli");
+    let shared = root.join("shared");
+    let config = root.join("config/skills");
+    create_tree(&config).unwrap();
+    create_tree(&data.join("conversations")).unwrap();
+    fs::write(data.join("conversations/chat"), "keep").unwrap();
+    symlink(&config, data.join("skills")).unwrap();
+    let launch = || prepare_profile_for_launch(&root, &home, Some(&shared));
+    assert!(matches!(
+        ensure_profile_topology_a_symlinks(&home, &shared),
+        Err(Error::UnmigratedExistingData { .. })
+    ));
+    launch().unwrap();
+    assert!(!shared.exists());
+    create_tree(&shared.join("skills")).unwrap();
+    fs::write(shared.join("skills/existing"), "different").unwrap();
+    assert!(launch().is_err());
+    fs::remove_file(shared.join("skills/existing")).unwrap();
+    launch().unwrap();
+    fs::remove_dir(shared.join("skills")).unwrap();
+    symlink(&config, shared.join("skills")).unwrap();
+    let fresh = root.join("fresh");
+    prepare_profile_for_launch(&root, &fresh, Some(&shared)).unwrap();
+    assert_eq!(
+        fresh
+            .join(".gemini/antigravity-cli/skills")
+            .canonicalize()
+            .unwrap(),
+        config
+    );
+    fs::remove_file(shared.join("skills")).unwrap();
+    symlink(&root, shared.join("skills")).unwrap();
+    assert!(prepare_profile_for_launch(&root, &fresh, Some(&shared)).is_err());
+    fs::remove_file(shared.join("skills")).unwrap();
+    fs::remove_file(data.join("skills")).unwrap();
+    symlink(&root, data.join("skills")).unwrap();
+    assert!(launch().is_err());
+    fs::remove_file(data.join("skills")).unwrap();
+    fs::rename(data.join("conversations"), data.join("saved")).unwrap();
+    symlink(&root, data.join("conversations")).unwrap();
+    assert!(launch().is_err());
+}
+#[test]
 fn provision_only_after_full_inspection() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().join("home");

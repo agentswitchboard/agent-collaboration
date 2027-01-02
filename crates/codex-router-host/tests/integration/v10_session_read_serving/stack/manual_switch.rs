@@ -103,6 +103,44 @@ async fn boot(stack: &mut V10Stack, shared: bool) -> String {
     ticket
 }
 
+#[tokio::test]
+async fn manual_switch_boot_accepts_agy_relocated_skills() {
+    use std::os::unix::fs::symlink;
+    let (mut stack, _, [(_, first), (_, second)]) = Box::pin(start(false)).await;
+    chat(&stack, 701, "before relocation").await;
+    stack.stop().await;
+    let config = stack.work_directory().join("config/skills");
+    let shared = stack.work_directory().join("shared");
+    fs::create_dir_all(&config).unwrap();
+    fs::create_dir_all(&shared).unwrap();
+    symlink(&config, first.join(".gemini/antigravity-cli/skills")).unwrap();
+    symlink(&config, shared.join("skills")).unwrap();
+    for home in [&first, &second] {
+        fs::remove_file(home.join("starts")).unwrap();
+    }
+    Box::pin(boot(&mut stack, true)).await;
+    for home in [&first, &second] {
+        assert!(home.join("starts").is_file());
+        assert_eq!(
+            home.join(".gemini/antigravity-cli/skills")
+                .canonicalize()
+                .unwrap(),
+            config.canonicalize().unwrap()
+        );
+    }
+    assert!(
+        !first
+            .join(".gemini/antigravity-cli/conversations")
+            .is_symlink()
+    );
+    assert!(
+        second
+            .join(".gemini/antigravity-cli/conversations")
+            .is_symlink()
+    );
+    chat(&stack, 703, "after relocation").await;
+    stack.stop().await;
+}
 async fn chat(stack: &V10Stack, n: u32, text: &str) -> SessionRef {
     let target = create_for_endpoint(
         &stack.supervisor(),

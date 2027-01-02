@@ -49,6 +49,51 @@ pub(super) fn roots(home: &Path, shared: &Path) -> Result<(PathBuf, PathBuf), Er
     }
     Ok((source, target))
 }
+// agy can move either side of this one entry into its sibling config directory.
+pub(super) fn skills_destination(source: &Path, shared: &Path) -> Result<PathBuf, Error> {
+    let dest = shared.join("skills");
+    let src = source.join("skills");
+    let shared_meta = metadata(&dest)?;
+    let config = shared
+        .parent()
+        .ok_or_else(|| Error::UnsafeEntry(shared.into()))?
+        .join("config/skills");
+    let config = if metadata(&config)?.is_some_and(|m| m.is_dir()) {
+        Some(canonical_destination(&config)?)
+    } else {
+        None
+    };
+    let source_link = metadata(&src)?.is_some_and(|m| m.is_symlink());
+    let effective = match shared_meta {
+        Some(m) if m.is_dir() => dest.clone(),
+        Some(m) if m.is_symlink() => config
+            .clone()
+            .filter(|expected| dest.canonicalize().is_ok_and(|p| p == *expected))
+            .ok_or_else(|| Error::UnsafeEntry(dest.clone()))?,
+        Some(_) => return Err(Error::UnsafeEntry(dest)),
+        None => config.clone().unwrap_or_else(|| dest.clone()),
+    };
+    let mut selected = effective;
+    if source_link {
+        let actual = src
+            .canonicalize()
+            .map_err(|_| Error::ConflictingSymlink { path: src.clone() })?;
+        if actual != selected {
+            if Some(&actual) == config.as_ref()
+                && selected == dest
+                && fs::read_dir(&dest)?.next().transpose()?.is_none()
+            {
+                selected = actual;
+            } else {
+                return Err(Error::ConflictingSymlink { path: src });
+            }
+        }
+    }
+    if selected.starts_with(source) || source.starts_with(&selected) {
+        return Err(Error::UnsafeEntry(selected));
+    }
+    Ok(selected)
+}
 pub(super) fn matching(path: &Path, target: &Path) -> Result<(), Error> {
     if fs::read_link(path)? == target || path.canonicalize().is_ok_and(|p| p == target) {
         Ok(())
@@ -81,6 +126,7 @@ pub fn ensure_profile_topology_a_symlinks(
     shared: &Path,
 ) -> Result<TopologyASymlinkReport, Error> {
     let (source, target) = roots(home, shared)?;
+    let skills = skills_destination(&source, &target)?;
     let mut report = TopologyASymlinkReport::default();
     let mut entries = vec![];
     let mut changes = vec![];
@@ -90,7 +136,7 @@ pub fn ensure_profile_topology_a_symlinks(
         match metadata(&path)? {
             None => changes.push((path, dest, None)),
             Some(m) if m.is_symlink() => {
-                matching(&path, &dest)?;
+                matching(&path, if name == "skills" { &skills } else { &dest })?;
                 report.already_linked += 1;
             }
             Some(m)
@@ -113,7 +159,20 @@ pub fn ensure_profile_topology_a_symlinks(
     create_tree(&source)?;
     ensure_target(&target, false)?;
     for name in TOPOLOGY_A_SHARED_ENTRIES {
-        ensure_target(&target.join(name), name == HISTORY)?;
+        let path = target.join(name);
+        if name == "skills" && skills != path {
+            if metadata(&path)?.is_some_and(|m| m.is_dir()) {
+                fs::remove_dir(&path)?;
+            }
+            if metadata(&path)?.is_none() {
+                symlink(&skills, &path)?;
+            }
+            if path.canonicalize()? != skills {
+                return Err(Error::UnsafeEntry(path));
+            }
+        } else {
+            ensure_target(&path, name == HISTORY)?;
+        }
     }
     let mut linked = Vec::new();
     let mut removed = Vec::new();

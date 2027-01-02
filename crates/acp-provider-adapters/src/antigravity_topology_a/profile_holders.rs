@@ -73,6 +73,8 @@ fn scan(mut visit: impl FnMut(u32, &str, &Path)) -> io::Result<()> {
         .parse::<u32>()
         .map_err(io::Error::other)?;
     let output = Command::new("/usr/sbin/lsof")
+        .env_remove("LC_ALL")
+        .env("LC_CTYPE", "UTF-8")
         .args(["-nP", "-w", "-u", &uid.to_string(), "-F", "pcn0"])
         .output()?;
     if !id.status.success() || !output.status.success() || !output.stderr.is_empty() {

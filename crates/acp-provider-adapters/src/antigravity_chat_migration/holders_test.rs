@@ -46,7 +46,20 @@ async fn only_the_managed_single_chat_worker_can_be_stopped() {
         fs::write(file, []).expect("db");
     }
     let clock = ManualClock::new(chrono::DateTime::UNIX_EPOCH);
-    for (managed, shared) in [(false, false), (true, true), (true, false)] {
+    let alias = root.path().join("profile/conversations");
+    fs::create_dir(root.path().join("profile")).unwrap();
+    symlink(&dir, &alias).unwrap();
+    for (managed, shared, linked) in [
+        (false, false, false),
+        (true, true, false),
+        (true, false, false),
+        (true, false, true),
+    ] {
+        let db = if linked {
+            alias.join("chat.db")
+        } else {
+            dir.join("chat.db")
+        };
         // Keep stdin open and hold the chat descriptors until the child exits.
         let mut child = Command::new("/bin/zsh")
             .args([

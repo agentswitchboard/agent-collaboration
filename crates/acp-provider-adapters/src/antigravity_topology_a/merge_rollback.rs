@@ -5,8 +5,9 @@ use super::{
 };
 use merge::{MergeFaultHook, Step};
 use merge_plan::{Action, digest};
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 enum Undo {
+    EmptySkills(PathBuf, fs::Permissions),
     Link(PathBuf, PathBuf),
     Moved(PathBuf, PathBuf),
     Directory(PathBuf),
@@ -34,6 +35,10 @@ impl RollbackTracker {
     fn rollback(self, report: &MergeReport) -> Result<()> {
         for undo in self.0.into_iter().rev() {
             match undo {
+                Undo::EmptySkills(path, permissions) => {
+                    fs::DirBuilder::new().mode(0o700).create(&path)?;
+                    fs::set_permissions(path, permissions)?;
+                }
                 Undo::Link(path, to) => {
                     if fs::read_link(&path)? != to {
                         return Err(MergeError::Changed(path));
@@ -65,13 +70,16 @@ impl RollbackTracker {
     }
 }
 fn verify(report: &MergeReport, rel: &Path, path: &Path) -> Result<()> {
-    if report.files.get(rel) != Some(&digest(path)?) {
+    if report.files.get(rel) != Some(&digest(path)?)
+        || fs::symlink_metadata(path)?.mode() & 0o7777 != report.plan.output_mode(rel)?
+    {
         return Err(MergeError::Changed(path.into()));
     }
     Ok(())
 }
 fn copy_verified(report: &MergeReport, rel: &Path, path: &Path, file: &mut fs::File) -> Result<()> {
     io::copy(&mut fs::File::open(report.backup_dir.join(rel))?, file)?;
+    file.set_permissions(fs::Permissions::from_mode(report.plan.output_mode(rel)?))?;
     file.sync_all()?;
     verify(report, rel, path)
 }
@@ -81,14 +89,36 @@ pub(super) fn apply(
     report: &MergeReport,
     id: uuid::Uuid,
     hook: MergeFaultHook<'_>,
+    private: &merge::PrivateEntries,
 ) -> Result<()> {
     let mut tracker = RollbackTracker::default();
     let quarantine = src.join(format!(".topology-a-quarantine-{id}"));
     let result = (|| -> Result<()> {
         tracker.directory(dest)?;
+        let skills = dest.join("skills");
+        let effective = &report.plan.skills_destination;
+        if symlinks::skills_destination(src, dest)? != *effective {
+            return Err(MergeError::Changed(skills));
+        }
+        if *effective != skills {
+            if let Some(m) = metadata(&skills)?
+                && m.is_dir()
+            {
+                fs::remove_dir(&skills)?;
+                tracker
+                    .0
+                    .push(Undo::EmptySkills(skills.clone(), m.permissions()));
+            }
+            if metadata(&skills)?.is_none() {
+                symlink(effective, &skills)?;
+                tracker
+                    .0
+                    .push(Undo::Link(skills.clone(), effective.clone()));
+            }
+        }
         let mut written = vec![];
         for (rel, action) in &report.plan.actions {
-            let path = dest.join(rel);
+            let path = report.plan.destination(dest, rel);
             if *action == Action::Directory
                 || (*action == Action::AlreadyLinked && rel != Path::new(HISTORY))
             {
@@ -140,7 +170,7 @@ pub(super) fn apply(
             let target = dest.join(name);
             if let Some(m) = metadata(&path)? {
                 if m.is_symlink() {
-                    symlinks::matching(&path, &target)?;
+                    symlinks::matching(&path, &report.plan.destination(dest, Path::new(name)))?;
                     continue;
                 }
                 let saved = quarantine.join(name);
@@ -153,7 +183,8 @@ pub(super) fn apply(
         }
         for name in TOPOLOGY_A_SHARED_ENTRIES {
             let target = dest.join(name);
-            if src.join(name).canonicalize()? != target {
+            let expected = report.plan.destination(dest, Path::new(name));
+            if src.join(name).canonicalize()? != expected || target.canonicalize()? != expected {
                 return Err(MergeError::Changed(target));
             }
         }
@@ -161,16 +192,23 @@ pub(super) fn apply(
             verify(report, &from, &path)?;
         }
         for (rel, hash) in &report.plan.source_sha512 {
-            if digest(&quarantine.join(rel))? != *hash {
+            let saved = quarantine.join(rel);
+            if digest(&saved)? != *hash
+                || report.plan.source_modes.get(rel)
+                    != Some(&(fs::symlink_metadata(&saved)?.mode() & 0o777))
+            {
                 return Err(MergeError::Changed(rel.clone()));
             }
             if report.plan.actions.get(rel) == Some(&Action::IdenticalSkip)
-                && digest(&dest.join(rel))? != *hash
+                && digest(&report.plan.destination(dest, rel))? != *hash
             {
                 return Err(MergeError::Changed(dest.join(rel)));
             }
         }
         verify_quarantine(&quarantine, Path::new(""), &report.plan)?;
+        if merge::private_entries(src)? != *private {
+            return Err(MergeError::Changed(src.into()));
+        }
         hook(Step::Verified)?;
         Ok(())
     })();

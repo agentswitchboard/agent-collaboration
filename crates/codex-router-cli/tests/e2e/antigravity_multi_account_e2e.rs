@@ -518,6 +518,63 @@ async fn merge_shared_checks_offline_state_and_profile_before_applying() {
     );
 }
 #[test]
+fn merge_shared_accepts_agy_skills_before_and_after_enrollment() {
+    use std::os::unix::fs::symlink;
+    for relocated_source in [true, false] {
+        let f = Fixture::new();
+        let config = f.root().join(".gemini/config/skills");
+        let shared = f.root().join(".gemini/antigravity-cli");
+        fs::create_dir_all(&config).unwrap();
+        let home = f.profile("first");
+        let data = home.join(".gemini/antigravity-cli");
+        let script = "skills/demo/scripts/run.sh";
+        if relocated_source {
+            fs::create_dir_all(data.join("conversations")).unwrap();
+            fs::set_permissions(&home, fs::Permissions::from_mode(0o700)).unwrap();
+            fs::write(data.join("conversations/chat"), "original").unwrap();
+            symlink(&config, data.join("skills")).unwrap();
+            fs::write(home.join("principal"), "private-principal-a").unwrap();
+            f.invoke(
+                f.command("add")
+                    .args(["--label", "first", "--profile-home"])
+                    .arg(&home),
+                true,
+            );
+            assert!(!data.join("conversations").is_symlink());
+        } else {
+            fs::create_dir_all(&shared).unwrap();
+            symlink(&config, shared.join("skills")).unwrap();
+            f.add("first", "private-principal-a", "1", "0.9", true);
+            assert!(data.join("skills").is_symlink());
+            fs::remove_file(data.join("skills")).unwrap();
+            fs::create_dir_all(data.join("skills/demo/scripts")).unwrap();
+            fs::write(data.join(script), "run").unwrap();
+            fs::set_permissions(data.join(script), fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        for mode in ["--dry-run", "--apply"] {
+            f.invoke(
+                f.command("merge-shared").args(["--label", "first", mode]),
+                true,
+            );
+        }
+        assert_eq!(
+            shared.join("skills").canonicalize().unwrap(),
+            config.canonicalize().unwrap()
+        );
+        if relocated_source {
+            assert_eq!(
+                fs::read(shared.join("conversations/chat")).unwrap(),
+                b"original"
+            );
+        } else {
+            assert_eq!(
+                fs::read(config.join("demo/scripts/run.sh")).unwrap(),
+                b"run"
+            );
+        }
+    }
+}
+#[test]
 fn merge_shared_registered_target_and_lock() {
     let f = Fixture::new();
     f.add("first", "private-principal-a", "1", "0.9", true);

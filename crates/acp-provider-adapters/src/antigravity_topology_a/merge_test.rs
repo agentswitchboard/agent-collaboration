@@ -1,5 +1,6 @@
 use super::*;
 use crate::antigravity_topology_a::TOPOLOGY_A_SHARED_ENTRIES;
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::fs::symlink;
 fn snapshot(path: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     let mut tree = BTreeMap::new();
@@ -19,6 +20,58 @@ fn snapshot(path: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
         tree.insert(child, bytes);
     }
     tree
+}
+#[tokio::test]
+async fn refuse_holder_arriving_after_backup_and_restore_missing_shared_skills_on_failure() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let home = root.join("profile");
+    let data = home.join(".gemini/antigravity-cli");
+    let shared = root.join("shared");
+    let config = root.join("config/skills");
+    create_tree(&config).unwrap();
+    create_tree(&data).unwrap();
+    symlink(&config, data.join("skills")).unwrap();
+    let history = data.join(HISTORY);
+    fs::write(&history, "keep").unwrap();
+    let mut req = MergeRequest {
+        router_root: root.clone(),
+        profile_home: home,
+        shared_app_data_dir: shared.clone(),
+        backup_dir: root.join("backup"),
+        operation_id: uuid::Uuid::from_u128(0x01890f2e7b4c7cc098c4000000000022),
+        mode: MergeMode::Apply,
+    };
+    let mut held = None;
+    let result = run(req.clone(), &mut |step| {
+        if step == Step::Staged {
+            held = Some(fs::File::open(&history)?);
+        }
+        Ok(())
+    })
+    .await;
+    assert!(
+        matches!(result, Err(MergeError::ActiveHolders { .. })),
+        "{result:?}"
+    );
+    drop(held);
+    assert!(!shared.exists());
+    req.backup_dir = root.join("second");
+    let result = run(req, &mut |step| {
+        if step == Step::Verified {
+            assert!(shared.join("skills").is_symlink());
+            return Err(io::Error::other("injected"));
+        }
+        Ok(())
+    })
+    .await;
+    assert!(
+        matches!(result, Err(MergeError::RolledBack { .. })),
+        "{result:?}"
+    );
+    assert!(!shared.exists());
+    assert_eq!(fs::read_link(data.join("skills")).unwrap(), config);
+    assert_eq!(fs::read(history).unwrap(), b"keep");
 }
 #[tokio::test]
 async fn rollback_restores_trees_at_each_mutation_boundary() {
@@ -49,6 +102,11 @@ async fn rollback_restores_trees_at_each_mutation_boundary() {
         .unwrap();
         fs::write(data.join(HISTORY), "new").unwrap();
         fs::write(shared.join(HISTORY), "old").unwrap();
+        fs::set_permissions(shared.join(HISTORY), fs::Permissions::from_mode(0o640)).unwrap();
+        fs::set_permissions(data.join("skills/item"), fs::Permissions::from_mode(0o755)).unwrap();
+        let config = root.join("config/skills");
+        create_tree(&config).unwrap();
+        symlink(&config, shared.join("skills")).unwrap();
         let before = (snapshot(&home), snapshot(&shared));
         let req = MergeRequest {
             router_root: root.clone(),
@@ -74,5 +132,68 @@ async fn rollback_restores_trees_at_each_mutation_boundary() {
             "{result:?}"
         );
         assert_eq!(before, (snapshot(&home), snapshot(&shared)));
+        assert!(snapshot(&config).is_empty());
+        assert_eq!(
+            fs::metadata(shared.join(HISTORY))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o640
+        );
+        assert_eq!(
+            fs::metadata(data.join("skills/item"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o755
+        );
+    }
+}
+
+#[tokio::test]
+async fn rechecks_skipped_files_and_private_identity_before_discarding_source() {
+    for private in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let home = root.join("profile");
+        let data = home.join(".gemini/antigravity-cli");
+        let shared = root.join("shared");
+        for dir in [&data, &shared] {
+            create_tree(&dir.join("brain")).unwrap();
+            fs::write(dir.join("brain/same"), "original").unwrap();
+        }
+        let settings = data.join("settings.json");
+        fs::write(&settings, "private").unwrap();
+        let req = MergeRequest {
+            router_root: root.clone(),
+            profile_home: home,
+            shared_app_data_dir: shared.clone(),
+            backup_dir: root.join("backup"),
+            operation_id: uuid::Uuid::from_u128(0x01890f2e7b4c7cc098c4000000000022),
+            mode: MergeMode::Apply,
+        };
+        let result = run(req, &mut |step| {
+            if step == Step::History {
+                if private {
+                    fs::rename(&settings, root.join("old"))?;
+                    fs::write(&settings, "private")?;
+                } else {
+                    fs::write(shared.join("brain/same"), "changed")?;
+                }
+            }
+            Ok(())
+        })
+        .await;
+        assert!(
+            matches!(result, Err(MergeError::RolledBack { .. })),
+            "{result:?}"
+        );
+        assert_eq!(fs::read(data.join("brain/same")).unwrap(), b"original");
+        assert!(!data.join("brain").is_symlink());
+        if !private {
+            assert_eq!(fs::read(shared.join("brain/same")).unwrap(), b"changed");
+        }
     }
 }

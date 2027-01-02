@@ -6,6 +6,7 @@ use super::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha512};
 use std::collections::{BTreeMap, HashSet};
+use std::os::unix::fs::MetadataExt;
 
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Clone, Copy)]
 pub enum Action {
@@ -19,6 +20,9 @@ pub enum Action {
 }
 #[derive(Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct MergePlan {
+    pub skills_destination: PathBuf,
+    pub source_modes: BTreeMap<PathBuf, u32>,
+    pub target_history_mode: Option<u32>,
     pub actions: BTreeMap<PathBuf, Action>,
     pub source_sha512: BTreeMap<PathBuf, String>,
     pub target_history: Option<String>,
@@ -63,8 +67,33 @@ pub(super) fn history(target: String, source: &str, plan: &mut MergePlan) -> Str
     }
     merged
 }
+impl MergePlan {
+    pub(super) fn destination(&self, root: &Path, rel: &Path) -> PathBuf {
+        match rel.strip_prefix("skills") {
+            Ok(rest) if rest.as_os_str().is_empty() => self.skills_destination.clone(),
+            Ok(rest) => self.skills_destination.join(rest),
+            Err(_) => root.join(rel),
+        }
+    }
+    pub(super) fn output_mode(&self, backup_path: &Path) -> Result<u32> {
+        let rel = backup_path.components().skip(1).collect::<PathBuf>();
+        if rel == Path::new(HISTORY) {
+            return Ok(self
+                .target_history_mode
+                .or_else(|| self.source_modes.get(&rel).copied())
+                .unwrap_or(0o600));
+        }
+        self.source_modes
+            .get(&rel)
+            .copied()
+            .ok_or(MergeError::Changed(rel))
+    }
+}
 pub(super) fn inspect(source: &Path, target: &Path) -> Result<(MergePlan, String)> {
-    let mut plan = MergePlan::default();
+    let mut plan = MergePlan {
+        skills_destination: symlinks::skills_destination(source, target)?,
+        ..Default::default()
+    };
     let mut collisions = vec![];
     let mut merged = String::new();
     let mut pending: Vec<PathBuf> = TOPOLOGY_A_SHARED_ENTRIES
@@ -73,7 +102,7 @@ pub(super) fn inspect(source: &Path, target: &Path) -> Result<(MergePlan, String
         .collect();
     while let Some(rel) = pending.pop() {
         let src = source.join(&rel);
-        let dest = target.join(&rel);
+        let dest = plan.destination(target, &rel);
         let from = metadata(&src)?;
         let to = metadata(&dest)?;
         let top = rel.components().count() == 1;
@@ -142,6 +171,7 @@ pub(super) fn inspect(source: &Path, target: &Path) -> Result<(MergePlan, String
         let hash = if let Some(m) = from {
             let hash = digest(&src)?;
             plan.byte_count += m.len();
+            plan.source_modes.insert(rel.clone(), m.mode() & 0o777);
             plan.file_count += 1;
             plan.source_sha512.insert(rel.clone(), hash.clone());
             Some(hash)
@@ -149,6 +179,7 @@ pub(super) fn inspect(source: &Path, target: &Path) -> Result<(MergePlan, String
             None
         };
         if is_history {
+            plan.target_history_mode = to.as_ref().map(|m| m.mode() & 0o777);
             let old = if to.is_some() {
                 plan.target_history = Some(digest(&dest)?);
                 fs::read_to_string(&dest)?
