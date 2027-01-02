@@ -19,8 +19,8 @@ pub use prompt_fence::PromptFenceAction;
 mod probe_tests;
 #[cfg(feature = "test-support")]
 pub mod test_support;
-
 use acp_provider_adapters::antigravity_profile_adapter::{AntigravityCliPort, UsageBucket};
+pub use acp_provider_adapters::antigravity_topology_a;
 pub use codex_router_selection::antigravity_account_selection::ModelFamily;
 use codex_router_selection::antigravity_account_selection::{
     AccountEligibility, AccountQuotaSnapshot, Candidate, ExhaustionMark, FamilyQuotaReading,

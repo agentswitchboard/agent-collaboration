@@ -67,6 +67,9 @@ impl AccountSwitchRuntime {
             addr.session,
             request.switch_id.as_str().parse().ok()?,
         )
+        .and_then(|migration| {
+            migration.with_shared_app_data_dir(self.antigravity_shared_app_data_dir.clone())
+        })
         .ok()?;
         Some((migration, source, target))
     }

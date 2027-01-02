@@ -51,7 +51,7 @@ The Claude parser unit uses `claude_acceptance_fixture` inside its retained
 test root to avoid a repeated module name. Its body and leaf case name are
 unchanged; the case mapping records that one namespace adjustment.
 
-`e2e/antigravity_multi_account_e2e.rs` exercises native Antigravity account enrollment, reauthentication and child lock custody through the compiled CLI.
+`e2e/antigravity_multi_account_e2e.rs` exercises native Antigravity enrollment, reauthentication and child lock custody through the compiled CLI. It checks when Topology A provisioning waits for legacy profiles and covers `merge-shared` preview, apply and refusal paths.
 
 The `d136_admission` process case drops the acknowledgement on a private operator socket after a successful selection. It checks the exact workspace and recovery command emitted by the compiled CLI. The Host integration suite owns the joined test Mac and Central journey.
 

@@ -5,10 +5,9 @@ use collaboration_protocol::{
     EndpointId, EndpointRef, NonEmptyText, ObservationTimestamp, ProviderKind,
     RouterExecutableRelation, SchemaDigest, UuidIdentity,
 };
-use collaboration_runtime::NativeRelayListener;
-use collaboration_runtime::load_installation_peer;
-use collaboration_runtime::load_service_identity;
-use collaboration_runtime::new_service_uuid;
+use collaboration_runtime::{
+    NativeRelayListener, load_installation_peer, load_service_identity, new_service_uuid,
+};
 use std::{io, net::SocketAddr, path::PathBuf};
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
@@ -89,6 +88,7 @@ pub struct ExternalProviderLaunchBinding {
     #[cfg(any(test, feature = "test-support", feature = "runtime-test-support"))]
     pub fixture_principal: Option<String>,
     pub antigravity_root: Option<PathBuf>,
+    pub antigravity_shared_app_data_dir: Option<PathBuf>,
     pub endpoint_id: EndpointId,
     pub label: NonEmptyText,
     pub provider: ProviderKind,
@@ -96,9 +96,7 @@ pub struct ExternalProviderLaunchBinding {
     /// Claude only: the owner's cache-warm setting, carried from the settings
     /// file with the startup. Absent means this binding keeps no cache warm.
     pub cache_warm: Option<crate::CacheWarmSetting>,
-    /// The owner's work roots from the settings file (D1 R18), already
-    /// absolute. Empty means sessions get no work roots beyond their own
-    /// folders.
+    /// Absolute work roots (D1 R18). Empty restricts sessions to their own folders.
     pub work_roots: Vec<PathBuf>,
     /// The command that carries this agent to the Router's MCP endpoints
     /// over stdio, used only when its hello advertises no HTTP MCP (D84).
@@ -171,6 +169,7 @@ impl ExternalProviderLaunchBinding {
             #[cfg(any(test, feature = "test-support", feature = "runtime-test-support"))]
             fixture_principal: None,
             antigravity_root: None,
+            antigravity_shared_app_data_dir: None,
             endpoint_id: EndpointId::try_from(provider.canonical_endpoint_id().to_owned())
                 .map_err(|_| "invalid external provider endpoint ID")?,
             label: NonEmptyText::try_from(profile.label.to_owned())?,
@@ -409,33 +408,22 @@ impl CollaborationRuntime {
 pub(crate) mod application_composition;
 pub(crate) mod approval_startup;
 mod broker_composition;
-#[path = "collaboration_runtime/collaboration_api_serving.rs"]
 mod collaboration_api_serving;
 use collaboration_api_serving::{BoundCollaborationApi, ServedCollaborationApi};
-#[path = "collaboration_runtime/lifecycle.rs"]
 mod lifecycle;
 #[cfg(all(debug_assertions, feature = "runtime-test-support"))]
-#[path = "collaboration_runtime/message_system_test_start.rs"]
 mod message_system_test_start;
 #[cfg(all(debug_assertions, feature = "runtime-test-support"))]
 pub use message_system_test_start::{
     MessageSystemTestStart, TEST_TAILSCALE_HTTPS_PORT, TestTailscaleExposure,
 };
-#[path = "collaboration_runtime/account_startup.rs"]
 mod account_startup;
-#[path = "collaboration_runtime/native_backend.rs"]
 mod native_backend;
-#[path = "collaboration_runtime/provider_session_faces.rs"]
 mod provider_session_faces;
-#[path = "collaboration_runtime/schema_bundle_retention.rs"]
 mod schema_bundle_retention;
-#[path = "collaboration_runtime/session_command_composition.rs"]
 pub(crate) mod session_command_composition;
-#[path = "collaboration_runtime/session_log_lifecycle.rs"]
 mod session_log_lifecycle;
-#[path = "collaboration_runtime/session_read_composition.rs"]
 pub(crate) mod session_read_composition;
-#[path = "collaboration_runtime/startup_composition.rs"]
 pub(crate) mod startup_composition;
 
 impl Drop for CollaborationRuntime {
@@ -465,11 +453,8 @@ fn create_private_socket_directory(path: &std::path::Path) -> io::Result<()> {
     }
 }
 
-#[path = "collaboration_runtime/agent_skill_startup.rs"]
 pub(crate) mod agent_skill_startup;
-#[path = "collaboration_runtime/provider_retention.rs"]
 mod provider_retention;
-#[path = "collaboration_runtime/scratch_sweep.rs"]
 pub(crate) mod scratch_sweep;
 
 #[cfg(test)]

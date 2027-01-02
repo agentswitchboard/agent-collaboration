@@ -25,8 +25,9 @@ impl ChatMigration {
     fn validate_journal(&self, journal: &MoveJournal) -> Result<()> {
         self.verify(journal)?;
         let a = self.home(self.source)?;
-        self.validate_home(a)?;
-        self.validate_home(self.home(self.target)?)?;
+        if self.is_shared_topology_a_pair()? != (journal == &MoveJournal::default()) {
+            return Err(Error::UnsafeProfilePath);
+        }
         let db = self.db_name();
         for path in journal
             .created_in_target
@@ -67,7 +68,9 @@ impl ChatMigration {
             return Err(Error::UnsafeProfilePath);
         }
         let home = self.homes.get(&id).ok_or(Error::UnsafeProfilePath)?;
-        self.validate_home(home)?;
+        if self.validate_home(home)?.is_some() {
+            return Err(Error::UnsafeProfilePath);
+        }
         Ok(home.join(self.brain()))
     }
 
@@ -75,6 +78,9 @@ impl ChatMigration {
         self.validate_journal(journal)?;
         if &self.preflight()? != journal {
             return Err(Error::TargetCollision);
+        }
+        if journal == &MoveJournal::default() {
+            return Ok(());
         }
         let a = self.home(self.source)?;
         let b = self.home(self.target)?;
@@ -157,6 +163,9 @@ impl ChatMigration {
 
     pub fn rollback(&self, journal: &MoveJournal) -> Result<()> {
         self.validate_journal(journal)?;
+        if journal == &MoveJournal::default() {
+            return Ok(());
+        }
         let a = self.home(self.source)?;
         let b = self.home(self.target)?;
         let brain = self.brain();

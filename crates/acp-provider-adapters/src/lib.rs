@@ -5,6 +5,8 @@ mod antigravity_behavior;
 pub mod antigravity_chat_migration;
 pub mod antigravity_profile_adapter;
 pub mod antigravity_steps;
+#[cfg(unix)]
+pub mod antigravity_topology_a;
 mod cursor;
 mod model_reasoning_metadata;
 mod offered_commands;

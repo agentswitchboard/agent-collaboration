@@ -430,3 +430,268 @@ async fn live_login_child_excludes_second_writer_and_dispatch() {
 
 #[path = "antigravity_profile_actions.rs"]
 mod profile_actions;
+
+#[tokio::test]
+async fn merge_shared_checks_offline_state_and_profile_before_applying() {
+    use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
+    let f = Fixture::new();
+    let home = f.profile("legacy");
+    let data = home.join(".gemini/antigravity-cli");
+    let shared = f.profile("shared");
+    let backup = f.profile("backup");
+    fs::create_dir_all(data.join("skills")).unwrap();
+    let file = data.join("skills/example");
+    fs::write(&file, "original").unwrap();
+    let invoke = |args: &[&str], ok| {
+        f.invoke(
+            f.command("merge-shared")
+                .arg("--profile-home")
+                .arg(&home)
+                .arg("--shared-dir")
+                .arg(&shared)
+                .arg("--backup-dir")
+                .arg(&backup)
+                .arg("--json")
+                .args(args),
+            ok,
+        )
+    };
+    for args in [&["--label", "first"][..], &["--apply", "--dry-run"]] {
+        invoke(args, false);
+    }
+    f.invoke(&mut f.command("merge-shared"), false);
+    let preview: serde_json::Value = serde_json::from_slice(&invoke(&[], true).stdout).unwrap();
+    assert_eq!(preview["mode"], "DryRun");
+    assert!(!backup.exists() && !shared.exists());
+    let db = f
+        .root()
+        .join("agent-communication/provider-operations.sqlite");
+    fs::create_dir_all(db.parent().unwrap()).unwrap();
+    fs::write(&db, "broken").unwrap();
+    for mode in ["--dry-run", "--apply"] {
+        let out = invoke(&[mode], false);
+        assert!(String::from_utf8_lossy(&out.stderr).contains("Unreadable switch state"));
+    }
+    fs::remove_file(&db).unwrap();
+    let mut conn = SqliteConnection::connect_with(
+        &SqliteConnectOptions::new()
+            .filename(&db)
+            .create_if_missing(true),
+    )
+    .await
+    .unwrap();
+    sqlx::query("CREATE TABLE provider_session_records(target_endpoint_id TEXT,switch_id TEXT,switch_phase TEXT,switch_payload_json TEXT)").execute(&mut conn).await.unwrap();
+    sqlx::query(
+        "INSERT INTO provider_session_records VALUES ('antigravity-local', NULL, 'moving', NULL)",
+    )
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    for mode in ["--dry-run", "--apply"] {
+        let out = invoke(&[mode], false);
+        assert!(String::from_utf8_lossy(&out.stderr).contains("Outstanding Antigravity"));
+    }
+    sqlx::query("DELETE FROM provider_session_records")
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    conn.close().await.unwrap();
+    let held = fs::File::open(&file).unwrap();
+    let out = invoke(&["--apply"], false);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("Active holders"));
+    drop(held);
+    fs::create_dir_all(shared.join("skills")).unwrap();
+    fs::write(shared.join("skills/example"), "collision").unwrap();
+    let out = invoke(&["--apply"], false);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("skills/example"));
+    assert!(!backup.exists());
+    fs::remove_file(shared.join("skills/example")).unwrap();
+    invoke(&["--apply"], true);
+    assert!(data.join("skills").is_symlink());
+    assert_eq!(
+        fs::read(backup.join("raw/skills/example")).unwrap(),
+        b"original"
+    );
+    assert_eq!(
+        fs::read(shared.join("skills/example")).unwrap(),
+        b"original"
+    );
+}
+#[test]
+fn merge_shared_accepts_agy_skills_before_and_after_enrollment() {
+    use std::os::unix::fs::symlink;
+    for relocated_source in [true, false] {
+        let f = Fixture::new();
+        let config = f.root().join(".gemini/config/skills");
+        let shared = f.root().join(".gemini/antigravity-cli");
+        fs::create_dir_all(&config).unwrap();
+        let home = f.profile("first");
+        let data = home.join(".gemini/antigravity-cli");
+        let script = "skills/demo/scripts/run.sh";
+        if relocated_source {
+            fs::create_dir_all(data.join("conversations")).unwrap();
+            fs::set_permissions(&home, fs::Permissions::from_mode(0o700)).unwrap();
+            fs::write(data.join("conversations/chat"), "original").unwrap();
+            symlink(&config, data.join("skills")).unwrap();
+            fs::write(home.join("principal"), "private-principal-a").unwrap();
+            f.invoke(
+                f.command("add")
+                    .args(["--label", "first", "--profile-home"])
+                    .arg(&home),
+                true,
+            );
+            assert!(!data.join("conversations").is_symlink());
+        } else {
+            fs::create_dir_all(&shared).unwrap();
+            symlink(&config, shared.join("skills")).unwrap();
+            f.add("first", "private-principal-a", "1", "0.9", true);
+            assert!(data.join("skills").is_symlink());
+            fs::remove_file(data.join("skills")).unwrap();
+            fs::create_dir_all(data.join("skills/demo/scripts")).unwrap();
+            fs::write(data.join(script), "run").unwrap();
+            fs::set_permissions(data.join(script), fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        for mode in ["--dry-run", "--apply"] {
+            f.invoke(
+                f.command("merge-shared").args(["--label", "first", mode]),
+                true,
+            );
+        }
+        assert_eq!(
+            shared.join("skills").canonicalize().unwrap(),
+            config.canonicalize().unwrap()
+        );
+        if relocated_source {
+            assert_eq!(
+                fs::read(shared.join("conversations/chat")).unwrap(),
+                b"original"
+            );
+        } else {
+            assert_eq!(
+                fs::read(config.join("demo/scripts/run.sh")).unwrap(),
+                b"run"
+            );
+        }
+    }
+}
+#[test]
+fn enrollment_waits_for_legacy_profiles_without_trusting_foreign_links() {
+    let f = Fixture::new();
+    let prepare = |label: &str| {
+        let home = f.profile(label);
+        let data = home.join(".gemini/antigravity-cli");
+        fs::create_dir_all(&data).unwrap();
+        fs::set_permissions(&home, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::write(home.join("principal"), label).unwrap();
+        data
+    };
+    let enroll = |label: &str, ok| {
+        f.invoke(
+            f.command("add")
+                .args(["--label", label, "--profile-home"])
+                .arg(f.profile(label)),
+            ok,
+        )
+    };
+    let legacy = prepare("legacy");
+    fs::write(legacy.join("history.jsonl"), "original\n").unwrap();
+    enroll("legacy", true);
+    let rogue = prepare("rogue");
+    std::os::unix::fs::symlink(f.root(), rogue.join("plugin_data")).unwrap();
+    let refused = enroll("rogue", false);
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("Conflicting symlink"));
+    f.add("second", "second", "2", "0.5", true);
+    let second = f.profile("second").join(".gemini/antigravity-cli");
+    assert!(!second.exists() || fs::read_dir(&second).unwrap().next().is_none());
+    f.invoke(
+        f.command("merge-shared")
+            .args(["--label", "legacy", "--apply"]),
+        true,
+    );
+    f.add("third", "third", "3", "0.4", true);
+    let third = f.profile("third").join(".gemini/antigravity-cli");
+    let shared = f
+        .root()
+        .join(".gemini/antigravity-cli")
+        .canonicalize()
+        .unwrap();
+    for name in [
+        "conversations",
+        "brain",
+        "annotations",
+        "implicit",
+        "media_cas",
+        "knowledge",
+        "history.jsonl",
+        "skills",
+        "chapter_titles",
+        "plugin_data",
+    ] {
+        assert_eq!(fs::read_link(third.join(name)).unwrap(), shared.join(name));
+    }
+}
+#[test]
+fn split_skills_allow_enrollment_but_block_both_merge_modes() {
+    let f = Fixture::new();
+    let home = f.profile("first");
+    let data = home.join(".gemini/antigravity-cli");
+    let config = f.root().join(".gemini/config/skills");
+    let shared = f.root().join(".gemini/antigravity-cli/skills");
+    for dir in [&data, &config, &shared] {
+        fs::create_dir_all(dir).unwrap();
+    }
+    fs::set_permissions(&home, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::write(home.join("principal"), "private-principal-a").unwrap();
+    fs::write(config.join("native"), "keep").unwrap();
+    fs::write(shared.join("older"), "original").unwrap();
+    std::os::unix::fs::symlink(&config, data.join("skills")).unwrap();
+    f.invoke(
+        f.command("add")
+            .args(["--label", "first", "--profile-home"])
+            .arg(&home),
+        true,
+    );
+    for mode in ["--dry-run", "--apply"] {
+        let out = f.invoke(
+            f.command("merge-shared").args(["--label", "first", mode]),
+            false,
+        );
+        assert_eq!(out.status.code(), Some(2));
+        assert!(String::from_utf8_lossy(&out.stderr).contains("Unmigrated entries"));
+    }
+    assert_eq!(fs::read_link(data.join("skills")).unwrap(), config);
+    assert_eq!(fs::read(shared.join("older")).unwrap(), b"original");
+    assert!(!data.join("conversations").exists());
+}
+#[test]
+fn merge_shared_registered_target_and_lock() {
+    let f = Fixture::new();
+    f.add("first", "private-principal-a", "1", "0.9", true);
+    let home = f.profile("first");
+    let wrong = f.profile("wrong");
+    for selector in [
+        ("--label", Path::new("first")),
+        ("--profile-home", home.as_path()),
+    ] {
+        for mode in ["--dry-run", "--apply"] {
+            let out = f.invoke(
+                f.command("merge-shared")
+                    .arg(selector.0)
+                    .arg(selector.1)
+                    .arg("--shared-dir")
+                    .arg(&wrong)
+                    .arg(mode),
+                false,
+            );
+            assert!(String::from_utf8_lossy(&out.stderr).contains("Host shared directory"));
+            assert!(!wrong.exists());
+        }
+    }
+    let lock =
+        codex_router_antigravity_pool::profile_lock::lock_file(f.root(), f.account_id("first"))
+            .unwrap();
+    fs2::FileExt::try_lock_shared(&lock).unwrap();
+    f.invoke(f.command("merge-shared").args(["--label", "first"]), false);
+    drop(lock);
+    f.invoke(f.command("merge-shared").args(["--label", "first"]), true);
+}

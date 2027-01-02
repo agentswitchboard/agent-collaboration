@@ -443,6 +443,37 @@ pub fn ensure_profile_acp_settings(profile_home: &Path) -> Result<(), ProbeUnava
     replace_settings(&settings_path, &settings).map_err(|_| ProbeUnavailable)
 }
 
+#[cfg(unix)]
+pub fn prepare_profile_for_launch(
+    root: &Path,
+    home: &Path,
+    shared: Option<&Path>,
+    allow_linking: bool,
+) -> Result<(), ProbeUnavailable> {
+    use crate::antigravity_topology_a::{
+        TopologyAError, ensure_profile_topology_a_symlinks, verify_profile_topology_a_safety,
+    };
+    ensure_profile_acp_settings(home)?;
+    if let Some(shared) = shared
+        && !allow_linking
+    {
+        verify_profile_topology_a_safety(home, shared).map_err(|_| ProbeUnavailable)?;
+    } else if let Some(shared) = shared {
+        match ensure_profile_topology_a_symlinks(home, shared) {
+            Ok(report) => tracing::debug!(?report, "prepared shared Antigravity profile"),
+            Err(TopologyAError::UnmigratedExistingData { entries }) => tracing::warn!(
+                count = entries.len(),
+                "preserving unmigrated Antigravity profile without Topology A symlinks; run codex-router account antigravity merge-shared to migrate"
+            ),
+            Err(TopologyAError::SameAsSharedTarget) => tracing::warn!(
+                "skipping Topology A symlinks because profile matches shared Antigravity directory"
+            ),
+            Err(_) => return Err(ProbeUnavailable),
+        }
+    }
+    prune_earlier_runs(root, home);
+    Ok(())
+}
 impl NativeAntigravityCli {
     pub fn launch(&self, profile_home: &Path) -> Result<ExternalProviderLaunch, ProbeUnavailable> {
         let host_home = std::env::var_os("HOME")

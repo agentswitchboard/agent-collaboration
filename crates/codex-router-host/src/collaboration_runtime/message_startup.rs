@@ -58,6 +58,7 @@ pub(super) struct HostMessageInventory {
     pub(super) claude_code_sessions: Arc<claude_code_peer_messaging::ClaudeCodeSessionRegistry>,
     pub(super) host_text_routes: crate::host_push_delivery::HostTextRoutes,
     pub(super) antigravity_conversations_directory: Option<PathBuf>,
+    pub(super) antigravity_shared_app_data_dir: Option<PathBuf>,
     pub(super) codex_bearers: Arc<collaboration_service::CodexSessionBearerCustody>,
     pub(super) mcp_tokens: Arc<collaboration_service::SessionMcpTokenRegistry>,
     /// The Router's one session-log writer, shared with provider startup.
@@ -377,6 +378,7 @@ pub(super) async fn start_message_services(
                     inventories.proxy_claude,
                     provider_store_for_warm.clone()?,
                 )
+                .with_antigravity_shared_app_data_dir(inventories.antigravity_shared_app_data_dir)
                 .with_hub(hub.clone()),
             ),
             supervisor: inventories.provider_supervisor.clone()?,

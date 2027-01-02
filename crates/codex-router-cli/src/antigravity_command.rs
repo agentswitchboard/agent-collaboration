@@ -2,6 +2,9 @@ use super::{
     AccountCommand, AccountCommandError as Error, ArgumentParser, CliError,
     account_command_runtime, router_root_or_default,
 };
+use codex_router_antigravity_pool::antigravity_topology_a::{
+    self as topology, MergeMode, TopologyAError,
+};
 use codex_router_antigravity_pool::native_sign_in::NativeSignIn;
 use codex_router_antigravity_pool::profile_lock::{lock_file, private_directory};
 use codex_router_state::{
@@ -21,7 +24,20 @@ use std::{
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ProfileSelector {
+    Label(String),
+    Home(PathBuf),
+}
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum AntigravityCommand {
+    MergeShared {
+        root: PathBuf,
+        selector: ProfileSelector,
+        shared: Option<PathBuf>,
+        backup: Option<PathBuf>,
+        mode: MergeMode,
+        json: bool,
+    },
     Add {
         root: PathBuf,
         label: String,
@@ -46,6 +62,8 @@ pub(super) fn parse(parser: &mut ArgumentParser) -> Result<AccountCommand, CliEr
         return Ok(AccountCommand::Help(super::ACCOUNT_HELP_TEXT));
     }
     let (mut root, mut label, mut profile, mut json) = (None, None, None, false);
+    let merge = verb == "merge-shared";
+    let (mut shared, mut backup, mut mode) = (None, None, None);
     while let Some(option) = parser.next_string()? {
         match option.as_str() {
             "--router-root" if root.is_none() => {
@@ -54,14 +72,43 @@ pub(super) fn parse(parser: &mut ArgumentParser) -> Result<AccountCommand, CliEr
             "--label" if label.is_none() && verb != "list" => {
                 label = Some(parser.next_required_value("--label")?)
             }
-            "--profile-home" if profile.is_none() && verb == "add" => {
+            "--profile-home" if profile.is_none() && (verb == "add" || merge) => {
                 profile = Some(PathBuf::from(parser.next_required_value("--profile-home")?))
             }
-            "--json" if !json && verb == "list" => json = true,
+            "--json" if !json && (verb == "list" || merge) => json = true,
+            "--shared-dir" if merge && shared.is_none() => {
+                shared = Some(PathBuf::from(parser.next_required_value("--shared-dir")?))
+            }
+            "--backup-dir" if merge && backup.is_none() => {
+                backup = Some(PathBuf::from(parser.next_required_value("--backup-dir")?))
+            }
+            "--apply" if merge && mode.is_none() => mode = Some(MergeMode::Apply),
+            "--dry-run" if merge && mode.is_none() => mode = Some(MergeMode::DryRun),
             _ => return Err(CliError::UnknownOption { option }),
         }
     }
     let root = router_root_or_default(root)?;
+    if merge {
+        let selector = match (label, profile) {
+            (Some(name), None) => ProfileSelector::Label(name),
+            (None, Some(path)) => ProfileSelector::Home(path),
+            _ => {
+                return Err(CliError::MissingOption {
+                    option: "exactly one of --label or --profile-home",
+                });
+            }
+        };
+        return Ok(AccountCommand::Antigravity(
+            AntigravityCommand::MergeShared {
+                root,
+                selector,
+                shared,
+                backup,
+                mode: mode.unwrap_or(MergeMode::DryRun),
+                json,
+            },
+        ));
+    }
     let label = || label.ok_or(CliError::MissingOption { option: "--label" });
     Ok(AccountCommand::Antigravity(match verb.as_str() {
         "add" => AntigravityCommand::Add {
@@ -83,6 +130,79 @@ pub(super) fn run(out: &mut impl Write, action: AntigravityCommand) -> Result<()
     account_command_runtime()?.block_on(execute(out, action, &cli, &clock))
 }
 
+fn host_shared() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .map(|p| p.join(".gemini/antigravity-cli"))
+}
+async fn merge_shared(
+    root: PathBuf,
+    selector: ProfileSelector,
+    shared: Option<PathBuf>,
+    backup: Option<PathBuf>,
+    mode: MergeMode,
+    clock: &dyn RuntimeClock,
+) -> Result<topology::MergeReport, Error> {
+    let database = provider_proxy_database_path(&root);
+    let accounts = if database.try_exists()? {
+        let store = AsyncSqliteStateStore::open_read_only(&database).await?;
+        let rows = store.antigravity_accounts().await?;
+        store.close().await?;
+        rows
+    } else {
+        vec![]
+    };
+    let home = match selector {
+        ProfileSelector::Label(name) => accounts
+            .iter()
+            .find(|a| a.label.as_str() == name)
+            .ok_or_else(|| Error::Antigravity("Antigravity account not found".into()))?
+            .profile_home
+            .path()
+            .to_owned(),
+        ProfileSelector::Home(path) => path,
+    };
+    let canonical = home.canonicalize()?;
+    let default = host_shared();
+    let missing = || Error::Antigravity("An absolute HOME is required".into());
+    let target = shared.or_else(|| default.clone()).ok_or_else(missing)?;
+    let resolve = |p: &Path| {
+        topology::canonical_destination(p).map_err(|e| Error::Antigravity(e.to_string()))
+    };
+    let mut locks = Vec::new();
+    for account in accounts {
+        let registered = account.profile_home.path();
+        if registered == canonical
+            || registered == home
+            || registered.canonicalize().is_ok_and(|p| p == canonical)
+        {
+            if resolve(&target)? != resolve(&default.clone().ok_or_else(missing)?)? {
+                return Err(Error::Antigravity(
+                    "Registered profile requires the Host shared directory".into(),
+                ));
+            }
+            let lock = lock_file(&root, account.account_id.uuid())?;
+            lock.try_lock_exclusive()?;
+            locks.push(lock);
+        }
+    }
+    let operation_id = new_identity(clock.utc_now())?;
+    let backup_dir = backup.unwrap_or_else(|| {
+        root.join("backups/antigravity-topology-a-merge")
+            .join(operation_id.to_string())
+    });
+    topology::merge_profile_to_shared(topology::MergeRequest {
+        router_root: root,
+        profile_home: home,
+        shared_app_data_dir: target,
+        backup_dir,
+        operation_id,
+        mode,
+    })
+    .await
+    .map_err(|e| Error::Antigravity(e.to_string()))
+}
 async fn status(cli: &NativeSignIn<'_>, home: &Path) -> Result<Option<EnrolledPrincipal>, Error> {
     cli.status(home)
         .await
@@ -133,15 +253,39 @@ async fn execute(
     clock: &dyn RuntimeClock,
 ) -> Result<(), Error> {
     let root = match &action {
-        AntigravityCommand::Add { root, .. }
+        AntigravityCommand::MergeShared { root, .. }
+        | AntigravityCommand::Add { root, .. }
         | AntigravityCommand::Login { root, .. }
         | AntigravityCommand::List { root, .. } => root.clone(),
     };
+    if let AntigravityCommand::MergeShared {
+        selector,
+        shared,
+        backup,
+        mode,
+        json,
+        ..
+    } = action
+    {
+        let report = merge_shared(root, selector, shared, backup, mode, clock).await?;
+        let text = if json {
+            serde_json::to_string(&report)
+        } else {
+            serde_json::to_string_pretty(&report)
+        }
+        .map_err(|e| Error::Antigravity(e.to_string()))?;
+        return writeln!(out, "{text}").map_err(Error::Stdout);
+    }
     super::create_router_root(&root)?;
     let root = root.canonicalize()?;
     let store = AsyncSqliteStateStore::open(&provider_proxy_database_path(&root)).await?;
     let accounts = store.antigravity_accounts().await?;
     match action {
+        AntigravityCommand::MergeShared { .. } => {
+            return Err(Error::Antigravity(
+                "Merge requires offline inspection".into(),
+            ));
+        }
         AntigravityCommand::List { json, .. } => {
             let mut rows = Vec::new();
             for a in accounts {
@@ -185,15 +329,30 @@ async fn execute(
             let profile = AntigravityProfileHome::parse(&home)?;
             let directory = File::open(&home)?;
             directory.try_lock_exclusive()?;
-            if store
-                .antigravity_accounts()
-                .await?
+            let registered = store.antigravity_accounts().await?;
+            if registered
                 .iter()
                 .any(|a| a.label == name || a.profile_home == profile)
             {
                 return Err(Error::Antigravity(
                     "Antigravity label or profile already registered".into(),
                 ));
+            }
+            if let Some(shared) = host_shared() {
+                let homes = registered.iter().map(|account| account.profile_home.path());
+                let result = if topology::any_profile_has_unmigrated_data(homes, &shared) {
+                    topology::verify_profile_topology_a_safety(&home, &shared)
+                } else {
+                    topology::ensure_profile_topology_a_symlinks(&home, &shared).map(drop)
+                };
+                match result {
+                    Ok(_)
+                    | Err(
+                        TopologyAError::UnmigratedExistingData { .. }
+                        | TopologyAError::SameAsSharedTarget,
+                    ) => (),
+                    Err(e) => return Err(Error::Antigravity(e.to_string())),
+                }
             }
             let principal = match status(cli, &home).await? {
                 Some(principal) => principal,

@@ -30,6 +30,7 @@ struct PendingTurn {
 }
 
 pub struct AccountSwitchRuntime {
+    antigravity_shared_app_data_dir: Option<PathBuf>,
     #[cfg(feature = "test-support")]
     backup_barrier: Arc<Mutex<()>>,
     hub: Option<Arc<switchboard_session_events::ProviderSessionEventHub>>,
@@ -41,6 +42,11 @@ pub struct AccountSwitchRuntime {
 }
 
 impl AccountSwitchRuntime {
+    #[must_use]
+    pub fn with_antigravity_shared_app_data_dir(mut self, dir: Option<PathBuf>) -> Self {
+        self.antigravity_shared_app_data_dir = dir;
+        self
+    }
     #[must_use]
     pub fn with_hub(
         mut self,
@@ -59,6 +65,7 @@ impl AccountSwitchRuntime {
             #[cfg(feature = "test-support")]
             backup_barrier: Arc::default(),
             root,
+            antigravity_shared_app_data_dir: None,
             hub: None,
             codex_home,
             proxy_claude,
