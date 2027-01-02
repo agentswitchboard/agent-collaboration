@@ -8,6 +8,7 @@ repository_root="$(git rev-parse --show-toplevel)"
 runner="$repository_root/scripts/cargo_debug_signing_runner.sh"
 fixture_root="$(mktemp -d "${TMPDIR:-/tmp}/cargo-debug-signing-runner.XXXXXX")"
 trap 'rm -rf "$fixture_root"' EXIT
+fixture_root="$(cd "$fixture_root" && pwd)"
 
 fake_tools="$fixture_root/bin"
 mkdir -p "$fake_tools"
@@ -78,6 +79,14 @@ case "$1" in
       read -r _ <&7
       exit 21
     fi
+    if [[ -n "${FAKE_REBUILD_TWIN:-}" ]]; then
+      printf 'new build\n' > "$FAKE_REBUILD_TWIN.new"
+      chmod +x "$FAKE_REBUILD_TWIN.new"
+      mv -f "$FAKE_REBUILD_TWIN.new" "$FAKE_REBUILD_TWIN"
+    fi
+    if [[ -n "${FAKE_REWRITE_TWIN:-}" ]]; then
+      printf 'changed in place\n' > "$FAKE_REWRITE_TWIN"
+    fi
     echo "# SIGNED $identifier" >> "$file"
     echo "$identifier" >> "$FAKE_SIGN_LOG"
     ;;
@@ -90,6 +99,18 @@ cat > "$fake_tools/cp" <<'EOF'
 set -eu
 if [[ -n "${FAKE_COPY_LOG:-}" ]]; then echo "$1" >> "$FAKE_COPY_LOG"; fi
 if [[ -n "${FAKE_COPY_FAIL:-}" ]]; then echo "copy failed" >&2; exit 22; fi
+if [[ "$1" == -cp && "$3" == */deps/*.signing.?????? ]]; then
+  if [[ -n "${SWAP_DURING_CLONE:-}" && -e "$SWAP_DURING_CLONE" ]]; then
+    mv -f "$SWAP_DURING_CLONE" "$2"
+  fi
+  if [[ "${REMOVE_DURING_CLONE:-}" == "$2" ]]; then rm -f "$2"; fi
+  if [[ "${INTERRUPT_TWIN_COPY:-}" == true ]]; then
+    /bin/cp -p "$2" "$3"
+    kill -TERM "$PPID"
+    exit 0
+  fi
+fi
+if [[ "$1" == -cp && "${REMOVE_DURING_SNAPSHOT:-}" == "$2" ]]; then rm -f "$2"; fi
 if [[ "$FIXTURE_SYSTEM" == Linux && "$1" == -cp ]]; then
   shift
   exec /bin/cp -p "$@"
@@ -474,8 +495,7 @@ for unavailable in utility file; do
 done
 
 # 20. Launching one test must not evict the other test from the same profile.
-# Match the runner's absolute paths even when TMPDIR ends in a slash.
-alternate="$(cd "$fixture_root" && pwd)/alternate profile"
+alternate="$fixture_root/alternate profile"
 first="$alternate/deps/first test"
 second="$alternate/deps/second test"
 verified="$alternate/.debug-signing-verified"
@@ -625,6 +645,24 @@ for step in --verify --force -dv; do
   fi
 done
 
+# A neighbor with a real twin can vanish while taking the unsigned
+# snapshot or while cloning the verified build. Neither cancels the test.
+neighbor_twin="$swap_root/profile/deps/neighbor-0123456789abcdef"
+for stage in snapshot clone; do
+  make_executable "$program"
+  if [[ "$stage" == snapshot ]]; then
+    ln "$program" "$neighbor_twin"
+    output="$(REMOVE_DURING_SNAPSHOT="$program" "$runner" "$requested" 2> "$swap_root/removed.err")"
+  else
+    cp "$program" "$neighbor_twin"
+    output="$(REMOVE_DURING_CLONE="$program" "$runner" "$requested" 2> "$swap_root/removed.err")"
+  fi
+  [[ "$output" == 'ran requested' && ! -s "$swap_root/removed.err" && ! -e "$program" ]]
+  [[ -z "$(find "$swap_root/profile" -name '*.signing.*')" ]]
+  if grep -Fq -- " $program" "$list" || grep -q SIGNED "$neighbor_twin"; then exit 1; fi
+  rm -f "$neighbor_twin"
+done
+
 # 23e. A missing requested test is fatal even in GitHub Actions.
 program="$swap_root/profile/deps/vanishing-test"
 for ci in false true; do
@@ -736,4 +774,106 @@ for signal in TERM INT HUP KILL; do
   echo "$signal group: exit $status, no signing files left"
 done
 exec 6>&- 7>&-
+
+# Cargo can hard-link or copy a binary. A test harness with the same
+# stem and byte count belongs to a separate build.
+for mode in sweep sign-only rebuild rewrite interrupt source-swap; do
+  root="$fixture_root/$mode-twins"
+  mkdir -p "$root/deps" "$root/examples"
+  bin="$root/codex-router"
+  twin="$root/deps/codex_router-0123456789abcdef"
+  harness="$root/deps/codex_router-fedcba9876543210"
+  make_executable "$bin"
+  ln "$bin" "$twin"
+  clone="$root/deps/codex_router-0011223344556677"
+  cp "$bin" "$clone"
+  [[ ! "$clone" -ef "$bin" ]]
+  unrelated="$root/deps/codex_router-other-0123456789abcdef"
+  ln "$bin" "$unrelated"
+  sed 's/codex-router/other-runner/' "$bin" > "$harness"
+  chmod +x "$harness"
+  [[ $(wc -c < "$bin") -eq $(wc -c < "$harness") ]]
+  touch "$twin.signing.ABC123" "$twin.signing.ABC123.cstemp"
+  : > "$FAKE_SIGN_LOG"
+  case "$mode" in
+    sweep) "$runner" "$bin" > /dev/null ;;
+    sign-only) "$runner" --sign-only "$bin" ;;
+    rebuild)
+      FAKE_REBUILD_TWIN="$twin" "$runner" --sign-only "$bin"
+      grep -qx 'new build' "$twin"
+      [[ -z "$(find "$root/deps" -name '*.signing.*')" ]]
+      continue ;;
+    source-swap)
+      make_executable "$root/replacement"
+      SWAP_DURING_CLONE="$root/replacement" "$runner" --sign-only "$bin"
+      [[ ! -e "$root/replacement" ]]
+      grep -Fxq "echo ran replacement" "$bin"
+      grep -Fxq "echo ran codex-router" "$clone"
+      cmp -s "$clone" "$twin"
+      [[ -z "$(find "$root" -name '*.signing.*')" ]]
+      continue ;;
+    interrupt)
+      status=0
+      INTERRUPT_TWIN_COPY=true "$runner" --sign-only "$bin" || status=$?
+      [[ $status == 143 ]]
+      [[ -z "$(find "$root" -name '*.signing.*')" ]]
+      continue ;;
+    rewrite)
+      FAKE_REWRITE_TWIN="$clone" "$runner" --sign-only "$bin"
+      grep -qx 'changed in place' "$clone"
+      [[ -z "$(find "$root/deps" -name '*.signing.*')" ]]
+      continue ;;
+  esac
+  [[ ! "$bin" -ef "$clone" && ! "$bin" -ef "$twin" && ! "$clone" -ef "$twin" ]]
+  cmp -s "$bin" "$clone"
+  cmp -s "$bin" "$twin"
+  if grep -q SIGNED "$harness" "$unrelated"; then exit 1; fi
+  rm -f "$unrelated"
+  grep -Fxq '# SIGNED dev.shravansunder.codex-router.debug' "$twin"
+  [[ $(wc -l < "$FAKE_SIGN_LOG") -eq 1 ]]
+  [[ -z "$(find "$root/deps" -name '*.signing.*')" ]]
+  make_executable "$root/unsigned"
+  make_executable "$root/examples/example"
+  echo '# WRONGTEAM dev.shravansunder.test.example' >> "$root/examples/example"
+  status=0
+  "$runner" --audit-unsigned "$root" 2> "$root/errors" || status=$?
+  [[ $status == 1 ]]
+  for offender in "$root/unsigned" "$harness" "$root/examples/example"; do
+    grep -Fxq "$offender" "$root/errors"
+  done
+  [[ $(wc -l < "$root/errors") -eq 3 ]]
+  "$runner" --sign-only "$harness" "$root/unsigned" "$root/examples/example"
+  "$runner" --audit-unsigned "$root"
+  rm -f "$clone"
+  cp "$bin" "$clone"
+  [[ ! "$bin" -ef "$clone" ]]
+  "$runner" --audit-unsigned "$root"
+done
+
+# A feature change replaces the top-level bin but leaves the older signed
+# artifact in deps. Its identity must still belong to that program.
+mixed="$fixture_root/mixed"
+mkdir -p "$mixed/deps"
+for program in codex-router agent-collaboration agent-sessions board-debug-runtime codex-router-tailnet-verification-host; do
+  current="$mixed/$program"
+  previous="$mixed/deps/${program//-/_}-0123456789abcdef"
+  make_executable "$current"
+  case "$program" in
+    codex-router-tailnet-verification-host) identifier="dev.shravansunder.test.$program" ;;
+    *) identifier="dev.shravansunder.$program.debug" ;;
+  esac
+  echo "# SIGNED $identifier" >> "$current"
+  cp "$current" "$previous"
+  echo '# earlier feature set' >> "$previous"
+done
+"$runner" --audit-unsigned "$mixed"
+older="$mixed/deps/codex_router-0123456789abcdef"
+for marker in 'ADHOC dev.shravansunder.codex-router.debug' \
+              'WRONGTEAM dev.shravansunder.codex-router.debug' \
+              'SIGNED dev.shravansunder.agent-sessions.debug'; do
+  echo "# $marker" >> "$older"
+  status=0
+  "$runner" --audit-unsigned "$mixed" 2> "$mixed/errors" || status=$?
+  [[ $status == 1 && "$(cat "$mixed/errors")" == "$older" ]]
+done
 echo "cargo debug signing runner: all checks passed"

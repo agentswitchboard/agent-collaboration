@@ -24,9 +24,13 @@ async fn credit_source_assessment_does_not_wait_for_selection_reservation_lock()
 
     let assessment = tokio::time::timeout(
         crate::websocket::POST_EXHAUSTION_ALTERNATIVE_SELECTION_TIMEOUT,
-        fixture
-            .assessor
-            .assess_source_account(&fixture.account_id, 1, RouteBand::Responses, true),
+        fixture.assessor.assess_source_account(
+            &fixture.account_id,
+            1,
+            RouteBand::Responses,
+            true,
+            None,
+        ),
     )
     .await
     .expect("read-only source assessment should finish inside the existing 250ms bound");
@@ -241,7 +245,7 @@ async fn assert_policy_revocation_waits_for_terminal_delivery(
     assert_eq!(
         fixture
             .assessor
-            .assess_source_account(&fixture.account_id, 1, RouteBand::Responses, true,)
+            .assess_source_account(&fixture.account_id, 1, RouteBand::Responses, true, None)
             .await,
         AccountSourceAdmission::PermittedByCreditBackedQuota,
         "fresh positive credit authority should permit an exhausted account"
@@ -477,6 +481,7 @@ impl LiveAccountAdmissionAssessor for TerminalDuringSourceReadAssessor {
         _pinned_credential_generation: u64,
         _route_band: RouteBand,
         _credit_backed_at_selection: bool,
+        _session_id: Option<&'a str>,
     ) -> BoxFuture<'a, AccountSourceAdmission> {
         let assessment_index = self
             .source_assessment_count
@@ -515,6 +520,7 @@ impl LiveAccountAdmissionAssessor for BlockingSourceReadAssessor {
         _pinned_credential_generation: u64,
         _route_band: RouteBand,
         _credit_backed_at_selection: bool,
+        _session_id: Option<&'a str>,
     ) -> BoxFuture<'a, AccountSourceAdmission> {
         Box::pin(async move {
             self.entered.notify_one();
@@ -535,7 +541,7 @@ async fn a_closed_source_state_pool_fails_closed_before_admitting_a_create() {
     assert_eq!(
         fixture
             .assessor
-            .assess_source_account(&fixture.account_id, 1, RouteBand::Responses, true)
+            .assess_source_account(&fixture.account_id, 1, RouteBand::Responses, true, None)
             .await,
         AccountSourceAdmission::ReconnectRequired
     );

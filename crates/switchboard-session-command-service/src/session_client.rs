@@ -4,6 +4,7 @@ use crate::{
     command_core::{DRIVE, NotAdmitted, READ},
 };
 use std::sync::Arc;
+use switchboard_session_calls::session_account as account;
 use switchboard_session_calls::{
     ReadContractVersion, UnavailableReason,
     session_client::{
@@ -24,6 +25,8 @@ fn omit_v2_approval_flags(modes: &mut [AgentMode]) {
 }
 
 fn v2_capabilities(mut capabilities: SessionCapabilities) -> SessionCapabilities {
+    capabilities.current_account_label = None;
+    capabilities.account_switch_supported = None;
     omit_v2_approval_flags(&mut capabilities.modes);
     capabilities
 }
@@ -73,12 +76,95 @@ impl SessionCommandService {
         )
     }
 
+    pub(crate) async fn admit_account_options(
+        &self,
+        principal: &VerifiedReadPrincipal,
+        request: account::SessionAccountOptionsRequest,
+    ) -> GuardedReply<account::SessionAccountOptionsResponse> {
+        let core = &self.core;
+        if !request.read_version.supports_v3() {
+            return denied(NotAdmitted::Refused);
+        }
+        let admitted = match core
+            .admit(principal, &request.address, request.read_version, READ)
+            .await
+        {
+            Ok(value) => value,
+            Err(error) => return denied(error),
+        };
+        let answer = self.read_account_options(&admitted.log_key).await;
+        self.client_reply(admitted.fence, answer)
+    }
+
+    pub(crate) async fn admit_switch_account(
+        &self,
+        principal: &VerifiedReadPrincipal,
+        request: account::SessionAccountSwitchRequest,
+    ) -> GuardedReply<account::SessionAccountSwitchResponse> {
+        let core = &self.core;
+        if !request.read_version.supports_v3()
+            || !core.agent.owns_machine(principal.person_id())
+            || request
+                .request_id
+                .parse::<workspace_ids::RequestId>()
+                .is_err()
+        {
+            return denied(NotAdmitted::Refused);
+        }
+        let admitted = match core
+            .admit(principal, &request.address, request.read_version, DRIVE)
+            .await
+        {
+            Ok(value) => value,
+            Err(error) => return denied(error),
+        };
+        let service = self.clone();
+        let fence = admitted.fence.clone();
+        let key = admitted.log_key;
+        // A disconnected HTTP reader cannot abandon an already journaled filesystem move.
+        let answer = core
+            .switch_tasks
+            .spawn(async move {
+                let execution = service.core.switch_execution(&key);
+                loop {
+                    // A contender can observe the durable hold under the command lock.
+                    // Never await the driver while owning that lock.
+                    let driver = execution.try_lock();
+                    let order = service.core.owner(&key).lock_owned().await;
+                    if !service.core.gate.holds(&fence) || service.core.fork_stop.is_cancelled() {
+                        return None;
+                    }
+                    if let Ok(_driver) = driver {
+                        let result = service.submit_switch(&key, request, fence, order).await;
+                        if !service.core.switch_held(&key).await {
+                            service.dispatch_waiting(&key).await;
+                        }
+                        return result;
+                    }
+                    match service.concurrent_switch(&key, &request).await? {
+                        std::ops::ControlFlow::Break(answer) => return Some(answer),
+                        std::ops::ControlFlow::Continue(()) => {
+                            drop(order);
+                            tokio::select! {
+                                () = service.core.fork_stop.cancelled() => return None,
+                                guard = execution.lock() => drop(guard),
+                            }
+                        }
+                    }
+                }
+            })
+            .await
+            .ok()
+            .flatten();
+        self.client_reply(admitted.fence, answer)
+    }
+
     pub async fn capabilities(
         &self,
         principal: &VerifiedReadPrincipal,
         request: CapabilitiesRequest,
     ) -> GuardedReply<ClientReply<SessionCapabilities>> {
-        if request.read_version != ReadContractVersion::V2 {
+        if !request.read_version.supports_v2() {
             return denied(NotAdmitted::Refused);
         }
         let core = &self.core;
@@ -106,7 +192,24 @@ impl SessionCommandService {
             .agent
             .capabilities_for_client(&admitted.log_key, driver, owner, open)
             .await;
-        self.client_reply(admitted.fence, answer.map(v2_capabilities))
+        let badge = if request.read_version.supports_v3() {
+            self.read_account_options(&admitted.log_key).await
+        } else {
+            None
+        };
+        self.client_reply(
+            admitted.fence,
+            answer.map(|mut capabilities| {
+                if request.read_version.supports_v3() {
+                    capabilities.account_switch_supported =
+                        Some(badge.as_ref().is_some_and(|b| b.can_switch_in_place));
+                    capabilities.current_account_label = badge.and_then(|b| b.current_label);
+                    capabilities
+                } else {
+                    v2_capabilities(capabilities)
+                }
+            }),
+        )
     }
 }
 
@@ -117,9 +220,7 @@ impl SessionCommandService {
         request: StartOptionsRequest,
     ) -> GuardedReply<ClientReply<StartOptions>> {
         let core = &self.core;
-        if request.read_version != ReadContractVersion::V2
-            || !core.agent.owns_machine(principal.person_id())
-        {
+        if !request.read_version.supports_v2() || !core.agent.owns_machine(principal.person_id()) {
             return denied(NotAdmitted::Refused);
         }
         let Some(fence) =
@@ -209,9 +310,7 @@ impl SessionCommandService {
             return denied(NotAdmitted::Refused);
         };
         let core = &self.core;
-        if request.read_version != ReadContractVersion::V2
-            || !core.agent.owns_machine(principal.person_id())
-        {
+        if !request.read_version.supports_v2() || !core.agent.owns_machine(principal.person_id()) {
             return denied(NotAdmitted::Refused);
         }
         let admitted = match core
@@ -390,9 +489,7 @@ impl SessionCommandService {
     ) -> GuardedReply<ClientReply<switchboard_session_payloads::session_client::FileResults>> {
         use switchboard_session_payloads::session_client::{FileRefusal, FileResults};
         let core = &self.core;
-        if request.read_version != ReadContractVersion::V2
-            || !core.agent.owns_machine(principal.person_id())
-        {
+        if !request.read_version.supports_v2() || !core.agent.owns_machine(principal.person_id()) {
             return denied(NotAdmitted::Refused);
         }
         let admitted = match core
@@ -451,7 +548,7 @@ impl SessionCommandService {
         action: SideQuestionAction,
     ) -> GuardedReply<ClientReply<SideQuestionReply>> {
         let core = &self.core;
-        if version != ReadContractVersion::V2
+        if !version.supports_v2()
             || !core.agent.owns_machine(principal.person_id())
             || matches!(&action, SideQuestionAction::Ask(text)
                 if text.len() > 64 * 1024 || !text.chars().any(|ch| !ch.is_whitespace() && !ch.is_control()))

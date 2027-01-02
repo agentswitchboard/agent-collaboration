@@ -21,6 +21,8 @@ pub use loopback_caller::{
 };
 #[cfg(target_os = "macos")]
 pub use macos_security::verify_connected_peer;
+#[cfg(debug_assertions)]
+pub use own_programs::BOARD_DEBUG_RUNTIME_IDENTIFIER;
 #[cfg(all(target_os = "macos", any(debug_assertions, test)))]
 pub use own_programs::PinnedTestProgram;
 pub use own_programs::{
@@ -29,6 +31,32 @@ pub use own_programs::{
     hardened_policy,
 };
 pub use release_version::{MalformedReleaseVersion, ReleaseVersion};
+
+#[cfg(all(target_os = "macos", debug_assertions))]
+pub fn verify_current_debug_process(identifier: &str) -> Check<[u8; 20]> {
+    macos_security::verify_current_process(&hardened_policy(identifier, None, None))
+}
+
+pub fn require_signed_debug_process(
+    expected_identifier: &str,
+    executable_name: &str,
+    running_in_github_actions: bool,
+) -> Result<(), String> {
+    #[cfg(all(target_os = "macos", debug_assertions))]
+    if !running_in_github_actions && verify_current_debug_process(expected_identifier).is_err() {
+        return Err(format!(
+            "refusing to run unsigned debug {executable_name}: process does not satisfy Developer ID signature {expected_identifier} (team {SWITCHBOARD_TEAM_ID}). Sign it first with `scripts/cargo_debug_signing_runner.sh --sign-only <path>` or launch via Cargo's debug signing runner."
+        ));
+    }
+    #[cfg(not(all(target_os = "macos", debug_assertions)))]
+    let _ = (
+        expected_identifier,
+        executable_name,
+        running_in_github_actions,
+    );
+    Ok(())
+}
+
 pub struct PeerPolicy<'a> {
     pub identifier: &'a str,
     pub team_id: &'a str,

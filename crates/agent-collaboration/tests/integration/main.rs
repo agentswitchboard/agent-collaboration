@@ -1,5 +1,8 @@
 //! Original test roots retain their case namespaces.
 
+#[cfg(all(target_os = "macos", debug_assertions))]
+mod debug_signing;
+
 #[path = "../automation_live_support/proof_context.rs"]
 mod proof_context;
 

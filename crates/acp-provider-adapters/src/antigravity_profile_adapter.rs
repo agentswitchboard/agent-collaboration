@@ -210,7 +210,10 @@ fn is_real_profile_directory(directory: &Path) -> io::Result<bool> {
     }
 }
 
-fn managed_profile_home(router_root: &Path, profile_home: &Path) -> io::Result<Option<PathBuf>> {
+pub(crate) fn managed_profile_home(
+    router_root: &Path,
+    profile_home: &Path,
+) -> io::Result<Option<PathBuf>> {
     let router_root: PathBuf = router_root.components().collect();
     if !is_real_profile_directory(&router_root)? {
         return Ok(None);

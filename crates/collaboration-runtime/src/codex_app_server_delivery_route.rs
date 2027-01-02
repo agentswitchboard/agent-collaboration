@@ -3,7 +3,7 @@ use crate::EndpointDirectory;
 use crate::NativeControlBackend;
 use crate::native_message_dispatch::{
     NativeMessageBody, NativeMessageParams, NativeThreadStatus, NativeThreadStatusReadError,
-    read_native_thread_status,
+    ResumeQuarantine, read_native_thread_status,
 };
 use agent_automation::{
     CessationEvidence, NativeEffectEvidence, PreparationEffect, RouteEffectEvidence,
@@ -32,10 +32,20 @@ pub struct CodexAppServerDeliveryRoute {
     endpoints: EndpointDirectory,
     backend: NativeControlBackend,
     holder: std::sync::Arc<crate::UnmaterializedThreadHolder>,
+    quarantine: ResumeQuarantine,
+}
+
+pub struct CodexHostText {
+    pub target: SessionRef,
+    pub text: MessageText,
+    pub load_policy: collaboration_contracts::LoadPolicy,
+    pub mode: MessageDelivery,
+    pub attempt: String,
 }
 
 struct NativeRouteDeliveryRequest {
     target: SessionRef,
+    load_policy: collaboration_contracts::LoadPolicy,
     body: NativeMessageBody,
     mode: MessageDelivery,
     precondition: DeliveryPrecondition,
@@ -56,7 +66,21 @@ impl CodexAppServerDeliveryRoute {
             endpoints,
             backend,
             holder,
+            quarantine: ResumeQuarantine::default(),
         }
+    }
+
+    pub fn wake_rescan(&self) -> std::sync::Arc<tokio::sync::Notify> {
+        self.holder.wake_rescan.clone()
+    }
+
+    /// Recheck the native catalog before a Host notice takes custody.
+    pub async fn can_resume(&self, target: &SessionRef) -> Result<bool, DeliveryContractError> {
+        let id = String::from(target.session_id.clone());
+        codex_native_integration::StoredThreadCatalog::archived_at(&self.backend.codex_home, &id)
+            .await
+            .map(|flag| flag != Some(true))
+            .map_err(|_| DeliveryContractError::ClientOperation)
     }
 
     /// Writes Host-composed text (an inbox notice or a wake line) into a Codex thread.
@@ -71,9 +95,49 @@ impl CodexAppServerDeliveryRoute {
         correlation: DeliveryCorrelationId,
         attempt: agent_automation::AttemptId,
     ) -> Result<collaboration_contracts::NativeDeliveryResult, DeliveryContractError> {
+        self.deliver_host_text_with_policy(
+            target,
+            text,
+            mode,
+            correlation,
+            attempt,
+            collaboration_contracts::LoadPolicy::MayLoad,
+        )
+        .await
+    }
+
+    pub async fn write_host_text(
+        &self,
+        input: CodexHostText,
+    ) -> Result<collaboration_contracts::NativeDeliveryResult, DeliveryContractError> {
+        let correlation = DeliveryCorrelationId::try_from(input.attempt.clone())
+            .map_err(|_| DeliveryContractError::InvalidEvidence)?;
+        let attempt = agent_automation::AttemptId::try_from(input.attempt)
+            .map_err(|_| DeliveryContractError::InvalidEvidence)?;
+        self.deliver_host_text_with_policy(
+            input.target,
+            input.text,
+            input.mode,
+            correlation,
+            attempt,
+            input.load_policy,
+        )
+        .await
+    }
+
+    async fn deliver_host_text_with_policy(
+        &self,
+        target: SessionRef,
+        text: MessageText,
+        mode: MessageDelivery,
+        correlation: DeliveryCorrelationId,
+        attempt: agent_automation::AttemptId,
+        load_policy: collaboration_contracts::LoadPolicy,
+    ) -> Result<collaboration_contracts::NativeDeliveryResult, DeliveryContractError> {
         self.deliver_native(
             NativeRouteDeliveryRequest {
                 target,
+                load_policy,
                 body: NativeMessageBody::PreparedPush(text),
                 mode,
                 precondition: DeliveryPrecondition::Unpinned,
@@ -181,7 +245,7 @@ impl CodexAppServerDeliveryRoute {
                 effects.permission_differences = binding.permission_differences().to_vec();
                 sink.record(RouteEffectEvidence::CodexAppServer(effects.clone()))
                     .await?;
-                let mut response = crate::native_message_dispatch::dispatch_message(
+                let mut response = crate::native_message_dispatch::dispatch_with_holder(
                     crate::native_message_dispatch::NativeMessageRequest {
                         params,
                         id: json!(request.attempt.as_str()),
@@ -191,6 +255,9 @@ impl CodexAppServerDeliveryRoute {
                         attempt_deadline: Some(deadline),
                         held_connection: Some(binding.connection_mut()),
                     },
+                    None,
+                    request.load_policy,
+                    &self.quarantine,
                 )
                 .await;
                 if let crate::native_message_dispatch::NativeMessageOutcome::Accepted(receipt) =
@@ -262,6 +329,8 @@ impl CodexAppServerDeliveryRoute {
                         held_connection: None,
                     },
                     Some(&self.holder),
+                    request.load_policy,
+                    &self.quarantine,
                 )
                 .await;
                 (response, false)
@@ -437,6 +506,7 @@ impl SessionDeliveryRoute for CodexAppServerDeliveryRoute {
             self.deliver_native(
                 NativeRouteDeliveryRequest {
                     target: request.target,
+                    load_policy: request.payload.load_policy,
                     body: NativeMessageBody::PreparedPush(request.payload.line),
                     mode: request.mode,
                     precondition: request.precondition,

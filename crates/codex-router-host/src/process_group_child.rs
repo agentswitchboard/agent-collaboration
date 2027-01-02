@@ -1,16 +1,12 @@
 //! Safe retained Tokio child and exact Unix process-group signal primitives.
 
-use std::ffi::OsStr;
-use std::ffi::OsString;
+use codex_native_integration::{is_rex_env_key, strip_rex_env_std, strip_rex_env_tokio};
+use rustix::process::{Pid, Signal};
+use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
-use std::process::ExitStatus;
-use std::process::Stdio;
-
-use rustix::process::Pid;
-use rustix::process::Signal;
+use std::process::{ExitStatus, Stdio};
 use thiserror::Error;
-use tokio::process::Child;
-use tokio::process::Command;
+use tokio::process::{Child, Command};
 
 /// Child stdout/stderr behavior selected by the composition root.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -92,23 +88,22 @@ impl ChildCommandSpec {
 
     /// Retains argv/environment/output while pinning an owner-captured executable.
     pub(crate) fn command_for_executable(&self, executable: &std::path::Path) -> Command {
-        let mut command = Command::new(executable);
-        command.args(&self.arguments).envs(self.environment.clone());
-        match self.output {
-            ChildOutput::Inherit => {}
-            ChildOutput::Null => {
-                command.stdout(Stdio::null()).stderr(Stdio::null());
-            }
-            ChildOutput::Telemetry => {
-                command.stdout(Stdio::null()).stderr(Stdio::piped());
-            }
+        let mut command = Command::from(self.std_command_for_executable(executable));
+        if self.output == ChildOutput::Telemetry {
+            command.stderr(Stdio::piped());
         }
         command
     }
 
     pub(crate) fn std_command(&self) -> std::process::Command {
-        let mut command = std::process::Command::new(&self.executable);
-        command.args(&self.arguments).envs(self.environment.clone());
+        self.std_command_for_executable(&self.executable)
+    }
+
+    fn std_command_for_executable(&self, executable: &std::path::Path) -> std::process::Command {
+        let mut command = std::process::Command::new(executable);
+        strip_rex_env_std(&mut command);
+        let env = self.environment.iter().filter(|(k, _)| !is_rex_env_key(k));
+        command.args(&self.arguments).envs(env.map(|(k, v)| (k, v)));
         if self.output != ChildOutput::Inherit {
             command.stdout(Stdio::null()).stderr(Stdio::null());
         }
@@ -155,6 +150,7 @@ impl ProcessGroupChild {
         diagnostic_source: Option<&'static str>,
     ) -> Result<Self, ProcessGroupError> {
         command.env_remove(crate::inherited_lock_environment());
+        strip_rex_env_tokio(command);
         command.process_group(0);
         let mut child = command.spawn().map_err(ProcessGroupError::Spawn)?;
         if let (Some(source), Some(stderr)) = (diagnostic_source, child.stderr.take()) {
@@ -278,3 +274,7 @@ pub enum ProcessGroupError {
     #[error("failed waiting for retained child: {0}")]
     Wait(#[source] std::io::Error),
 }
+
+#[cfg(test)]
+#[path = "process_group_child_test.rs"]
+mod tests;

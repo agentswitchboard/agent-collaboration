@@ -320,6 +320,7 @@ impl OwnerTransition {
             | SessionEvent::InputAccepted { .. }
             | SessionEvent::TurnEnded { .. }
             | SessionEvent::StateChanged { .. }
+            | SessionEvent::AccountStateChanged { .. }
             | SessionEvent::ResyncRequired { .. } => return Err(OwnerRejection::IgnoredLate),
         }
         Ok(())

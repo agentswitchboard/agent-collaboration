@@ -186,6 +186,9 @@ pub struct SessionItem {
     deny_unknown_fields
 )]
 pub enum SessionEvent {
+    AccountStateChanged {
+        payload: Box<switchboard_session_payloads::session_account::AccountStateChangedPayload>,
+    },
     TurnStarted {
         turn_id: String,
         input_id: crate::InputId,

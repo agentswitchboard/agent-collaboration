@@ -31,6 +31,7 @@ impl HeldThread {
 
 #[derive(Default)]
 pub struct UnmaterializedThreadHolder {
+    pub(crate) wake_rescan: std::sync::Arc<tokio::sync::Notify>,
     approvals: codex_acp_adapter::CodexApprovals,
     access: Option<std::sync::Arc<dyn codex_acp_adapter::CodexSessionAccess>>,
     threads: Mutex<BTreeMap<String, HeldThread>>,

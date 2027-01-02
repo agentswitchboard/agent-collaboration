@@ -19,7 +19,7 @@ use crate::command_requests::{
     every_tool_call, finalize_stage, local_owner, refusal_of, rename, status, ticket,
     unavailable_of, unknown_blob,
 };
-use crate::read_ticket_fixture::{OWNER, ReadTicketFixture};
+use crate::read_ticket_fixture::{OWNER, ReadTicketFixture, v7};
 use crate::session_command_rig::CommandRig;
 
 /// An agent session's `Bearer` token, bound to a session the Router holds.
@@ -41,6 +41,9 @@ fn agent_bearer(registry: &SessionMcpTokenRegistry) -> (&'static str, String) {
     (AUTHORIZATION.as_str(), format!("Bearer {token}"))
 }
 
+#[path = "account_switch_http.rs"]
+mod account_switch_http;
+
 #[tokio::test]
 async fn the_session_endpoint_lists_the_command_tools_and_no_other_endpoint_does() {
     let rig = CommandRig::open(ReadTicketFixture::synced(2), None).await;
@@ -59,10 +62,21 @@ async fn the_session_endpoint_lists_the_command_tools_and_no_other_endpoint_does
         contract(schemars::schema_for!(RequestStatusRequest)),
         contract(schemars::schema_for!(BodyRangeRequest)),
     ];
+    use switchboard_session_calls::session_account::{
+        SessionAccountOptionsRequest, SessionAccountSwitchRequest,
+    };
     use switchboard_session_calls::session_client::{
         CapabilitiesRequest, SettingsChangeRequest, StartOptionsRequest,
     };
     let client = [
+        (
+            "session_account_options",
+            contract(schemars::schema_for!(SessionAccountOptionsRequest)),
+        ),
+        (
+            "session_account_switch",
+            contract(schemars::schema_for!(SessionAccountSwitchRequest)),
+        ),
         (
             "session_files_find",
             contract(schemars::schema_for!(
@@ -262,7 +276,7 @@ async fn assert_rejected_before_lookup(rig: &CommandRig) {
     for (tool, mut body) in calls {
         for version in [
             json!(0),
-            json!(3),
+            json!(4),
             json!(99),
             json!("1"),
             json!(4294967296_u64),
@@ -349,7 +363,11 @@ async fn session_tools_require_the_served_read_version_before_lookup() {
     let rig = CommandRig::open(ReadTicketFixture::synced(2), None).await;
     assert_rejected_before_lookup(&rig).await;
     drop(rig);
-    for version in [ReadContractVersion::V1, ReadContractVersion::V2] {
+    for version in [
+        ReadContractVersion::V1,
+        ReadContractVersion::V2,
+        ReadContractVersion::V3,
+    ] {
         let rig = CommandRig::open(ReadTicketFixture::synced(2), None).await;
         let before = rig.session.directory_lookups();
         exercise_reads(&rig, version).await;
@@ -429,6 +447,12 @@ async fn session_client_tools_enforce_version_and_ticket_scope_before_effects() 
         .call("session_capabilities", &capabilities, &owner)
         .await
         .2;
+    assert_eq!(view["can"]["changeSettings"], json!({"yes":true}));
+    assert!(view.get("currentAccountLabel").is_none());
+    assert!(view.get("accountSwitchSupported").is_none());
+    let v3 = json!({"address":address,"readVersion":3});
+    let view = rig.call("session_capabilities", &v3, &owner).await.2;
+    assert_eq!(view["accountSwitchSupported"], false);
     assert_eq!(view["can"]["changeSettings"], json!({"yes":true}));
     let found = rig.call("session_files_find", &files, &owner).await.2;
     assert_eq!(found["entries"][0]["path"], "a.txt");
@@ -729,6 +753,8 @@ fn image_upload(rig: &CommandRig) -> Value {
 async fn revoked_tickets_release_no_client_reply() {
     use crate::read_ticket_fixture::workspace;
     for tool in [
+        "session_account_options",
+        "session_account_switch",
         "session_capabilities",
         "session_start_options",
         "session_settings_change",
@@ -742,6 +768,10 @@ async fn revoked_tickets_release_no_client_reply() {
         ))];
         let address = rig.session.address();
         let args = match tool {
+            "session_account_options" => json!({"address":address,"readVersion":3}),
+            "session_account_switch" => {
+                json!({"address":address,"readVersion":3,"requestId":v7(0x7401),"targetProfileId":"b","timing":"atTurnEnd"})
+            }
             "session_start_options" => json!({"workspaceId":workspace(1),"readVersion":2}),
             "session_files_find" => {
                 json!({"address":address,"kind":"any","query":"a","limit":50,"readVersion":2})

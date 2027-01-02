@@ -19,6 +19,7 @@ struct Terminal {
     peer: Mutex<Option<TerminalPeerSnapshot>>,
     enabled: AtomicBool,
     unavailable: AtomicBool,
+    refuse_writes: AtomicBool,
     reads: AtomicUsize,
     writes: AtomicUsize,
 }
@@ -37,7 +38,12 @@ impl TerminalClaudePeerPort for Terminal {
         assert_eq!(session_id, SESSION);
         assert_eq!(text, WARM_PROMPT_TEXT);
         self.writes.fetch_add(1, Ordering::SeqCst);
-        Box::pin(std::future::ready(TerminalWarmWriteOutcome::Delivered))
+        let outcome = if self.refuse_writes.load(Ordering::SeqCst) {
+            TerminalWarmWriteOutcome::Busy
+        } else {
+            TerminalWarmWriteOutcome::Delivered
+        };
+        Box::pin(std::future::ready(outcome))
     }
 }
 
@@ -87,6 +93,7 @@ impl Fixture {
             })),
             enabled: AtomicBool::new(enabled),
             unavailable: AtomicBool::new(false),
+            refuse_writes: AtomicBool::new(false),
             reads: AtomicUsize::new(0),
             writes: AtomicUsize::new(0),
         });
@@ -125,26 +132,133 @@ async fn fast_and_observed_warms_preserve_the_window_and_real_completion_restart
     use TerminalPeerStatus::{Busy, Idle};
     for fast in [true, false] {
         let mut fixture = Fixture::start(true).await;
-        let late = Duration::from_secs(10_000);
-        fixture.poll(late, Idle, 0).await;
-        assert_eq!(fixture.writes(), 1);
-        assert!(fixture.in_flight());
-        if fast {
-            fixture.poll(SECOND, Idle, 10_001).await;
-        } else {
-            fixture.poll(SECOND, Busy, 0).await;
+        let mut elapsed = Duration::ZERO;
+        let mut writes = 0usize;
+        // Warm on time until the 3h keep-warm window from the initial idle end expires;
+        // fast and observed warm completions must NOT extend that window.
+        while elapsed + EVERY < WINDOW {
+            fixture
+                .poll(EVERY, Idle, elapsed.as_secs().cast_signed())
+                .await;
+            elapsed += EVERY;
+            writes += 1;
+            assert_eq!(fixture.writes(), writes);
             assert!(fixture.in_flight());
-            fixture.poll(Duration::ZERO, Idle, 0).await;
+            if fast {
+                fixture
+                    .poll(SECOND, Idle, (elapsed + SECOND).as_secs().cast_signed())
+                    .await;
+                elapsed += SECOND;
+            } else {
+                fixture
+                    .poll(SECOND, Busy, elapsed.as_secs().cast_signed())
+                    .await;
+                elapsed += SECOND;
+                assert!(fixture.in_flight());
+                fixture
+                    .poll(Duration::ZERO, Idle, elapsed.as_secs().cast_signed())
+                    .await;
+            }
+            assert!(!fixture.in_flight());
         }
-        assert!(!fixture.in_flight());
 
-        fixture.poll(WINDOW - late - SECOND, Idle, 10_001).await;
-        assert_eq!(fixture.writes(), 1);
-        fixture.poll(SECOND, Busy, 10_801).await;
-        fixture.poll(SECOND, Idle, 10_802).await;
-        fixture.poll(EVERY, Idle, 10_802).await;
-        assert_eq!(fixture.writes(), 2);
+        // Poll AT the next armed deadline (elapsed + EVERY > WINDOW): the deadline is
+        // on time (0s late), so only the original 3h keep-warm window from last_real_end
+        // suppresses it. If warm turns had extended the window, this poll would write.
+        fixture
+            .poll(EVERY, Idle, (elapsed + EVERY).as_secs().cast_signed())
+            .await;
+        elapsed += EVERY;
+        assert!(elapsed >= WINDOW);
+        assert_eq!(fixture.writes(), writes);
+
+        // A real Busy -> Idle turn restarts the window and warms on time after EVERY.
+        fixture
+            .poll(SECOND, Busy, (elapsed + SECOND).as_secs().cast_signed())
+            .await;
+        elapsed += SECOND;
+        fixture
+            .poll(SECOND, Idle, (elapsed + SECOND).as_secs().cast_signed())
+            .await;
+        elapsed += SECOND;
+        fixture
+            .poll(EVERY, Idle, elapsed.as_secs().cast_signed())
+            .await;
+        assert_eq!(fixture.writes(), writes + 1);
     }
+}
+
+#[tokio::test]
+async fn missed_warm_after_sleep_or_reenable_sends_no_writes() {
+    use TerminalPeerStatus::{Busy, Idle};
+
+    // 1. Sleep jump well past EVERY + 30s drops the missed ping (0 writes),
+    //    and a real Busy -> Idle turn afterwards resumes warming on time.
+    let mut sleeping = Fixture::start(true).await;
+    sleeping.poll(Duration::from_secs(10_000), Idle, 0).await;
+    assert_eq!(sleeping.writes(), 0);
+    assert!(!sleeping.in_flight());
+    sleeping.poll(SECOND, Busy, 10_001).await;
+    sleeping.poll(SECOND, Idle, 10_002).await;
+    sleeping.poll(EVERY, Idle, 10_002).await;
+    assert_eq!(sleeping.writes(), 1);
+
+    // 2. Re-enabling after sitting disabled past EVERY + 30s drops the missed ping (0 writes).
+    let mut reenabled = Fixture::start(false).await;
+    reenabled.poll(EVERY, Idle, 0).await;
+    assert_eq!(reenabled.writes(), 0);
+    reenabled.terminal.enabled.store(true, Ordering::SeqCst);
+    reenabled.poll(Duration::from_secs(60), Idle, 0).await;
+    reenabled.coordinator.invalidate_policy();
+    reenabled.poll(Duration::ZERO, Idle, 0).await;
+    assert_eq!(reenabled.terminal.reads.load(Ordering::SeqCst), 2);
+    assert_eq!(reenabled.writes(), 0);
+
+    // 3. Real macOS sleep: monotonic advances 239s, UTC jumps +2h while monotonic pauses,
+    //    then 1s later monotonic hits EVERY (240s) with 0s mono lateness -> 0 writes.
+    use router_clock::ClockNow;
+    let mut mac_sleep = Fixture::start(true).await;
+    mac_sleep.poll(EVERY - SECOND, Idle, 0).await;
+    assert_eq!(mac_sleep.writes(), 0);
+    mac_sleep
+        .clock
+        .set_utc(mac_sleep.clock.utc_now() + chrono::Duration::hours(2));
+    mac_sleep.poll(SECOND, Idle, 0).await;
+    assert_eq!(mac_sleep.writes(), 0);
+    assert!(!mac_sleep.in_flight());
+
+    // 4. Setting change after real macOS sleep (mono = 60s, UTC jumped +2h) -> 0 writes.
+    let mut sleep_refresh = Fixture::start(false).await;
+    sleep_refresh.poll(Duration::from_secs(60), Idle, 0).await;
+    sleep_refresh
+        .clock
+        .set_utc(sleep_refresh.clock.utc_now() + chrono::Duration::hours(2));
+    sleep_refresh.terminal.enabled.store(true, Ordering::SeqCst);
+    sleep_refresh.coordinator.invalidate_policy();
+    sleep_refresh.poll(Duration::ZERO, Idle, 0).await;
+    sleep_refresh.poll(EVERY, Idle, 0).await;
+    assert_eq!(sleep_refresh.writes(), 0);
+
+    // 5. Backward NTP jump (-1h UTC) does not break an on-time terminal warm write.
+    let mut ntp = Fixture::start(true).await;
+    ntp.poll(EVERY - SECOND, Idle, 0).await;
+    ntp.clock
+        .set_utc(ntp.clock.utc_now() - chrono::Duration::hours(1));
+    ntp.poll(SECOND, Idle, 0).await;
+    assert_eq!(ntp.writes(), 1);
+
+    // 6. A refused/busy write disarms without scheduling a dead full-cadence retry (N1).
+    let mut refused = Fixture::start(true).await;
+    refused.terminal.refuse_writes.store(true, Ordering::SeqCst);
+    refused.poll(EVERY, Idle, 0).await;
+    assert_eq!(refused.writes(), 1);
+    assert!(refused.coordinator.sessions[SESSION].next.is_none());
+    refused
+        .terminal
+        .refuse_writes
+        .store(false, Ordering::SeqCst);
+    refused.poll(EVERY, Idle, 0).await;
+    assert_eq!(refused.writes(), 1, "no retry timer after refused write");
 }
 
 #[tokio::test]
@@ -167,7 +281,7 @@ async fn unchanged_idle_timestamp_settles_at_grace_and_allows_another_warm() {
 async fn disabled_policy_busy_and_disconnected_terminals_do_not_receive_writes() {
     use TerminalPeerStatus::{Busy, Idle};
     let mut fixture = Fixture::start(false).await;
-    fixture.poll(EVERY, Idle, 0).await;
+    fixture.poll(Duration::from_secs(120), Idle, 0).await;
     assert_eq!(fixture.writes(), 0);
     assert_eq!(fixture.coordinator.sessions[SESSION].cached, Some(None));
     fixture.terminal.enabled.store(true, Ordering::SeqCst);
@@ -177,12 +291,14 @@ async fn disabled_policy_busy_and_disconnected_terminals_do_not_receive_writes()
     fixture.coordinator.invalidate_policy();
     fixture.poll(Duration::ZERO, Idle, 0).await;
     assert_eq!(fixture.terminal.reads.load(Ordering::SeqCst), 2);
+    assert_eq!(fixture.writes(), 0);
+    fixture.poll(Duration::from_secs(60), Idle, 0).await;
     assert_eq!(fixture.writes(), 1);
-    fixture.poll(SECOND, Busy, 301).await;
-    fixture.poll(EVERY, Busy, 301).await;
+    fixture.poll(SECOND, Busy, 241).await;
+    fixture.poll(EVERY, Busy, 241).await;
     assert!(fixture.in_flight());
-    fixture.poll(SECOND, Idle, 542).await;
-    fixture.poll(EVERY, Busy, 782).await;
+    fixture.poll(SECOND, Idle, 482).await;
+    fixture.poll(EVERY, Busy, 722).await;
     assert_eq!(fixture.writes(), 1);
     *fixture.terminal.peer.lock().unwrap() = None;
     fixture.coordinator.scan().await;
@@ -195,7 +311,7 @@ async fn terminal_lookup_parks_after_three_failures_and_warms_on_admission() {
     fixture.terminal.unavailable.store(true, Ordering::SeqCst);
     fixture.coordinator.invalidate_policy();
     let baseline = fixture.terminal.reads.load(Ordering::SeqCst);
-    for (seconds, reads) in [(0, 1), (4, 1), (1, 2), (29, 2), (1, 3), (600, 3)] {
+    for (seconds, reads) in [(0, 1), (4, 1), (1, 2), (29, 2), (1, 3), (180, 3)] {
         fixture
             .poll(Duration::from_secs(seconds), TerminalPeerStatus::Idle, 0)
             .await;
@@ -213,6 +329,10 @@ async fn terminal_lookup_parks_after_three_failures_and_warms_on_admission() {
         .poll(Duration::ZERO, TerminalPeerStatus::Idle, 0)
         .await;
     assert_eq!(fixture.terminal.reads.load(Ordering::SeqCst), baseline + 4);
+    assert_eq!(fixture.writes(), 0);
+    fixture
+        .poll(Duration::from_secs(25), TerminalPeerStatus::Idle, 0)
+        .await;
     assert_eq!(fixture.writes(), 1);
 }
 

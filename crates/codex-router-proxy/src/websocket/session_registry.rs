@@ -61,6 +61,7 @@ impl WebSocketQuotaFloorNotifier {
 
 #[derive(Clone, Debug)]
 struct WebSocketCancellationEntry {
+    manual_pin_active: bool,
     session_id: u64,
     account_id: AccountId,
     token: CancellationToken,
@@ -167,11 +168,22 @@ impl WebSocketRevocationRegistry {
         )
     }
 
+    #[cfg(test)]
     pub(super) fn register_cancellation_with_peer_addr(
         &self,
         generation: TokenGeneration,
         account_id: AccountId,
         peer_addr: Option<SocketAddr>,
+    ) -> WebSocketSessionRegistration {
+        self.register_selected_account(generation, account_id, peer_addr, false)
+    }
+
+    pub(super) fn register_selected_account(
+        &self,
+        generation: TokenGeneration,
+        account_id: AccountId,
+        peer_addr: Option<SocketAddr>,
+        manual_pin_active: bool,
     ) -> WebSocketSessionRegistration {
         let cancellation = CancellationToken::new();
         let quota_floor_reconnect = CancellationToken::new();
@@ -195,6 +207,7 @@ impl WebSocketRevocationRegistry {
                 .entry(generation)
                 .or_default()
                 .push(WebSocketCancellationEntry {
+                    manual_pin_active,
                     session_id,
                     account_id,
                     token: cancellation.clone(),
@@ -222,7 +235,7 @@ impl WebSocketRevocationRegistry {
         for entry in cancellations
             .values()
             .flatten()
-            .filter(|entry| &entry.account_id == account_id)
+            .filter(|entry| &entry.account_id == account_id && !entry.manual_pin_active)
         {
             entry.quota_floor_reconnect.cancel();
         }
@@ -235,7 +248,7 @@ impl WebSocketRevocationRegistry {
         for entry in cancellations
             .values()
             .flatten()
-            .filter(|entry| &entry.account_id == account_id)
+            .filter(|entry| &entry.account_id == account_id && !entry.manual_pin_active)
         {
             entry.graceful_floor_switch.send_modify(|intent| {
                 intent.epoch = intent.epoch.saturating_add(1);

@@ -41,6 +41,7 @@ pub struct SessionAccountAffinity {
     account_id: Option<AccountId>,
     pin_version: u64,
     last_seen_unix_seconds: u64,
+    manual_pin_set_at_unix_seconds: Option<u64>,
 }
 
 impl SessionAccountAffinity {
@@ -76,7 +77,19 @@ impl SessionAccountAffinity {
             account_id,
             pin_version,
             last_seen_unix_seconds,
+            manual_pin_set_at_unix_seconds: None,
         }
+    }
+
+    #[must_use]
+    pub const fn manual_pin_set_at_unix_seconds(&self) -> Option<u64> {
+        self.manual_pin_set_at_unix_seconds
+    }
+
+    pub(crate) fn mark_manual(mut self, picked_at: u64) -> Option<Self> {
+        self.account_id.as_ref()?;
+        self.manual_pin_set_at_unix_seconds = Some(picked_at);
+        Some(self)
     }
 
     /// Returns the provider identity in the composite key.

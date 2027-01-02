@@ -139,6 +139,7 @@ const otherCrates = new Set([
   "switchboard-rex-delivery",
   "switchboard-router-broker",
   "switchboard-run-gate",
+  "switchboard-session-account-switch",
   "switchboard-session-command-service",
   "switchboard-session-events",
   "switchboard-session-log",

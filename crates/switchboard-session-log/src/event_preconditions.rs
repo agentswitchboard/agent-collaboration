@@ -129,6 +129,7 @@ impl MemberWriter<'_> {
                     Err(SessionLogEventRefusal::TurnNotOpen)
                 }
             }
+            Payload::AccountStateChanged { .. } => Ok(()),
             Payload::TitleChanged { .. } | Payload::Forked { .. } => Ok(()),
             Payload::Command { command } => {
                 return crate::command_projection::check_command(

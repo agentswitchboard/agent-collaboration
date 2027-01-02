@@ -229,6 +229,7 @@ async fn persisted_codex_direct_and_wake_cross_the_native_route_once_after_resta
         .ok()
         .unwrap();
     let push = HostPushDelivery {
+        rex: None,
         credentials,
         endpoints: Arc::new(FixedAdmittedEndpoints {
             admitted: target.clone(),

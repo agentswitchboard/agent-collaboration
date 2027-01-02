@@ -90,6 +90,22 @@ impl MessageEffects {
         }
         self.classified_failure(json!({"jsonrpc":"2.0","id":self.id,"error":{"code":-32050,"message":"Message operation failed","data":data}}), disposition)
     }
+    pub(crate) fn not_submitted(
+        &self,
+        stage: &str,
+        reason: DeliveryRejectionReason,
+        message: &str,
+    ) -> NativeMessageFailure {
+        let mut data = json!({"kind":"notSubmitted","stage":stage,"reason":reason,"message":message,
+            "effects":{"resume":self.resume,"submission":self.submission}});
+        if let (Some(fields), Some(id)) = (data.as_object_mut(), &self.correlation) {
+            fields.insert("clientUserMessageId".into(), json!(id));
+        }
+        self.classified_failure(
+            json!({"jsonrpc":"2.0","id":self.id,"error":{"code":-32050,"message":message,"data":data}}),
+            NativeFailureDisposition::Unsent(UnsentCause::for_rejection(reason)),
+        )
+    }
     pub fn local_rejection(
         &self,
         operation: &str,

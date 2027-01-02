@@ -65,7 +65,7 @@ test("merge groups cancel obsolete runs on the same queue ref and both planner p
 });
 
 const { empty, ts, scoped, variants, warm, full } = gatePlans;
-test("real gate accepts all selected job sets and requires full validation on merge groups", () => {
+test("real gate accepts all selected job sets and restricts merge groups to full, ts_only, or docs", () => {
   for (const env of [empty, ts, scoped, variants, warm, full]) gate(env, 0);
   gate({ ...full, GITHUB_EVENT_NAME: "merge_group" }, 0);
   for (const env of [empty, ts, scoped, variants, warm])
@@ -255,7 +255,12 @@ test("Clippy starts TUI before Rust setup and the unconditional harness before m
   for (const name of earlyScripts)
     assert.ok(clippyJob.indexOf(clippyStep(name)) < clippyJob.indexOf(rust), name);
   const harness = clippyStep(harnessCheck);
-  assert.ok(clippyJob.indexOf(rust) < clippyJob.indexOf(harness));
+  const fetch = clippyStep("Fetch locked dependencies for release metadata");
+  assert.ok(clippyJob.indexOf(rust) < clippyJob.indexOf(fetch));
+  assert.ok(clippyJob.indexOf(fetch) < clippyJob.indexOf(harness));
+  assert.match(fetch, /^        run: cargo fetch --locked$/mu);
+  assert.doesNotMatch(fetch, /background: true/u);
+  assert.match(harness, /^          CARGO_NET_OFFLINE: "true"$/mu);
   assert.ok(clippyJob.indexOf(harness) < clippyJob.indexOf(mbx));
   assert.match(harness, /^        id: verification_tests$/mu);
   assert.doesNotMatch(harness, /^        if:/mu);

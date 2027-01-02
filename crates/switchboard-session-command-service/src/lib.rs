@@ -4,6 +4,8 @@
 //! [`CommandAgentPort`] and Central only through [`CentralSessionCommandPort`], never inside a
 //! save. It serves no network itself; the Host wires its ports.
 
+mod account_switch;
+pub use account_switch::AccountSwitchRuntime;
 mod agent_output_correlation;
 mod agent_output_watch;
 mod attachment_upload;
