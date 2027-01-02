@@ -26,6 +26,7 @@ struct Recipient {
 impl Recipient {
     async fn start(kind: ProviderKind, error: Option<i32>) -> Self {
         let program = match kind {
+            ProviderKind::Codex => StoredCredentialHarness::Codex,
             ProviderKind::ClaudeCode => StoredCredentialHarness::Claude,
             ProviderKind::Antigravity => StoredCredentialHarness::Antigravity,
             ProviderKind::Cursor => StoredCredentialHarness::Cursor,

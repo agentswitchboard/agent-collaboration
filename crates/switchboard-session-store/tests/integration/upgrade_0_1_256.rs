@@ -413,7 +413,12 @@ async fn model_and_effort_upgrade_preserves_resets_and_registration_visibility()
         installed,
         [
             versions,
-            vec![20261230000001, 20261230000002, 20270101000001, 20270102000001]
+            vec![
+                20261230000001,
+                20261230000002,
+                20270101000001,
+                20270102000001
+            ]
         ]
         .concat()
     );

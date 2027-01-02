@@ -346,7 +346,14 @@ async fn only_a_router_in_the_caller_to_foreground_chain_prevents_binding() {
     // The test runner started Rex and sits above the foreground program.
     router.registrar.services.process = process;
     router.bind(&rex, 1, Harness::Claude, &pane).await.unwrap();
-    assert!(router.registrar.services.registry.get(&session(1)).is_some());
+    assert!(
+        router
+            .registrar
+            .services
+            .registry
+            .get(&session(1))
+            .is_some()
+    );
     router.stop.cancel();
 }
 pub(super) struct Router {

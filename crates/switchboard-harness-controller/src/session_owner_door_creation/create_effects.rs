@@ -5,7 +5,9 @@ use super::{
     OwnerCreateFailure, OwnerEffect, OwnerEvent, OwnerTaskError, ProvisionalCreate, RemoteEffect,
     SessionOwnerPorts, SessionWireRequest, save, take,
 };
-use provider_session_machines::{session_lifecycle_machine::LoadAttempt, session_owner::RunAttempt};
+use provider_session_machines::{
+    session_lifecycle_machine::LoadAttempt, session_owner::RunAttempt,
+};
 
 impl SessionOwnerPorts for ProvisionalCreate {
     fn silent_restore_message(

@@ -118,6 +118,7 @@ impl LoadRig {
             .unwrap();
         identity.runtime.provider = program;
         let harness = match program {
+            ProviderKind::Codex => StoredHarness::Codex,
             ProviderKind::Antigravity => StoredHarness::Antigravity,
             ProviderKind::ClaudeCode => StoredHarness::Claude,
             ProviderKind::Cursor => StoredHarness::Cursor,
