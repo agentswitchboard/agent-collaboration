@@ -224,7 +224,19 @@ async fn another_connection_restores_the_created_profile_and_owns_its_lease() {
                     assert_eq!(temp, original.get("shell_environment_policy.set.TMPDIR"));
                 }
                 if access == RouterAccess::WorkspaceWrite {
-                    assert_eq!(temp, Some(&json!(scratch)));
+                    let path = std::path::Path::new(temp.unwrap().as_str().unwrap());
+                    assert_eq!(
+                        path.parent().unwrap(),
+                        root.path().canonicalize().unwrap().join("t")
+                    );
+                    assert_eq!(path.file_name().unwrap().len(), 12);
+                    assert_eq!(
+                        path.metadata().unwrap().permissions().mode() & 0o7777,
+                        0o700
+                    );
+                    assert_eq!(roots[path.to_str().unwrap()], "write");
+                    assert_eq!(roots[":slash_tmp"], "read");
+                    assert_eq!(roots[":tmpdir"], "read");
                 } else {
                     assert!(temp.is_none());
                 }

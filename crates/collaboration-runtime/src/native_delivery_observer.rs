@@ -104,6 +104,9 @@ async fn read_completion(
         {
             object.remove("id");
         }
+        if codex_acp_adapter::CodexTurn::observe_guardian_review(Some(owner), &message) {
+            continue;
+        }
         if !schemas.validates_server_message(&message)
             || message.pointer("/params/threadId").and_then(Value::as_str) != Some(thread)
         {

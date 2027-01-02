@@ -12,6 +12,136 @@ use switchboard_approval_ports::{
 const THREAD: &str = "019f0000-0000-7000-8000-00000000a001";
 const TURN: &str = "019f0000-0000-7000-8000-00000000a002";
 
+fn guardian_notice() -> Value {
+    json!({"method":"item/autoApprovalReview/completed","params":{"threadId":THREAD,"turnId":TURN,"reviewId":"review",
+        "review":{"status":"denied"},"action":{"type":"command","source":"shell","cwd":"/work","command":"pwd"}}})
+}
+
+#[test]
+fn unmanaged_guardian_notice_is_consumed_without_admitting_an_ask() {
+    let (mut reader, custody) = fixture();
+    let (sender, _commands) = mpsc::unbounded_channel();
+    reader.registry.attach_guardian_dispatcher(sender).unwrap();
+    let notice = guardian_notice();
+
+    assert!(CodexTurn::observe_guardian_review(None, &notice));
+    assert!(custody.asks.lock().unwrap().is_empty());
+
+    // The same notice is actionable when the prompt has a managed profile.
+    assert!(CodexTurn::observe_guardian_review(
+        Some(&mut reader),
+        &notice
+    ));
+    assert_eq!(custody.asks.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn guardian_decision_survives_turn_end_and_only_allow_dispatches_once() {
+    for decision in [Some(1), Some(2), None] {
+        let (mut reader, custody) = fixture();
+        let (sender, mut commands) = mpsc::unbounded_channel();
+        reader.registry.attach_guardian_dispatcher(sender).unwrap();
+        let mut wrong = guardian_notice();
+        wrong["params"]["turnId"] = json!("unrelated");
+        CodexTurn::observe_guardian_review(Some(&mut reader), &wrong);
+        assert!(custody.asks.lock().unwrap().is_empty());
+        for _ in 0..2 {
+            CodexTurn::observe_guardian_review(Some(&mut reader), &guardian_notice());
+        }
+        reader.completed();
+        drop(reader);
+        assert!(custody.ended.lock().unwrap().is_empty());
+        let asks = custody.asks.lock().unwrap();
+        assert_eq!(asks.len(), 1);
+        let ending = match decision {
+            Some(ordinal) => HolderEnding::Decided {
+                by: DecidedBy::Person {
+                    person_id: THREAD.parse().unwrap(),
+                },
+                answer: OfferedOptionId::new(ordinal).unwrap(),
+            },
+            None => HolderEnding::TimedOut {},
+        };
+        let reply = ReplyKind::CentralEnding(ProviderAskEnding::ProviderApproval { ending });
+        let result = custody.harness.submit_started_reply(
+            custody
+                .values
+                .started_reply_submission(asks[0].clone(), reply),
+        );
+        assert_eq!(
+            result.kind(),
+            ReplySubmissionKind::Handover(ReplyHandoverKind::HandedToConnection)
+        );
+        if decision == Some(1) {
+            let allowed = commands.try_recv().unwrap();
+            assert_eq!(allowed.event["action"]["command"], "pwd");
+            assert_eq!(allowed.thread_id, THREAD);
+        }
+        assert_eq!(
+            custody.answer(&asks[0]),
+            ReplySubmissionKind::SlotGoneBeforeSubmission
+        );
+        assert!(commands.try_recv().is_err());
+    }
+}
+
+#[test]
+fn guardian_wait_expiry_after_turn_end_clears_the_slot_without_dispatch() {
+    use crate::test_support::native_approval_peer::NativeApprovalPeer;
+    let registry = CodexApprovals::default();
+    let clock = Arc::new(router_clock::ManualClock::new(
+        "2030-01-01T10:00:00Z".parse().unwrap(),
+    ));
+    let mut custody = NativeApprovalPeer::attach(&registry, clock);
+    let (sender, mut commands) = mpsc::unbounded_channel();
+    registry.attach_guardian_dispatcher(sender).unwrap();
+    let generation = serde_json::from_value(json!({"serviceEpoch":THREAD,"generation":1})).unwrap();
+    let mut reader = registry.accept_turn(&generation, THREAD, TURN).unwrap();
+    CodexTurn::observe_guardian_review(Some(&mut reader), &guardian_notice());
+    let ask = custody.asks.try_recv().unwrap();
+    reader.completed();
+    drop(reader);
+    let harness = &registry.0.attachment.get().unwrap().1.harness;
+    assert!(harness.owns_wait(ask.waiting_request()));
+
+    // The custody peer delivers Central's terminal timeout without a parent decision.
+    assert_eq!(
+        custody.expire(&ask),
+        ReplySubmissionKind::Handover(ReplyHandoverKind::HandedToConnection)
+    );
+    assert!(!harness.owns_wait(ask.waiting_request()));
+    assert_eq!(
+        custody.decide(&ask, 1),
+        ReplySubmissionKind::SlotGoneBeforeSubmission
+    );
+    assert!(matches!(
+        commands.try_recv(),
+        Err(mpsc::error::TryRecvError::Empty)
+    ));
+}
+
+#[test]
+fn new_generation_revokes_denials_and_rejects_stale_notifications() {
+    let (mut reader, custody) = fixture();
+    let (sender, mut commands) = mpsc::unbounded_channel();
+    reader.registry.attach_guardian_dispatcher(sender).unwrap();
+    CodexTurn::observe_guardian_review(Some(&mut reader), &guardian_notice());
+    let next = serde_json::from_value(json!({"serviceEpoch":THREAD,"generation":2})).unwrap();
+    reader.registry.generation_started(&next);
+    CodexTurn::observe_guardian_review(Some(&mut reader), &guardian_notice());
+    let asks = custody.asks.lock().unwrap();
+    assert_eq!(asks.len(), 1);
+    assert_eq!(
+        *custody.ended.lock().unwrap(),
+        [MacWaitCause::AgentConnectionLost]
+    );
+    assert_eq!(
+        custody.answer(&asks[0]),
+        ReplySubmissionKind::SlotGoneBeforeSubmission
+    );
+    assert!(commands.try_recv().is_err());
+}
+
 struct Custody {
     values: CustodyApprovalValues,
     harness: Arc<CodexApprovalHarness>,

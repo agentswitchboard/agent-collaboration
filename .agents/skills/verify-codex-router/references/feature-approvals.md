@@ -8,9 +8,9 @@ node verification/observations/features/run.ts approvals --target "$TARGET" --ev
 
 ## Codex
 
-Router starts every Codex session with `auto_review`. Codex has no asking mode. The check uses `auto` with `write-restricted` access and requests an escalated `touch` of a uniquely named file in the target folder. Codex can approve that write without asking the caller, even with this access level.
+Router starts every Codex session with `auto_review`. Codex has no asking mode. The check uses `auto` with `write-restricted` access and requests an escalated `touch` of a uniquely named file in the target folder. Codex can approve that write without asking the caller, even with this access level; if Codex Guardian denies it, Router escalates a `Codex auto-review denied: ...` request with one-request allow and decline options that persists past turn completion (`T-0357`).
 
-The turn must finish with zero matching caller requests. The check declines any unexpected matching request and fails with its ID. It records whether the file exists and what Codex said, then closes the session and removes the marker. Either file outcome is allowed. This observation alone cannot establish which verdict Codex issued.
+Any matching non-Guardian caller request (or a Guardian-prefixed request lacking both `ThisRequest` allow and decline options) is declined if the turn is still running and fails the check with its ID. If a valid Guardian-denial escalation arrives during the turn or is waiting immediately after turn completion, the check declines it (`Keep denied`) so no stale approval remains waiting, verifies the denied file was not created, and records the request ID. When no caller request arrives, either file outcome is allowed and recorded alongside zero caller requests, then the session closes and the marker is removed.
 
 When the target provides a `questionTool`, as preview does, a second session calls that tool with a unique mark. The caller answers only the waiting question containing that mark, using the IDs offered for the configured choice. Check that the answer reaches the session in its reply and the session closes. A target without this tool exercises only the escalated write.
 

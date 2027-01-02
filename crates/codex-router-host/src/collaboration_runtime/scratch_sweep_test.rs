@@ -10,6 +10,31 @@ use tokio::sync::{Notify, mpsc};
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
+#[tokio::test]
+async fn temp_use_protects_both_folders_until_the_scope_expires() {
+    let mut fixture = Fixture::start(|scratch, now| {
+        seed_scope(scratch, "abc", now, 40 * DAY);
+        let root = scratch.parent().unwrap().join("t");
+        private(&root);
+        private(&root.join(".removing-old"));
+        seed_scope(&root, "ddaf35a19361", now, 2 * DAY);
+    })
+    .await;
+    let root = fixture.scratch.parent().unwrap().join("t");
+    fixture.start_sweep();
+    let first = fixture.next_pass().await;
+    assert!(first.failures.is_empty(), "{first:?}");
+    assert_eq!(first.kept_recent, ["abc"]);
+    assert!(!root.join(".removing-old").exists());
+    assert!(root.join("ddaf35a19361/notes.md").exists());
+    fixture.clock.advance(29 * DAY);
+    let second = fixture.next_pass().await;
+    assert_eq!(second.removed, ["abc"]);
+    assert!(!root.join("ddaf35a19361").exists());
+    assert!(!fixture.folder("abc").exists());
+    fixture.stop().await;
+}
+
 /// One look a sleeping sweep took at the clock: the deadline it waits for, the
 /// clock time it saw, and whether that look ended the wait.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

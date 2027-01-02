@@ -7,10 +7,13 @@ mod acp_connection_transport;
 mod acp_frame_transport;
 mod assistant_text_projection;
 mod codex_approvals;
+#[path = "codex_approvals/guardian_escalation.rs"]
+mod guardian_escalation;
 pub use codex_approvals::{
     CodexAdmission, CodexApprovalAttachment, CodexApprovalHarness, CodexApprovals, CodexTurn,
     NativeReply,
 };
+pub use guardian_escalation::GuardianApprovalCommand;
 mod connection_negotiation;
 mod conversation_operation_recorder;
 mod final_reply_selection;

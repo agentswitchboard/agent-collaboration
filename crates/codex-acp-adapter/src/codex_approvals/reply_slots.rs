@@ -1,7 +1,8 @@
 //! Custody calls into this table synchronously. It never takes the turn admission lock.
 use super::TurnKey;
+use crate::GuardianApprovalCommand;
 use crate::native_answer_table::AnswerEncoder;
-use approval_request_protocol::HolderEnding;
+use approval_request_protocol::{HolderEnding, OfferedOptionId};
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, hash_map::Entry},
@@ -87,12 +88,72 @@ fn unanswered(reply: &ReplyKind) -> &'static str {
 
 pub(super) struct ReplySlot {
     pub turn: TurnKey,
-    pub id: RequestId,
-    pub digest: [u8; 64],
-    pub encode: AnswerEncoder,
-    pub log: crate::NativeRefusalLog,
-    pub sender: UnboundedSender<NativeReply>,
+    pub target: ReplyTarget,
     pub revoked: bool,
+}
+
+pub(super) enum ReplyTarget {
+    Callback {
+        id: RequestId,
+        digest: [u8; 64],
+        encode: AnswerEncoder,
+        log: Box<crate::NativeRefusalLog>,
+        sender: UnboundedSender<NativeReply>,
+    },
+    GuardianAction {
+        command: Box<GuardianApprovalCommand>,
+        allow_option_id: OfferedOptionId,
+        decline_option_id: OfferedOptionId,
+        dispatcher: UnboundedSender<GuardianApprovalCommand>,
+    },
+}
+
+impl ReplyTarget {
+    fn submit(self, reply: ReplyKind) -> ReplyHandoverKind {
+        match self {
+            Self::Callback {
+                id,
+                digest: _,
+                encode,
+                log,
+                sender,
+            } => {
+                let failure = unanswered(&reply);
+                let result = encode(reply).ok_or(failure);
+                let id = id.into_json();
+                if let Err(reason) = &result {
+                    log.warn_before_reply(&id, reason, false);
+                }
+                if sender.send(NativeReply { id, result }).is_err() {
+                    return ReplyHandoverKind::NotHandedOver;
+                }
+            }
+            Self::GuardianAction {
+                command,
+                allow_option_id,
+                decline_option_id,
+                dispatcher,
+            } => {
+                let outcome = match reply {
+                    ReplyKind::CentralEnding(ProviderAskEnding::ProviderApproval {
+                        ending: HolderEnding::Decided { answer, .. },
+                    }) if answer == allow_option_id => {
+                        if let Err(error) = dispatcher.send(*command) {
+                            tracing::warn!(thread_id=%error.0.thread_id,review_id=%error.0.review_id,"Guardian dispatcher closed");
+                            return ReplyHandoverKind::NotHandedOver;
+                        }
+                        return ReplyHandoverKind::HandedToConnection;
+                    }
+                    ReplyKind::CentralEnding(ProviderAskEnding::ProviderApproval {
+                        ending: HolderEnding::Decided { answer, .. },
+                    }) if answer == decline_option_id => "declined",
+                    other => unanswered(&other),
+                };
+                tracing::info!(thread_id=%command.thread_id,review_id=%command.review_id,outcome,"Guardian action remains denied");
+            }
+        }
+        ReplyHandoverKind::HandedToConnection
+    }
 }
 
 pub struct CodexApprovalHarness {
@@ -154,18 +215,7 @@ impl ApprovalHarnessPort for CodexApprovalHarness {
             }
         };
         // Publish before a concurrent stop can observe that the slot is gone.
-        let reply = reply.into_kind();
-        let failure = unanswered(&reply);
-        let result = (slot.encode)(reply).ok_or(failure);
-        let id = slot.id.into_json();
-        if let Err(reason) = &result {
-            slot.log.warn_before_reply(&id, reason, false);
-        }
-        let handover = if slot.sender.send(NativeReply { id, result }).is_ok() {
-            ReplyHandoverKind::HandedToConnection
-        } else {
-            ReplyHandoverKind::NotHandedOver
-        };
+        let handover = slot.target.submit(reply.into_kind());
         drop(slots);
         self.values
             .reply_submission_outcome(ReplySubmissionKind::Handover(handover))

@@ -574,6 +574,6 @@ async fn acp_listener_reports_unavailable_codex_without_closing_the_connection()
     backend.await.unwrap();
     assert!(!path.exists());
     std::fs::remove_file(backend_path).unwrap();
-    std::fs::remove_dir(scratch).unwrap();
-    std::fs::remove_dir(root.join("scratch")).unwrap();
+    assert!(root.join("t").is_dir());
+    private_root.close().unwrap();
 }

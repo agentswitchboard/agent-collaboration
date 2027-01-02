@@ -5,7 +5,10 @@ mod native_channel_relay;
 pub use native_channel_relay::{
     MAX_NATIVE_MESSAGE_BYTES, connect_native_relay, relay_native_channels,
 };
+#[path = "guardian_approval/guardian_approval_executor.rs"]
+mod guardian_approval_executor;
 mod native_generation_gate;
+pub use guardian_approval_executor::start_guardian_executor;
 pub use native_generation_gate::{NativeAdmission, NativeGenerationGate};
 mod local_peer_gate;
 mod native_relay_listener;

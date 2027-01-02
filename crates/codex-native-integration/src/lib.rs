@@ -65,8 +65,9 @@ pub use router_profile_projection::CodexRouterProfile;
 pub use router_profile_projection::DEFAULT_ROUTER_PORT;
 pub use router_profile_projection::router_permission_profile_overrides;
 pub use router_tool_locations::{
-    READ_ONLY_INSIDE_TOOL_LOCATIONS, RESTRICTED_TOOL_LOCATIONS, WORKSPACE_TOOL_LOCATIONS,
-    prepare_router_tool_locations,
+    READ_ONLY_INSIDE_TOOL_LOCATIONS, RESTRICTED_TOOL_LOCATIONS, SYSTEM_TMP_ROOT,
+    WORKSPACE_TOOL_LOCATIONS, current_effective_uid, prepare_router_tool_locations,
+    restricted_uid_tool_locations, verified_pnpm_lock_directories,
 };
 pub use stored_repository_identity::{
     RepositoryIdentity, non_empty_trimmed, normalize_git_origin_url, normalize_path,
@@ -100,9 +101,12 @@ mod router_scratch_scopes;
 #[cfg(feature = "test-support")]
 pub mod scratch_scope_test_support;
 pub use router_scratch_scopes::{
-    SCRATCH_DIRECTORY_NAME, SCRATCH_LAST_USED_FILE_NAME, ScratchScopeExclusiveLock,
-    prepare_scratch_scope, prepare_scratch_scope_used_at, router_scratch_root,
-    scratch_scope_last_change, try_lock_scratch_scope_exclusively,
+    SCRATCH_DIRECTORY_NAME, SCRATCH_LAST_USED_FILE_NAME, SCRATCH_REMOVAL_PREFIX,
+    SESSION_TEMP_DIRECTORY_NAME, ScratchScopeExclusiveLock, checked_temp_root,
+    prepare_scratch_scope, prepare_scratch_scope_used_at, prepare_session_temp,
+    remove_detached_temp, remove_scope_pair, router_scratch_root, router_session_temp_root,
+    scope_pair_last_change, scratch_scope_last_change, session_temp_dir_for_scratch,
+    session_temp_dir_name, try_lock_scratch_scope_exclusively,
 };
 mod native_thread_operations;
 mod required_tool_servers;

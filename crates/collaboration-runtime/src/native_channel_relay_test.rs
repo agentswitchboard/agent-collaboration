@@ -106,6 +106,27 @@ async fn a_client_can_neither_switch_off_nor_change_a_server_of_a_thread_of_the_
 }
 
 #[tokio::test]
+async fn client_resume_applies_auto_review_only_to_router_threads() {
+    for reviewer in [None, Some("user"), Some("auto_review")] {
+        for thread in [A_PERSONS, OURS] {
+            let mut params = json!({"threadId": thread});
+            if let Some(value) = reviewer {
+                params["approvalsReviewer"] = json!(value);
+            }
+            let request = json!({"id": 7, "method": "thread/resume", "params": params});
+            let original = serde_json::to_string_pretty(&request).unwrap();
+            let forwarded = relayed(&original).await;
+            if thread == A_PERSONS {
+                assert_eq!(forwarded, original);
+            } else {
+                let received: Value = serde_json::from_str(&forwarded).unwrap();
+                assert_eq!(received["params"]["approvalsReviewer"], "auto_review");
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_load_has_the_servers_however_json_spells_its_method() {
     let plain = load(OURS, &json!({}));
     let expected = servers_of(&relayed(&plain).await);

@@ -239,6 +239,14 @@ impl PendingAcpPrompt {
                 return Ok(terminal.map(PromptEvent::Terminal));
             }
         };
+        if crate::CodexTurn::observe_guardian_review(
+            self.approval_turn
+                .as_mut()
+                .filter(|_| self.session.created_profile.is_some()),
+            &message,
+        ) {
+            return Ok(Some(PromptEvent::NativeNotification(message)));
+        }
         if !self.session.schemas.validates_server_message(&message) {
             self.detached = true;
             return Err(PromptExecutionError::ReceiptProjection(

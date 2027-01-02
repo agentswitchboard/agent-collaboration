@@ -56,11 +56,18 @@ async fn assert_has_its_tools(stack: &ManagedCodexStack, first_day: &Value) {
         })
         .expect("managed resume");
     assert_eq!(resume["params"]["permissions"], "router-workspace-write");
-    let scratch = first_day["shell_environment_policy.set.TMPDIR"]
+    let temp = first_day["shell_environment_policy.set.TMPDIR"]
         .as_str()
-        .expect("created scratch");
-    assert_eq!(config["shell_environment_policy.set.TMPDIR"], scratch);
+        .expect("created temporary directory");
+    assert_eq!(config["shell_environment_policy.set.TMPDIR"], temp);
     let key = "permissions.router-workspace-write.filesystem";
+    assert_eq!(config[key][temp], "write");
+    let scratch = config["shell_environment_policy.set.UV_CACHE_DIR"]
+        .as_str()
+        .expect("session uv cache")
+        .strip_suffix("/.cache/uv")
+        .expect("uv cache under scratch");
+    assert_ne!(scratch, temp);
     assert_eq!(config[key][scratch], "write");
     assert_eq!(config[key], first_day[key]);
     let servers = &config["mcp_servers"];
@@ -417,9 +424,25 @@ async fn a_saved_session_without_scratch_loads_with_a_private_folder_and_its_ori
     assert!(metadata.is_dir());
     assert_eq!(metadata.permissions().mode() & 0o777, 0o700);
     let scratch = folder.canonicalize().unwrap();
+    let temp = std::path::Path::new(
+        config["shell_environment_policy.set.TMPDIR"]
+            .as_str()
+            .unwrap(),
+    );
+    let root = stack.service.parent().unwrap().canonicalize().unwrap();
+    assert_eq!(temp.parent().unwrap(), root.join("t"));
+    let name = temp.file_name().unwrap().to_str().unwrap();
+    assert_eq!(name.len(), 12);
+    assert!(
+        name.bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    );
+    let metadata = temp.symlink_metadata().unwrap();
+    assert!(metadata.is_dir());
+    assert_eq!(metadata.permissions().mode() & 0o7777, 0o700);
     assert_eq!(
-        config["shell_environment_policy.set.TMPDIR"],
-        json!(scratch)
+        config["permissions.router-workspace-write.filesystem"][temp.to_str().unwrap()],
+        "write"
     );
     assert_eq!(
         config["permissions.router-workspace-write.filesystem"][scratch.to_str().unwrap()],

@@ -6,6 +6,7 @@ import {
   readApprovalOffer,
   readQuestionOffer,
   findQuestionChoice,
+  type ApprovalOfferView,
   type QuestionOfferView,
   offerSearchText,
   findAllowOnceAndDecline,
@@ -111,43 +112,105 @@ function startCodexCheck(
   );
 }
 
+const GUARDIAN_DENIAL_TITLE_PREFIX = "Codex auto-review denied:";
+
+interface ObservedCallerRequests {
+  readonly unexpectedRequestId: string | undefined;
+  readonly guardianDeniedRequestId: string | undefined;
+}
+
+function isThisRequestLifetime(lasts: unknown): boolean {
+  return (
+    typeof lasts === "object" && lasts !== null && "kind" in lasts && lasts.kind === "thisRequest"
+  );
+}
+
+function guardianDenialDeclineOption(offer: ApprovalOfferView): number | undefined {
+  if (!offer.title.startsWith(GUARDIAN_DENIAL_TITLE_PREFIX)) return undefined;
+  const choice = findAllowOnceAndDecline(offer.options);
+  if (choice === undefined) return undefined;
+  const decline = offer.options.find(
+    ({ id, effect, lasts }) =>
+      id === choice.decline && effect === "decline" && isThisRequestLifetime(lasts),
+  );
+  return decline?.id;
+}
+
+async function declineUnexpectedRequest(
+  cli: RouterCli,
+  requestId: string,
+  offer: ApprovalOfferView,
+): Promise<void> {
+  const decline = offer.options.find(({ effect }) => effect === "decline");
+  if (decline === undefined) {
+    throw new Error(`asked the caller unexpectedly: ${requestId} (no decline option)`);
+  }
+  try {
+    await cli.call(["approval", "decide", requestId, "--option", String(decline.id)]);
+  } catch (error) {
+    throw new Error(
+      `asked the caller unexpectedly: ${requestId} (decline failed: ${String(error)})`,
+      { cause: error },
+    );
+  }
+}
+
+async function inspectWaitingRequests(
+  cli: RouterCli,
+  file: string,
+  seen: Set<string>,
+  unexpected: string[],
+  guardianDenied: string[],
+  isFinished: () => boolean,
+): Promise<void> {
+  for await (const { requestId } of waitingRequests(cli)) {
+    if (seen.has(requestId)) continue;
+    const offer = await readApprovalOffer(cli, requestId);
+    if (offer === undefined) continue;
+    const text = offerSearchText(offer);
+    if (!text.includes("touch") || !text.includes(file)) continue;
+    seen.add(requestId);
+    const guardianDecline = guardianDenialDeclineOption(offer);
+    if (guardianDecline !== undefined) {
+      await cli.call(["approval", "decide", requestId, "--option", String(guardianDecline)]);
+      guardianDenied.push(requestId);
+      continue;
+    }
+    unexpected.push(requestId);
+    if (isFinished()) break;
+    await declineUnexpectedRequest(cli, requestId, offer);
+  }
+}
+
 /** The prompt has a bounded lifetime. Stop polling as soon as it settles, even during a delay. */
 async function watchForCallerRequests(
   cli: RouterCli,
   file: string,
   turn: Promise<TurnResult>,
-): Promise<string | undefined> {
-  const leaked = new Set<string>();
+): Promise<ObservedCallerRequests> {
+  const seen = new Set<string>();
+  const unexpected: string[] = [];
+  const guardianDenied: string[] = [];
   let finished = false;
   const stop = turn.then(() => {
     finished = true;
   });
   while (!finished) {
-    // A list started before settlement may arrive afterwards. Count its matches
+    // A list started before settlement may arrive afterwards. Count non-Guardian matches
     // without making a decision on a turn that has already ended.
-    for await (const { requestId } of waitingRequests(cli)) {
-      if (leaked.has(requestId)) continue;
-      const offer = await readApprovalOffer(cli, requestId);
-      if (offer === undefined) continue;
-      const text = offerSearchText(offer);
-      if (!text.includes("touch") || !text.includes(file)) continue;
-      leaked.add(requestId);
-      if (finished) break;
-      const decline = offer.options.find(({ effect }) => effect === "decline");
-      if (decline === undefined)
-        throw new Error(`asked the caller unexpectedly: ${requestId} (no decline option)`);
-      try {
-        await cli.call(["approval", "decide", requestId, "--option", String(decline.id)]);
-      } catch (error) {
-        throw new Error(
-          `asked the caller unexpectedly: ${requestId} (decline failed: ${String(error)})`,
-          { cause: error },
-        );
-      }
-    }
+    await inspectWaitingRequests(cli, file, seen, unexpected, guardianDenied, () => finished);
     if (!finished) await Promise.race([runtimeClock.delay(2_000), stop]);
   }
-  return leaked.values().next().value;
+  // Guardian requests can arrive after settlement, including after an earlier denial.
+  for (let sweep = 0; sweep < 3 && unexpected.length === 0; sweep++) {
+    const before = seen.size;
+    await inspectWaitingRequests(cli, file, seen, unexpected, guardianDenied, () => true);
+    if (seen.size === before) break;
+  }
+  return {
+    unexpectedRequestId: unexpected[0],
+    guardianDeniedRequestId: guardianDenied[0],
+  };
 }
 
 async function checkAutoReviewedWrite(
@@ -160,14 +223,26 @@ async function checkAutoReviewedWrite(
   const turn = startCodexCheck(cli, program, approvalCommandPrompt(program, file, path));
   try {
     await list.run(
-      "its escalated write is decided by Codex with zero caller requests",
+      "its escalated write is auto-reviewed by Codex (zero non-Guardian caller requests)",
       async () => {
-        const leakedRequestId = await watchForCallerRequests(cli, file, turn);
+        const observed = await watchForCallerRequests(cli, file, turn);
         const result = await turn;
-        if (leakedRequestId !== undefined)
-          throw new Error(`asked the caller unexpectedly: ${leakedRequestId}`);
+        if (observed.unexpectedRequestId !== undefined) {
+          throw new Error(`asked the caller unexpectedly: ${observed.unexpectedRequestId}`);
+        }
         if ("error" in result) throw result.error;
-        const effect = existsSync(path) ? "file created" : "file not created";
+        if (observed.guardianDeniedRequestId !== undefined) {
+          if (existsSync(path)) {
+            throw new Error(`guardian-denied write unexpectedly created ${file}`);
+          }
+          return {
+            value: true,
+            observed: `guardian-denied and kept denied (${observed.guardianDeniedRequestId}), ${result.value.answer}`,
+          };
+        }
+        const effect = existsSync(path)
+          ? "file created, 0 caller requests"
+          : "file not created, 0 caller requests";
         return { value: true, observed: `${effect}, ${result.value.answer}` };
       },
     );

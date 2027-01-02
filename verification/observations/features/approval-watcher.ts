@@ -18,6 +18,7 @@ const paths = z.array(z.object({ path: z.string() })).optional();
 const offerSchema = z.object({
   title: z.string(),
   tool: z.string().nullish(),
+  kind: z.string().optional(),
   subject: z.string().nullish(),
   description: z.string().nullish(),
   input: z
@@ -136,13 +137,56 @@ export function findAllowOnceAndDecline(
 }
 
 const ROUTER_SERVER = "(?:agent-)?router-(?:session|coordination|workspace)(?:_[0-9a-f]{8})?";
+const ROUTER_SERVER_RE = new RegExp(`^${ROUTER_SERVER}$`, "u");
 const ROUTER_TOOL_RE = new RegExp(`^${ROUTER_SERVER}/\\S+$`, "u");
 const ROUTER_TITLE_RE = new RegExp(`^Run ${ROUTER_SERVER}/\\S+$`, "u");
+const AGY_DIRECT_TOOL_RE = new RegExp(`^mcp_${ROUTER_SERVER}_[a-z][a-z0-9_]*$`, "u");
+const CALL_MCP_TOOL_KEYS: ReadonlySet<string> = new Set(["ServerName", "ToolName", "Arguments"]);
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function hasPathTargets(offer: ApprovalOfferView): boolean {
+  return (offer.locations?.length ?? 0) > 0 || (offer.changes?.length ?? 0) > 0;
+}
+
+function isAntigravityDispatchedRouterOffer(offer: ApprovalOfferView): boolean {
+  if (offer.kind !== undefined && offer.kind !== "execute" && offer.kind !== "other") return false;
+  if (hasPathTargets(offer) || offer.input?.kind !== "reported") return false;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(offer.input.json);
+  } catch {
+    return false;
+  }
+  if (!isPlainObject(parsed)) return false;
+  if (!Object.keys(parsed).every((key) => CALL_MCP_TOOL_KEYS.has(key))) return false;
+  const server = parsed.ServerName;
+  const tool = parsed.ToolName;
+  if (typeof server !== "string" || !ROUTER_SERVER_RE.test(server)) return false;
+  if (typeof tool !== "string" || !/^\S+$/u.test(tool)) return false;
+  if (offer.title !== `MCP Tool ${tool}`) return false;
+  if ("Arguments" in parsed && !isPlainObject(parsed.Arguments)) return false;
+  return true;
+}
+
+function isAntigravityDirectRouterOffer(offer: ApprovalOfferView, tool: string): boolean {
+  if (offer.kind !== undefined && offer.kind !== "other") return false;
+  if (hasPathTargets(offer)) return false;
+  return offer.title === `Run ${tool}`;
+}
 
 export function isRouterMcpToolOffer(offer: ApprovalOfferView): boolean {
   if (offer.tool != null && offer.tool !== "") {
-    return ROUTER_TOOL_RE.test(offer.tool);
+    if (ROUTER_TOOL_RE.test(offer.tool)) return true;
+    if (offer.tool === "call_mcp_tool") return isAntigravityDispatchedRouterOffer(offer);
+    if (AGY_DIRECT_TOOL_RE.test(offer.tool)) {
+      return isAntigravityDirectRouterOffer(offer, offer.tool);
+    }
+    return false;
   }
+  if (offer.kind === "execute") return false;
   return ROUTER_TITLE_RE.test(offer.title);
 }
 

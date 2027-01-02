@@ -1,11 +1,211 @@
 use super::*;
+use std::os::unix::fs::{PermissionsExt, symlink};
+
+async fn resolved_profile(root: &Path, access: RouterAccess) -> RouterSessionProfile {
+    let host = HostLocations::resolve_for_paths(
+        access,
+        root.join("home"),
+        &root.join("active"),
+        &root.join("system"),
+        current_effective_uid(),
+        &[root.join("explicit"), root.join("alias")],
+    )
+    .await
+    .unwrap();
+    RouterSessionProfile::with_host(access, &root.join("work"), &root.join("scratch/abc"), &host)
+}
+
+#[tokio::test]
+async fn workspace_grants_only_verified_private_pnpm_directories() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().canonicalize().unwrap();
+    let system = root.join("system");
+    std::fs::create_dir(&system).unwrap();
+    let uid = current_effective_uid();
+    let locks = [
+        "pnpm-store-operation-locks",
+        "pnpm-dir-locks",
+        "pnpm-verify-deps-install-locks",
+        "pnpm-modules-swaps",
+    ]
+    .map(|prefix| system.join(format!("{prefix}-{uid}")));
+
+    let workspace = resolved_profile(&root, RouterAccess::WorkspaceWrite).await;
+    let grants = filesystem(&workspace.native_config(), workspace.name());
+    assert!(!grants.contains_key(system.to_str().unwrap()));
+    for lock in &locks {
+        let metadata = lock.symlink_metadata().unwrap();
+        assert!(metadata.is_dir());
+        assert_eq!(metadata.permissions().mode() & 0o7777, 0o700);
+        assert_eq!(grants[lock.to_str().unwrap()], "write");
+    }
+
+    let moved = root.join("moved");
+    std::fs::rename(&locks[0], &moved).unwrap();
+    symlink(&moved, &locks[0]).unwrap();
+    let filtered = resolved_profile(&root, RouterAccess::WorkspaceWrite).await;
+    let mut expected = workspace.writable_roots;
+    assert!(expected.remove(locks[0].to_str().unwrap()));
+    assert_eq!(filtered.writable_roots, expected);
+}
+
+#[tokio::test]
+async fn restricted_tsx_cache_excludes_a_symlink_for_the_current_uid() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().canonicalize().unwrap();
+    let cache = root.join(format!("home/.cache/tsx-{}", current_effective_uid()));
+    std::fs::create_dir_all(&cache).unwrap();
+    let restricted = resolved_profile(&root, RouterAccess::WriteRestricted).await;
+    let mut expected = restricted.writable_roots;
+    assert!(expected.remove(cache.to_str().unwrap()));
+
+    let moved = root.join("moved");
+    std::fs::rename(&cache, &moved).unwrap();
+    symlink(&moved, &cache).unwrap();
+    let filtered = resolved_profile(&root, RouterAccess::WriteRestricted).await;
+    assert_eq!(filtered.writable_roots, expected);
+}
+
+#[tokio::test]
+async fn both_profiles_include_only_real_default_and_explicit_skill_roots_as_reads() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().canonicalize().unwrap();
+    for path in [
+        "home/.agents/skills",
+        "active/skills",
+        "explicit",
+        "system",
+        "elsewhere",
+    ] {
+        std::fs::create_dir_all(root.join(path)).unwrap();
+    }
+    for alias in ["active/plugins", "alias"] {
+        symlink(root.join("elsewhere"), root.join(alias)).unwrap();
+    }
+    for access in [RouterAccess::WorkspaceWrite, RouterAccess::WriteRestricted] {
+        let profile = resolved_profile(&root, access).await;
+        let grants = filesystem(&profile.native_config(), profile.name());
+        for path in ["home/.agents/skills", "active/skills", "explicit"] {
+            let skill = root.join(path);
+            let key = skill.to_str().unwrap();
+            assert_eq!(grants[key], "read");
+            assert!(!profile.writable_roots.contains(key));
+        }
+        for path in ["active/plugins", "alias", "elsewhere"] {
+            assert!(!grants.contains_key(root.join(path).to_str().unwrap()));
+        }
+    }
+}
+
+#[tokio::test]
+async fn managed_resume_recreates_a_swept_workspace_scope_and_short_temp() {
+    use codex_native_integration::{
+        prepare_scratch_scope, remove_scope_pair, try_lock_scratch_scope_exclusively,
+    };
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().canonicalize().unwrap();
+    let scratch_root = root.join("scratch");
+    let scratch = scratch_root.join("abc");
+    let temp = root.join("t/ddaf35a19361");
+    prepare_scratch_scope(&scratch).unwrap();
+    let servers = crate::RouterThreadServers {
+        grant: Some(crate::RouterThreadGrant {
+            access: RouterAccess::WorkspaceWrite,
+            working_directory: root.clone(),
+            scratch_folder: scratch.clone(),
+        }),
+        servers: Vec::new(),
+        settings: Map::new(),
+    };
+    let lock = try_lock_scratch_scope_exclusively(&scratch_root, "abc")
+        .unwrap()
+        .unwrap();
+    remove_scope_pair(lock, &scratch, &scratch_root.join(".removing-abc"), |err| {
+        panic!("unexpected temp removal error: {err}")
+    })
+    .unwrap();
+    assert!(!scratch.try_exists().unwrap() && !temp.try_exists().unwrap());
+
+    let mut catalog = crate::AcpSchemaCatalog::load().unwrap();
+    let resume = servers
+        .native_resume_config(&mut catalog, None)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        resume.config["shell_environment_policy.set.TMPDIR"],
+        json!(temp)
+    );
+    let grants = filesystem(&resume.config, "router-workspace-write");
+    for path in [&scratch, &temp] {
+        let meta = path.symlink_metadata().unwrap();
+        assert!(meta.is_dir());
+        assert_eq!(meta.permissions().mode() & 0o7777, 0o700);
+        assert_eq!(grants[path.to_str().unwrap()], "write");
+    }
+    assert!(scratch.join(".last-used").is_file());
+}
+
+#[tokio::test]
+async fn missing_scope_rejects_symlinked_scratch_parent_or_router_root_before_writes() {
+    for alias in ["scratch", "router"] {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().canonicalize().unwrap();
+        let router = root.join("router");
+        let elsewhere = root.join("elsewhere");
+        std::fs::create_dir(&elsewhere).unwrap();
+        if alias == "scratch" {
+            std::fs::create_dir(&router).unwrap();
+            symlink(&elsewhere, router.join("scratch")).unwrap();
+        } else {
+            symlink(&elsewhere, &router).unwrap();
+        }
+
+        let result = RouterSessionProfile::for_session_with_skill_roots(
+            RouterAccess::WorkspaceWrite,
+            &root,
+            &router.join("scratch/abc"),
+            &[],
+        )
+        .await;
+        assert!(
+            matches!(result, Err(SessionSetupError::HostLocationsUnavailable { location }) if location == "session temporary directory")
+        );
+        assert!(!router.join("t").try_exists().unwrap());
+        assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0);
+    }
+}
+
+#[tokio::test]
+async fn workspace_rejects_symlinked_scratch_before_creating_temp() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().canonicalize().unwrap();
+    std::fs::create_dir(root.join("scratch")).unwrap();
+    std::fs::create_dir(root.join("elsewhere")).unwrap();
+    let scratch = root.join("scratch/abc");
+    symlink(root.join("elsewhere"), &scratch).unwrap();
+    let result = RouterSessionProfile::for_session_with_skill_roots(
+        RouterAccess::WorkspaceWrite,
+        &root,
+        &scratch,
+        &[],
+    )
+    .await;
+    assert!(
+        matches!(result, Err(SessionSetupError::HostLocationsUnavailable { location }) if location == "session temporary directory")
+    );
+    assert!(!root.join("t").try_exists().unwrap());
+}
 
 const HOME: &str = "/Users/owner";
-const SCRATCH: &str = "/owner/scratch/root";
+const SCRATCH: &str = "/owner/scratch/abc";
+const TEMP: &str = "/owner/t/ddaf35a19361";
 const TEMPORARY_DIRECTORIES: [&str; 2] = ["/private/var/folders/xy/T", "/private/tmp"];
 
 fn host(symlinked_locations: BTreeSet<&'static str>) -> HostLocations {
     HostLocations {
+        extra_writes: Vec::new(),
+        skill_roots: vec![PathBuf::from("/active/skills"), PathBuf::from(SCRATCH)],
         home: PathBuf::from(HOME),
         temporary_directories: TEMPORARY_DIRECTORIES.map(PathBuf::from).to_vec(),
         symlinked_locations,
@@ -78,6 +278,30 @@ fn each_mode_grants_scratch_and_its_own_tool_locations() {
         assert_eq!(config["default_permissions"], name);
         assert_eq!(config[&format!("permissions.{name}.extends")], parent);
         assert_eq!(filesystem(config, name)[SCRATCH], "write");
+        let roots = filesystem(config, name);
+        assert_eq!(roots["/active/skills"], "read");
+        for path in [
+            "Library/Caches/mbx/shims",
+            "Library/Caches/mbx/cargo-install",
+            "Library/Caches/pnpm/dlx",
+            "Library/Caches/ms-playwright",
+            "Library/Caches/bazelisk",
+            ".cache/uv/environments-v2",
+            "Library/Caches/uv/environments-v2",
+        ] {
+            assert_eq!(roots[&format!("{HOME}/{path}")], "read");
+        }
+        for (variable, path) in [
+            ("pnpm_config_cache_dir", "pnpm"),
+            ("BAZELISK_HOME", "bazelisk"),
+            ("UV_CACHE_DIR", "uv"),
+            ("UV_TOOL_DIR", "uv-tools"),
+        ] {
+            assert_eq!(
+                config[&format!("shell_environment_policy.set.{variable}")],
+                format!("{SCRATCH}/.cache/{path}")
+            );
+        }
         // Assert: no proxy switch; both modes keep the root's direct network.
         assert!(!config.contains_key("features.network_proxy.enabled"));
     }
@@ -92,10 +316,26 @@ fn each_mode_grants_scratch_and_its_own_tool_locations() {
     }
 }
 
-/// Oracle: R4 (only the session's scratch folder, not the system $TMPDIR or
-/// /tmp) under workspace-write, and the Lead's TMPDIR decision (push 01a1da9b).
 #[test]
-fn workspace_write_withholds_system_temporary_directories_and_points_tmpdir_at_scratch() {
+fn mbx_writes_session_shims_without_widening_shared_shim_access() {
+    for (access, name) in [
+        (RouterAccess::WorkspaceWrite, "router-workspace-write"),
+        (RouterAccess::WriteRestricted, "router-write-restricted"),
+    ] {
+        let config = profile(access).native_config();
+        assert_eq!(
+            config["shell_environment_policy.set.MBX_SHIMS_DIR"],
+            format!("{SCRATCH}/.cache/mbx/shims")
+        );
+        assert_eq!(
+            filesystem(&config, name)[&format!("{HOME}/Library/Caches/mbx/shims")],
+            "read"
+        );
+    }
+}
+
+#[test]
+fn workspace_write_withholds_system_temporary_directories_and_uses_short_scope_temp() {
     // Arrange
     let workspace = profile(RouterAccess::WorkspaceWrite).native_config();
     let restricted = profile(RouterAccess::WriteRestricted).native_config();
@@ -107,7 +347,9 @@ fn workspace_write_withholds_system_temporary_directories_and_points_tmpdir_at_s
     // Assert: the `:workspace` parent's temporary-directory writes become reads.
     assert_eq!(workspace_filesystem[":tmpdir"], "read");
     assert_eq!(workspace_filesystem[":slash_tmp"], "read");
-    assert_eq!(workspace["shell_environment_policy.set.TMPDIR"], SCRATCH);
+    assert_eq!(workspace["shell_environment_policy.set.TMPDIR"], TEMP);
+    assert_eq!(workspace_filesystem[TEMP], "write");
+    assert_eq!(workspace_filesystem[SCRATCH], "write");
     // Assert: write-restricted keeps its established explicit temporary grants.
     assert!(!restricted_filesystem.contains_key(":tmpdir"));
     assert!(!restricted_filesystem.contains_key(":slash_tmp"));
@@ -178,6 +420,7 @@ fn native_settings_report_each_difference_from_the_requested_profile() {
     let workspace = profile(RouterAccess::WorkspaceWrite);
     let mut granted = under_home(&WORKSPACE_TOOL_LOCATIONS);
     granted.push(SCRATCH.to_owned());
+    granted.push(TEMP.to_owned());
     let mut with_unexpected_root = granted.clone();
     with_unexpected_root.push("/other/write-root".to_owned());
     let mut unsandboxed = native_response("router-workspace-write", &granted, true);

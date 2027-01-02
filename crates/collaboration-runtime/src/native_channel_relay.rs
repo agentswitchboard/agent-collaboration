@@ -118,6 +118,7 @@ async fn with_thread_servers(
     let Some(params) = request.get_mut("params").and_then(Value::as_object_mut) else {
         return Ok(message);
     };
+    codex_native_integration::set_router_approvals_reviewer(params);
     if let Some(permissions) = resume.permissions {
         params.insert("permissions".to_owned(), Value::String(permissions));
     }

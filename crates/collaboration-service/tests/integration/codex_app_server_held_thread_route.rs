@@ -331,8 +331,8 @@ async fn exercise_held_empty_thread(
         }
         backend.await??;
         std::fs::remove_file(socket_path)?;
-        std::fs::remove_dir(scratch)?;
-        std::fs::remove_dir(scratch_parent)?;
+        std::fs::remove_dir_all(scratch_parent)?;
+        std::fs::remove_dir_all(root.join("t"))?;
         std::fs::remove_dir(root)?;
         return Ok(());
     }
@@ -404,8 +404,8 @@ async fn exercise_held_empty_thread(
     );
     backend.await??;
     std::fs::remove_file(socket_path)?;
-    std::fs::remove_dir(scratch)?;
-    std::fs::remove_dir(scratch_parent)?;
+    std::fs::remove_dir_all(scratch_parent)?;
+    std::fs::remove_dir_all(root.join("t"))?;
     std::fs::remove_dir(root)?;
     Ok(())
 }

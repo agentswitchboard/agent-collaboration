@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub enum NativeOperation {
+    ApproveGuardianDeniedAction,
     ReadThread,
     ResumeThread,
     UnsubscribeThread,
@@ -28,6 +29,11 @@ impl NativeOperation {
 
     pub(crate) fn contract(self) -> (&'static str, &'static str, &'static str) {
         match self {
+            Self::ApproveGuardianDeniedAction => (
+                "thread/approveGuardianDeniedAction",
+                "ThreadApproveGuardianDeniedActionParams",
+                "ThreadApproveGuardianDeniedActionResponse",
+            ),
             Self::QueueList => (
                 "thread/queue/list",
                 "ThreadQueueListParams",
@@ -120,6 +126,7 @@ impl NativePayloadSchemas {
             );
         }
         for operation in [
+            NativeOperation::ApproveGuardianDeniedAction,
             NativeOperation::QueueAdd,
             NativeOperation::QueueList,
             NativeOperation::UnsubscribeThread,
