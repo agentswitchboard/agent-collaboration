@@ -328,3 +328,102 @@ async fn a_toggle_for_a_session_central_never_registered_is_refused_by_the_store
         Err(KeepWarmServiceError::Store(StoreFailure::Unavailable))
     );
 }
+
+#[tokio::test]
+async fn legacy_overrides_survive_upgrade_and_remain_writable() {
+    let full = sqlx::migrate!("../fleet-storage-schema/migrations/central");
+    let previous = sqlx::migrate::Migrator::with_migrations(
+        full.iter().filter(|m| m.version <= 44).cloned().collect(),
+    );
+    let mut db = database(&previous).await;
+    register_subject_session(&mut db).await;
+    let time = "2027-01-01T00:00:00.000Z";
+    for (id, scope, owner, harness, minutes, hours) in [
+        (51, "org", 1, "antigravity", 23, 1),
+        (52, "org", 1, "claude", 55, 3),
+        (53, "machine", 3, "cursor", 20, 1),
+        (54, "workspace", 2, "antigravity", 120, 1),
+        (55, "org", 1, "codex", 0, 0),
+        (56, "session", 4, "cursor", 0, 0),
+    ] {
+        sqlx::query("INSERT INTO keep_warm_overrides VALUES (?,?,?,?,?,?,?,?,?)")
+            .bind(key(id))
+            .bind(scope)
+            .bind(key(owner))
+            .bind(harness)
+            .bind(i64::from(minutes > 0))
+            .bind((minutes > 0).then_some(minutes))
+            .bind((hours > 0).then_some(hours))
+            .bind(time)
+            .bind(time)
+            .execute(&mut db)
+            .await
+            .unwrap();
+    }
+    sqlx::query(
+        "INSERT INTO keep_warm_model_overrides VALUES (?,'org',?,'claude','opus',1,25,3,?,?)",
+    )
+    .bind(key(57))
+    .bind(key(1))
+    .bind(time)
+    .bind(time)
+    .execute(&mut db)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO keep_warm_session_toggles VALUES (?,0,?,?)")
+        .bind(key(4))
+        .bind(time)
+        .bind(time)
+        .execute(&mut db)
+        .await
+        .unwrap();
+    full.run(&mut db).await.unwrap();
+    let mut tx = lent(&mut db);
+    let rows = KeepWarmService::in_transaction(&mut tx)
+        .list_overrides(None, KeepWarmPageSize::try_from(10_u16).unwrap())
+        .await
+        .unwrap()
+        .overrides;
+    assert_eq!(rows.len(), 7);
+    for (id, minutes, count) in [
+        (51, 23, 2),
+        (52, 55, 3),
+        (53, 20, 2),
+        (54, 120, 1),
+        (55, 0, 0),
+        (56, 0, 0),
+        (57, 25, 7),
+    ] {
+        let row = rows
+            .iter()
+            .find(|row| row.override_id.as_str() == key(id))
+            .unwrap();
+        match row.policy {
+            KeepWarmPolicy::Enabled(c) => {
+                assert_eq!((c.every_minutes(), c.max_pings()), (minutes, count))
+            }
+            KeepWarmPolicy::Disabled => assert_eq!(count, 0),
+        }
+    }
+    assert!(
+        matches!(resolve(&mut db,&running(HarnessKind::Claude,"opus")).await.source,KeepWarmSource::SessionToggleOff{inherited} if inherited.max_pings()==7)
+    );
+    let updated = set(
+        &mut db,
+        &mut Ids(100),
+        subject(HarnessKind::Antigravity).scope(KeepWarmScopeKind::Workspace),
+        HarnessKind::Antigravity,
+        warm(60, 2),
+        10,
+    )
+    .await;
+    assert_eq!(updated.override_id.as_str(), key(54));
+    let legacy: (i64, i64, i64) = sqlx::query_as(
+        "SELECT enabled,every_minutes,for_hours FROM keep_warm_overrides WHERE override_id=?",
+    )
+    .bind(key(54))
+    .fetch_one(&mut db)
+    .await
+    .unwrap();
+    assert_eq!(legacy, (1, 60, 3));
+}

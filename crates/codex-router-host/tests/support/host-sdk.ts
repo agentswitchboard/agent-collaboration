@@ -9,7 +9,15 @@ import {
 } from "../../../../verification/fixtures/release-barrier.ts";
 export * from "../../../../providers/claude-sdk/fake-sdk.ts";
 
-type Scenario = "notices" | "warm" | "daily" | "offers" | "routing" | "known";
+type Scenario =
+  | "warm-hit"
+  | "warm-miss"
+  | "notices"
+  | "warm"
+  | "daily"
+  | "offers"
+  | "routing"
+  | "known";
 let receipt: string;
 let scenario: Scenario;
 
@@ -60,7 +68,7 @@ async function* observe(
         : arrayField(input, "message", "content");
     if (scenario === "daily") {
       record({ method: "prompt", sessionId, prompt: observedContent(blocks) });
-    } else if (scenario === "notices" || scenario === "warm") {
+    } else if (scenario === "notices" || scenario.startsWith("warm")) {
       record({ method: "prompt", sessionId, prompt: blocks });
     }
     yield input;
@@ -99,6 +107,19 @@ async function* replies(events: AsyncIterable<unknown>): AsyncGenerator<unknown>
         message: {
           ...objectSchema.parse(field(event, "message")),
           content: [{ type: "text", text: "beforeafter" }],
+        },
+      };
+    } else if (
+      (scenario === "warm-hit" || scenario === "warm-miss") &&
+      field(event, "type") === "result"
+    ) {
+      yield {
+        ...objectSchema.parse(event),
+        usage: {
+          input_tokens: 10,
+          output_tokens: 1,
+          cache_read_input_tokens: scenario === "warm-hit" ? 100 : 0,
+          cache_creation_input_tokens: 0,
         },
       };
     } else yield event;

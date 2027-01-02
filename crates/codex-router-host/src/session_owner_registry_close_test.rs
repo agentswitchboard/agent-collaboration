@@ -119,6 +119,7 @@ async fn refused_before_enqueue(failure: TransportRefusal, running: bool) {
                 authorization,
                 outcome: WireOutcome::Confirmed(
                     provider_session_machines::session_owner::PromptCompletion {
+                        turn_usage: None,
                         stop_reason: session_event_model::StopReason::EndTurn,
                         local_cause: None,
                         response: String::new(),

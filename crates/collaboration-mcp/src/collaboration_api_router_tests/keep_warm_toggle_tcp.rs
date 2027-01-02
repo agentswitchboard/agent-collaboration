@@ -78,7 +78,7 @@ impl KeepWarmCoordinationPort for ToggleUnit {
                 policy: KeepWarmPolicyWire::Disabled {},
                 source: KeepWarmSourceWire::SessionToggleOff {
                     inherited_every_minutes: 20,
-                    inherited_for_hours: 2,
+                    inherited_max_pings: 2,
                 },
                 session_toggle_enabled: enabled,
             },
@@ -112,7 +112,7 @@ async fn a_session_toggles_itself_over_tcp_and_reaches_the_port_as_itself() {
     assert_eq!(value["value"]["enabled"], json!(false));
     assert_eq!(
         value["value"]["effective"]["source"],
-        json!({"kind": "sessionToggleOff", "inheritedEveryMinutes": 20, "inheritedForHours": 2})
+        json!({"kind": "sessionToggleOff", "inheritedEveryMinutes": 20, "inheritedMaxPings": 2})
     );
     assert_eq!(
         unit.reached.lock().expect("record").as_slice(),

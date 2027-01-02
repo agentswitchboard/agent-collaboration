@@ -85,10 +85,14 @@ struct ObservedSubmitter {
     completed: mpsc::UnboundedSender<(SessionRef, bool)>,
 }
 impl WarmPromptSubmitter for ObservedSubmitter {
+    fn history(&self) -> Option<&dyn collaboration_runtime::provider_cache_warm::WarmHistory> {
+        self.submitter.history()
+    }
     fn submit_warm_prompt(
         &self,
         target: SessionRef,
         run: WarmRun,
+        previous_pings: u32,
         input_id: InputId,
         fence: CancellationToken,
         model: WarmModelFence,
@@ -97,7 +101,7 @@ impl WarmPromptSubmitter for ObservedSubmitter {
             let _ended = self.started.send((target.clone(), input_id.clone()));
             let result = self
                 .submitter
-                .submit_warm_prompt(target.clone(), run, input_id, fence, model)
+                .submit_warm_prompt(target.clone(), run, previous_pings, input_id, fence, model)
                 .await;
             let _ended = self.completed.send((target, result.is_ok()));
             result
@@ -429,6 +433,7 @@ impl CacheWarmFixture {
             .submit_warm_prompt(
                 target.clone(),
                 run,
+                0,
                 InputId::generate(),
                 CancellationToken::new(),
                 WarmModelFence::AnyModel,

@@ -56,6 +56,7 @@ fn terminal_results_confirm_the_stop_reason_even_when_the_sdk_reports_an_error()
             DispatchResult::PromptFinished {
                 authorization: key,
                 outcome: WireOutcome::Confirmed(PromptCompletion {
+                    turn_usage: None,
                     stop_reason,
                     local_cause: None,
                     response: "partial answer".into(),
@@ -218,4 +219,27 @@ fn late_or_background_events_cannot_credit_an_unrelated_prompt() {
     ] {
         assert_eq!(super::credits_prompt(&event, &current), expected, "{event}");
     }
+}
+
+#[test]
+fn claude_result_preserves_cache_reads_and_cache_creation_separately() {
+    let frame = json!({"is_error":false,"stop_reason":"end_turn","result":"done",
+        "usage":{"input_tokens":4,"cache_read_input_tokens":80,
+                 "cache_creation_input_tokens":16,"output_tokens":2}});
+    let DispatchResult::PromptFinished {
+        outcome: WireOutcome::Confirmed(reply),
+        ..
+    } = prompt_result(authorization(), &frame, false)
+    else {
+        panic!("expected confirmed Claude result");
+    };
+    assert_eq!(
+        reply.turn_usage.as_deref().copied(),
+        Some(switchboard_harness_contracts::TurnTokenUsage {
+            input_tokens: Some(4),
+            cached_read_tokens: Some(80),
+            cache_write_tokens: Some(16),
+            output_tokens: Some(2),
+        })
+    );
 }

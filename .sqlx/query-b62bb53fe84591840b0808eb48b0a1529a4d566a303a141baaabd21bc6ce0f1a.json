@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT override_id,scope_kind,scope_id,harness_kind,model_specific,model_key,enabled,every_minutes,for_hours,created_at,updated_at FROM (\nSELECT override_id,scope_kind,scope_id,harness_kind,0 AS model_specific,'' AS model_key,enabled,every_minutes,for_hours,created_at,updated_at FROM keep_warm_overrides\nUNION ALL\nSELECT override_id,scope_kind,scope_id,harness_kind,1 AS model_specific,model_key,enabled,every_minutes,for_hours,created_at,updated_at FROM keep_warm_model_overrides\n) WHERE ?1 IS NULL OR (scope_kind,scope_id,harness_kind,model_key)>(?1,?2,?3,?4) ORDER BY scope_kind,scope_id,harness_kind,model_key LIMIT ?5\n",
+  "query": "SELECT override_id,scope_kind,scope_id,harness_kind,model_key,enabled,every_minutes,for_hours,max_pings,created_at,updated_at FROM keep_warm_model_overrides WHERE scope_kind=? AND scope_id=? AND harness_kind=? AND model_key=?\n",
   "describe": {
     "columns": [
       {
@@ -48,14 +48,8 @@
         }
       },
       {
-        "name": "model_specific",
-        "ordinal": 4,
-        "type_info": "Integer",
-        "origin": "Expression"
-      },
-      {
         "name": "model_key",
-        "ordinal": 5,
+        "ordinal": 4,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -66,7 +60,7 @@
       },
       {
         "name": "enabled",
-        "ordinal": 6,
+        "ordinal": 5,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -77,7 +71,7 @@
       },
       {
         "name": "every_minutes",
-        "ordinal": 7,
+        "ordinal": 6,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -88,12 +82,23 @@
       },
       {
         "name": "for_hours",
-        "ordinal": 8,
+        "ordinal": 7,
         "type_info": "Integer",
         "origin": {
           "Table": {
             "table": "keep_warm_model_overrides",
             "name": "for_hours"
+          }
+        }
+      },
+      {
+        "name": "max_pings",
+        "ordinal": 8,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "keep_warm_model_overrides",
+            "name": "max_pings"
           }
         }
       },
@@ -121,7 +126,7 @@
       }
     ],
     "parameters": {
-      "Right": 5
+      "Right": 4
     },
     "nullable": [
       false,
@@ -130,12 +135,12 @@
       false,
       false,
       false,
-      false,
+      true,
       true,
       true,
       false,
       false
     ]
   },
-  "hash": "810f6164ae7fc19470dc03665aa7881086032269daeece7cdc7c10e36edcaf0c"
+  "hash": "b62bb53fe84591840b0808eb48b0a1529a4d566a303a141baaabd21bc6ce0f1a"
 }

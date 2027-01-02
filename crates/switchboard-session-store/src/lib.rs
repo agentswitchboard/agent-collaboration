@@ -9,6 +9,7 @@ mod provider_session_record;
 mod provider_session_registration;
 mod provider_store_error;
 mod shared_session_store;
+pub use provider_operation_store::warm_progress::{WarmProgress, WarmReservation, WarmStop};
 #[cfg(feature = "test-support")]
 pub mod store_fixture;
 #[cfg(any(test, feature = "test-support"))]

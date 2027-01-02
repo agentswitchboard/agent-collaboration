@@ -31,7 +31,7 @@ mod secret_filter;
 mod tls_export_tests;
 use secret_filter::{SECRET_SUPPRESSION_DIRECTIVES, secret_suppression_filter};
 
-const DEFAULT_LOG_FILTER: &str = "warn,session_access=info,local_caller_observation=info,local_caller_signature=info,codex_router_cli=info,codex_router_host=info,codex_router_proxy=info,opentelemetry_sdk=off,opentelemetry_otlp=off";
+const DEFAULT_LOG_FILTER: &str = "warn,keep_warm_ping=info,session_access=info,local_caller_observation=info,local_caller_signature=info,codex_router_cli=info,codex_router_host=info,codex_router_proxy=info,opentelemetry_sdk=off,opentelemetry_otlp=off";
 const SERVICE_NAME: &str = "codex-router";
 const OTLP_ENDPOINT_ENV: &str = "OTEL_EXPORTER_OTLP_ENDPOINT";
 const OBSERVABILITY_MARKER_ENV: &str = "CODEX_ROUTER_OBSERVABILITY_MARKER";
@@ -458,6 +458,31 @@ mod tests {
             "dropping the guard shuts providers down"
         );
         second_handle.flush();
+    }
+
+    #[test]
+    fn default_filter_delivers_warm_ping_info_events() {
+        struct Captured(Arc<AtomicBool>);
+        impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Captured {
+            fn on_event(
+                &self,
+                event: &tracing::Event<'_>,
+                _: tracing_subscriber::layer::Context<'_, S>,
+            ) {
+                if event.metadata().target() == "keep_warm_ping" {
+                    self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+            }
+        }
+        let seen = Arc::new(AtomicBool::new(false));
+        let subscriber = tracing_subscriber::registry()
+            .with(effective_log_filter(None))
+            .with(Captured(seen.clone()));
+        tracing::subscriber::with_default(
+            subscriber,
+            || tracing::info!(target:"keep_warm_ping",event="keep_warm_ping_completed"),
+        );
+        assert!(seen.load(std::sync::atomic::Ordering::SeqCst));
     }
 
     #[test]

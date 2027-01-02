@@ -2,6 +2,8 @@
 //!
 //! This store intentionally has no request, prompt, reply, diagnostic, or transcript input.
 
+#[path = "warm_progress/mod.rs"]
+pub(crate) mod warm_progress;
 use crate::ProviderOperationStoreError;
 use crate::account_profile_pin::{self, Address as PinAddress};
 use collaboration_protocol::{

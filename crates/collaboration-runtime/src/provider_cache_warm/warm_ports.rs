@@ -4,7 +4,7 @@
 //! the Host injects: the Central policy lookup and the warm prompt submitter.
 use collaboration_protocol::SessionRef;
 use provider_session_machines::{
-    cache_warm_policy::PolicyWarmCadence, session_setting_machine::SettingValueId,
+    session_setting_machine::SettingValueId, session_warm_machine::WarmCadence as PolicyWarmCadence,
 };
 use session_event_model::InputId;
 use std::{future::Future, pin::Pin};
@@ -131,6 +131,7 @@ pub trait WarmPromptSubmitter: Send + Sync + 'static {
         &self,
         target: SessionRef,
         run: WarmRun,
+        previous_pings: u32,
         input_id: InputId,
         fence: CancellationToken,
         model: WarmModelFence,
@@ -141,7 +142,13 @@ pub trait WarmHistory: Send + Sync {
     fn last_end<'a>(
         &'a self,
         target: &'a SessionRef,
-    ) -> Pin<Box<dyn Future<Output = Option<i64>> + Send + 'a>>;
+    ) -> Pin<Box<dyn Future<Output = Option<switchboard_session_store::WarmProgress>> + Send + 'a>>;
+    fn finish_ping<'a>(
+        &'a self,
+        target: &'a SessionRef,
+        input: &'a InputId,
+        progress: switchboard_session_store::WarmProgress,
+    ) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
     fn record_end<'a>(
         &'a self,
         target: &'a SessionRef,

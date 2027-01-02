@@ -68,10 +68,13 @@ fn a_stored_row_decodes_exactly_when_every_column_is_valid(case: hegel::TestCase
     };
     let every_minutes = draw_number(&case);
     let for_hours = draw_number(&case);
-    let cadence_ok = match (enabled, every_minutes, for_hours) {
-        (0, None, None) => true,
-        (1, Some(minutes), Some(hours)) => {
-            (1..=1_440).contains(&minutes) && (1..=168).contains(&hours)
+    let max_pings = draw_number(&case);
+    let cadence_ok = match (enabled, every_minutes, for_hours, max_pings) {
+        (0, None, None, None) => true,
+        (1, Some(minutes), Some(hours), Some(pings)) => {
+            (1..=1_440).contains(&minutes)
+                && (1..=168).contains(&hours)
+                && (1..=1000).contains(&pings)
         }
         _ => false,
     };
@@ -83,6 +86,7 @@ fn a_stored_row_decodes_exactly_when_every_column_is_valid(case: hegel::TestCase
         enabled,
         every_minutes,
         for_hours,
+        max_pings,
         created_at: created_at.to_owned(),
         updated_at: updated_at.to_owned(),
     };
@@ -108,7 +112,7 @@ fn a_stored_row_decodes_exactly_when_every_column_is_valid(case: hegel::TestCase
             assert_eq!(decoded.model, None, "a harness-wide row has no model");
             assert_eq!(
                 policy_columns(decoded.policy),
-                (row.enabled, row.every_minutes, row.for_hours)
+                (row.enabled, row.every_minutes, row.for_hours, row.max_pings)
             );
             assert_eq!(decoded.override_id.as_str(), row.override_id);
             assert_eq!(format_utc_millis(decoded.created_at), row.created_at);
@@ -157,6 +161,7 @@ fn stored_model_row_decodes(case: &hegel::TestCase, reach: &mut ReachTracker) {
         enabled: i64::from(enabled),
         every_minutes: enabled.then_some(20),
         for_hours: enabled.then_some(2),
+        max_pings: enabled.then_some(2),
         created_at: TIME.to_owned(),
         updated_at: TIME.to_owned(),
     };

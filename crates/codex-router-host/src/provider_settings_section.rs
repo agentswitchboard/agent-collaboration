@@ -92,13 +92,26 @@ fn default_work_roots() -> Vec<String> {
 #[serde(deny_unknown_fields)]
 struct ProviderEntries {
     claude: ProviderConfigurationEntry,
+    #[serde(deserialize_with = "decode_cursor")]
     cursor: ProviderConfigurationEntry,
     /// Opt-in: absent means the Host starts no Antigravity endpoint. With no
     /// executable it runs `agy`, normally with the arguments `["acp"]`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "decode_antigravity")]
     antigravity: Option<ProviderConfigurationEntry>,
 }
 
+fn decode_cursor<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<ProviderConfigurationEntry, D::Error> {
+    ProviderConfigurationEntry::deserialize(d)
+        .map_err(|error| serde::de::Error::custom(format!("cursor {error}")))
+}
+fn decode_antigravity<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<ProviderConfigurationEntry>, D::Error> {
+    Option::deserialize(d).map_err(|error| serde::de::Error::custom(format!("antigravity {error}")))
+}
 impl ProviderConfigurationEntries {
     #[must_use]
     pub const fn harness_accounts_v2(&self) -> bool {
@@ -173,18 +186,6 @@ impl ProviderConfigurationEntries {
                 }
                 if path.as_os_str().is_empty() {
                     return Err("claude sdkPath cannot be empty".to_owned());
-                }
-            }
-            if let Some(setting) = entry.and_then(|entry| entry.cache_warm.as_ref()) {
-                if setting.every_minutes == 0 {
-                    return Err(format!(
-                        "{name} \"cacheWarm\" \"everyMinutes\" must be at least 1"
-                    ));
-                }
-                if setting.for_hours == 0 {
-                    return Err(format!(
-                        "{name} \"cacheWarm\" \"forHours\" must be at least 1"
-                    ));
                 }
             }
         }

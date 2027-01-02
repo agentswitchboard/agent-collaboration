@@ -3,6 +3,19 @@
 use crate::provider_client_contract::ExternalProviderRuntimeError;
 use session_event_model::StopReason as ProviderPromptStopReason;
 
+pub(crate) fn decode_prompt_usage(
+    result: &serde_json::Value,
+) -> Option<switchboard_harness_contracts::TurnTokenUsage> {
+    let usage = result.get("usage")?.as_object()?;
+    let count = |field: &str| usage.get(field).and_then(serde_json::Value::as_u64);
+    Some(switchboard_harness_contracts::TurnTokenUsage {
+        input_tokens: count("inputTokens"),
+        cached_read_tokens: count("cachedReadTokens"),
+        cache_write_tokens: count("cachedWriteTokens"),
+        output_tokens: count("outputTokens"),
+    })
+}
+
 pub(crate) fn decode_prompt_result(
     result: &serde_json::Value,
 ) -> Result<ProviderPromptStopReason, ExternalProviderRuntimeError> {

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE provider_session_records\nSET warm_last_turn_ended_at_ms = ?4, warm_stopped_reason = ?5\nWHERE target_service_id = ?1 AND target_endpoint_id = ?2 AND target_session_id = ?3\n  AND desired_state = 'open' AND (registration_phase IS NULL OR registration_phase = 'registered')\n  AND last_real_turn_ended_at_ms = ?6 AND warm_pings_sent = ?7\n  AND last_warm_input_id = ?8 AND warm_stopped_reason IS NULL\n",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 8
+    },
+    "nullable": []
+  },
+  "hash": "e2cd4fe47ed0b036cb27073056e62d3d55ba0ad773e94f7e9f3dd73fca019095"
+}

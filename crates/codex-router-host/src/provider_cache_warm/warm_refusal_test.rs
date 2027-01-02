@@ -34,6 +34,7 @@ async fn cancellation_is_distinct_from_a_retired_supervisor() {
                 .submit_warm_prompt(
                     target.clone(),
                     run,
+                    0,
                     InputId::generate(),
                     token.clone(),
                     WarmModelFence::AnyModel
@@ -42,5 +43,33 @@ async fn cancellation_is_distinct_from_a_retired_supervisor() {
             Err(expected)
         );
         token.cancel();
+    }
+}
+
+#[test]
+fn only_proven_non_delivery_refunds_a_reservation() {
+    use super::{InputAcceptance, definitively_unsent};
+    use collaboration_protocol::ProviderOperationEffect;
+    assert!(definitively_unsent(Ok(&InputAcceptance::Unsent {
+        reason: None
+    })));
+    assert!(definitively_unsent(Err(ProviderOperationEffect::None)));
+    for receipt in [
+        InputAcceptance::Started,
+        InputAcceptance::Unknown,
+        InputAcceptance::ProviderStarted,
+        InputAcceptance::Steered {
+            joined_operation: None,
+        },
+        InputAcceptance::Queued,
+        InputAcceptance::QueuePlanChanged,
+    ] {
+        assert!(!definitively_unsent(Ok(&receipt)));
+    }
+    for effect in [
+        ProviderOperationEffect::Applied,
+        ProviderOperationEffect::Unknown,
+    ] {
+        assert!(!definitively_unsent(Err(effect)));
     }
 }

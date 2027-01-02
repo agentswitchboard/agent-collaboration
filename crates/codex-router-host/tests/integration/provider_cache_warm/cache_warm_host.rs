@@ -213,7 +213,15 @@ impl CacheWarmHost {
         arguments.push("cursor-login".into());
         arguments.extend(behaviours.iter().map(|behaviour| (*behaviour).to_owned()));
         let clock = Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH));
-        let (binding, endpoint_id) = if behaviours.contains(&"own-turns") {
+        let (binding, endpoint_id) = if let Some(scenario) = behaviours
+            .iter()
+            .find(|name| matches!(**name, "warm-hit" | "warm-miss"))
+        {
+            (
+                crate::provider_fixture_launch::host_sdk(&receipt, scenario),
+                "claude-local",
+            )
+        } else if behaviours.contains(&"own-turns") {
             (
                 crate::provider_fixture_launch::host_sdk(&receipt, "warm"),
                 "claude-local",
@@ -341,6 +349,38 @@ impl CacheWarmHost {
             }
             tokio::task::yield_now().await;
         }
+    }
+
+    pub(super) async fn wait_for_stop(&self, session: &SessionRef, expected: &str, count: i64) {
+        let mut db = SqliteConnection::connect_with(
+            &SqliteConnectOptions::new()
+                .filename(self.root.path().join("provider-operations.sqlite"))
+                .read_only(true),
+        )
+        .await
+        .expect("open Host receipts");
+        let deadline = self.clock.monotonic_now().after(FIFTY_FIVE_MINUTES);
+        for _ in 0..4096 {
+            assert!(
+                !self.clock.has_not_due_check_now(deadline),
+                "Claude rearmed a ping after expected {expected} at ping {count}"
+            );
+            assert!(
+                i64::try_from(warm_prompts_to(&self.receipt, session))
+                    .expect("wire prompt count fits SQLite integer")
+                    <= count,
+                "Claude sent an extra ping after expected {expected}"
+            );
+            let row: (Option<i64>,Option<String>)=sqlx::query_as("SELECT warm_pings_sent,warm_stopped_reason FROM provider_session_records WHERE target_session_id=?")
+                .bind(String::from(session.session_id.clone())).fetch_one(&mut db).await.expect("read durable ping state");
+            if let Some(reason) = row.1 {
+                assert_eq!(reason, expected);
+                assert_eq!(row.0, Some(count));
+                return;
+            }
+            tokio::task::yield_now().await;
+        }
+        panic!("Claude failed to persist {expected} at ping {count}");
     }
 
     pub(super) fn working_directory(&self) -> ProviderWorkingDirectory {

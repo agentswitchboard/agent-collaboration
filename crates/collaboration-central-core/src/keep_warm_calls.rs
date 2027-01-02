@@ -56,6 +56,7 @@ where
             model,
             policy,
         } => {
+            let requested = policy;
             let policy = match domain_policy(policy) {
                 Ok(policy) => policy,
                 Err(refusal) => return Ok(cadence_refusal(refusal)),
@@ -81,7 +82,11 @@ where
             };
             match service.set_override(change, &mut context).await {
                 Ok(row) => Ok(answered(KeepWarmAnswer::Set {
-                    override_row: wire_override(row),
+                    override_row: {
+                        let mut view = wire_override(row);
+                        if matches!(requested,central_link_protocol::keep_warm_rpc::KeepWarmPolicyWire::LegacyEnabled{..}){view.policy=requested;}
+                        view
+                    },
                 })),
                 Err(error) => map_service_error(error),
             }
@@ -420,8 +425,8 @@ fn cadence_refusal(refusal: KeepWarmCadenceRefusal) -> KeepWarmCommandReply {
         KeepWarmCadenceRefusal::EveryMinutesOutOfRange => {
             "keep-warm every_minutes must be between 1 and 1440"
         }
-        KeepWarmCadenceRefusal::ForHoursOutOfRange => {
-            "keep-warm for_hours must be between 1 and 168"
+        KeepWarmCadenceRefusal::MaxPingsOutOfRange => {
+            "keep-warm max_pings must be between 1 and 1000"
         }
     };
     refused(KeepWarmRefusalCode::InvalidCadence, message)

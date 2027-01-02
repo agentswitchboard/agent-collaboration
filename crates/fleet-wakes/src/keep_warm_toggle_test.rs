@@ -165,11 +165,17 @@ fn a_disabled_compiled_default_stays_off_whatever_the_toggle() {
             assert_eq!(resolved.source, KeepWarmSource::CompiledDefault);
         }
     }
-    let paused = resolve_keep_warm(&subject(HarnessKind::Antigravity), &[], false).unwrap();
-    assert_eq!(
-        paused.source,
-        KeepWarmSource::SessionToggleOff {
-            inherited: KeepWarmCadence::new(25, 3).unwrap()
-        }
-    );
+    for (harness, minutes, pings) in [
+        (HarnessKind::Claude, 55, 3),
+        (HarnessKind::Antigravity, 23, 2),
+    ] {
+        let paused = resolve_keep_warm(&subject(harness), &[], false).unwrap();
+        assert_eq!(paused.policy, KeepWarmPolicy::Disabled);
+        assert_eq!(
+            paused.source,
+            KeepWarmSource::SessionToggleOff {
+                inherited: KeepWarmCadence::new(minutes, pings).unwrap()
+            }
+        );
+    }
 }

@@ -107,7 +107,7 @@ async fn shipping_host_wires_cursor_keep_warm_through_production_composition() {
                     "callerSessionId": CURSOR_SESSION,
                     "scope": {"kind": "org"},
                     "harness": "cursor",
-                    "policy": {"kind": "enabled", "everyMinutes": 4, "forHours": 2}
+                    "policy": {"kind": "enabled", "everyMinutes": 4, "maxPings": 2}
                 }
             }
         }))
@@ -134,7 +134,7 @@ async fn shipping_host_wires_cursor_keep_warm_through_production_composition() {
             harness: HarnessKind::Cursor,
             policy: KeepWarmPolicyInput::Enabled {
                 every_minutes: 4,
-                for_hours: 2,
+                max_pings: 2,
             },
         })
         .await
@@ -245,7 +245,7 @@ async fn shipping_host_wires_cursor_keep_warm_through_production_composition() {
             harness: HarnessKind::Cursor,
             policy: KeepWarmPolicyInput::Enabled {
                 every_minutes: 4,
-                for_hours: 2,
+                max_pings: 2,
             },
         })
         .await

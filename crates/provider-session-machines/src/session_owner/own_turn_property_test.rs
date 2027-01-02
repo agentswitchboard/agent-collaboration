@@ -49,6 +49,7 @@ fn answers_to(effect: &OwnerEffect) -> Vec<OwnerEvent> {
             OwnerEvent::Dispatch(DispatchResult::PromptFinished {
                 authorization: authorization.clone(),
                 outcome: WireOutcome::Confirmed(PromptCompletion {
+                    turn_usage: None,
                     stop_reason: StopReason::EndTurn,
                     local_cause: None,
                     response: String::new(),

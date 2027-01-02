@@ -464,3 +464,177 @@ async fn locked_store_keeps_equal_harness_ids_separate_and_rejects_invalid_fork_
         ["same"]
     );
 }
+
+#[tokio::test]
+async fn reservation_survives_restart_and_stale_writes_cannot_reset_it() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("sessions.sqlite");
+    let mut store = ProviderOperationStore::open(&path).await.unwrap();
+    let target = target();
+    seed_history(&mut store, 1, &target).await;
+    store
+        .record_last_real_turn_ended_at(&target, 42)
+        .await
+        .unwrap();
+    let reservation = store
+        .reserve_warm_ping(&target, FIRST, 120_042, 0)
+        .await
+        .unwrap();
+    store.close().await.unwrap();
+
+    let mut store = ProviderOperationStore::open(&path).await.unwrap();
+    let progress = store.warm_progress(&target).await.unwrap().unwrap();
+    assert_eq!(
+        progress,
+        crate::WarmProgress {
+            last_real_end_ms: 42,
+            last_turn_end_ms: 120_042,
+            pings_sent: 1,
+            stopped: None,
+        }
+    );
+    assert_eq!(
+        store.last_warm_input_id(&target).await.unwrap().as_deref(),
+        Some(FIRST)
+    );
+    assert!(
+        store
+            .reserve_warm_ping(&target, SECOND, 120_043, 0)
+            .await
+            .is_err()
+    );
+    assert!(
+        store
+            .record_last_real_turn_ended_at(&target, 42)
+            .await
+            .is_err()
+    );
+    assert_eq!(store.warm_progress(&target).await.unwrap(), Some(progress));
+
+    store
+        .record_last_real_turn_ended_at(&target, 121_000)
+        .await
+        .unwrap();
+    store
+        .reserve_warm_ping(&target, SECOND, 241_000, 0)
+        .await
+        .unwrap();
+    assert!(!store.refund_warm_ping(reservation).await.unwrap());
+    assert!(
+        !store
+            .finish_warm_ping(&target, FIRST, progress)
+            .await
+            .unwrap()
+    );
+    let current = store.warm_progress(&target).await.unwrap().unwrap();
+    assert_eq!(current.last_real_end_ms, 121_000);
+    assert_eq!(current.last_turn_end_ms, 241_000);
+    assert_eq!(current.pings_sent, 1);
+}
+
+async fn measure_warm_progress(size: i64) -> [usize; 4] {
+    let folder = tempfile::tempdir().unwrap();
+    let mut store = ProviderOperationStore::open(&folder.path().join("sessions.sqlite"))
+        .await
+        .unwrap();
+    let target = target();
+    seed_history(&mut store, size, &target).await;
+    store
+        .record_last_real_turn_ended_at(&target, 42)
+        .await
+        .unwrap();
+    let steps = Arc::new(AtomicUsize::new(0));
+    let counter = steps.clone();
+    let db = store.connection_mut().await.unwrap();
+    for (statement, count) in [
+        (include_str!("queries/read_warm_progress.sql"), 3),
+        (include_str!("queries/reserve_warm_ping.sql"), 8),
+        (include_str!("queries/refund_warm_ping.sql"), 9),
+        (include_str!("queries/finish_warm_ping.sql"), 8),
+    ] {
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "EXPLAIN QUERY PLAN {statement}"
+        )))
+        .bind(SERVICE)
+        .bind("claude-local")
+        .bind("target");
+        for _ in 3..count {
+            query = query.bind(1_i64);
+        }
+        let rows = query.fetch_all(&mut *db).await.unwrap();
+        assert_search(
+            &rows,
+            "target_service_id=? AND target_endpoint_id=? AND target_session_id=?",
+        );
+    }
+    db.lock_handle()
+        .await
+        .unwrap()
+        .set_progress_handler(1, move || {
+            counter.fetch_add(1, Ordering::Relaxed);
+            true
+        });
+    let measured = || steps.swap(0, Ordering::Relaxed);
+    let before = store.warm_progress(&target).await.unwrap().unwrap();
+    let read = measured();
+    let reservation = store
+        .reserve_warm_ping(&target, FIRST, 60_042, 0)
+        .await
+        .unwrap();
+    let reserve = measured();
+    assert!(store.refund_warm_ping(reservation).await.unwrap());
+    let refund = measured();
+    assert_eq!(store.warm_progress(&target).await.unwrap(), Some(before));
+    store
+        .reserve_warm_ping(&target, SECOND, 60_052, 0)
+        .await
+        .unwrap();
+    measured();
+    let missed = crate::WarmProgress {
+        last_turn_end_ms: 61_000,
+        pings_sent: 1,
+        stopped: Some(crate::WarmStop::CacheMissed),
+        ..before
+    };
+    assert!(
+        store
+            .finish_warm_ping(&target, SECOND, missed)
+            .await
+            .unwrap()
+    );
+    let finish = measured();
+    assert_eq!(store.warm_progress(&target).await.unwrap(), Some(missed));
+    assert!(
+        store
+            .reserve_warm_ping(&target, FIRST, 121_000, 1)
+            .await
+            .is_err()
+    );
+    store
+        .connection_mut()
+        .await
+        .unwrap()
+        .lock_handle()
+        .await
+        .unwrap()
+        .remove_progress_handler();
+    store.close().await.unwrap();
+    [read, reserve, refund, finish]
+}
+
+#[tokio::test]
+async fn warm_progress_queries_seek_the_session() {
+    let small = measure_warm_progress(100).await;
+    let large = measure_warm_progress(5000).await;
+    for ((name, before), after) in ["read", "reserve", "refund", "finish"]
+        .into_iter()
+        .zip(small)
+        .zip(large)
+    {
+        eprintln!("{name} VM steps 100={before}, 5000={after}");
+        assert!(
+            before > 0 && after > 0 && after < 2 * before,
+            "{name}: {before} -> {after}"
+        );
+    }
+}

@@ -202,6 +202,7 @@ fn received_while_revoking_retires_provisional_turn_without_sending_cancel() {
 
 fn confirmed_completion() -> crate::session_owner::PromptCompletion {
     crate::session_owner::PromptCompletion {
+        turn_usage: None,
         stop_reason: session_event_model::StopReason::EndTurn,
         local_cause: None,
         response: String::new(),

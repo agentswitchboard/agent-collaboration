@@ -44,7 +44,11 @@ impl Rig {
         let mut binding =
             ExternalProviderLaunchBinding::antigravity(path.join("agy"), vec!["acp".into()])
                 .unwrap()
-                .with_cache_warm(CacheWarmSetting::ANTIGRAVITY_DEFAULT);
+                .with_cache_warm(CacheWarmSetting {
+                    enabled: true,
+                    every_minutes: 25,
+                    max_pings: 3,
+                });
         binding.antigravity_root = Some(path.to_owned());
         let host = Box::pin(
             CollaborationRuntime::runtime_test_start_with_provider_clock(
@@ -459,4 +463,81 @@ async fn boot_retired_account_revives_pinned_session_after_login_and_warms() {
     assert_prompt_affinity(&rig, 1, &second, 2);
     assert_warm_receipts(&rig, 1, Some(&second));
     assert_eq!(child_pids(&rig, 1), revived);
+}
+
+#[tokio::test]
+async fn acp_wire_usage_stops_on_a_miss_and_caps_a_hit_chain() {
+    use switchboard_session_store::WarmStop;
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../acp-client-runtime/src/owner_wire/agy_acp_usage_fixture.json"
+    ))
+    .unwrap();
+    for (turn, count, reason) in [
+        (0, 3, WarmStop::PingBudgetExhausted),
+        (1, 1, WarmStop::CacheMissed),
+    ] {
+        let rig = Rig::new().await;
+        fs::write(
+            rig.profile(0).join("warm-usage.json"),
+            fixture["turns"][turn]["acpPromptResult"]["usage"].to_string(),
+        )
+        .unwrap();
+        let running = rig.start_with_cache_warming().await;
+        let session = create_on(&rig, &running, 0).await;
+        prompt_and_arm(&rig, &running, &session).await;
+        for index in 1..=count {
+            step_to_warm_prompts(&rig, &[0]).await;
+            if index < count {
+                rig.clock
+                    .not_due_check_now(
+                        rig.clock
+                            .monotonic_now()
+                            .checked_add(WARM_INTERVAL)
+                            .unwrap(),
+                    )
+                    .await;
+                running.host.until_session_log_idle_for_test().await;
+            }
+        }
+        let mut store = rig.store().await;
+        let deadline = rig.clock.monotonic_now().after(WARM_INTERVAL);
+        let mut observed = None;
+        for _ in 0..4096 {
+            assert!(
+                !rig.clock.has_not_due_check_now(deadline),
+                "ACP rearmed a ping after expected {reason:?} at ping {count}"
+            );
+            assert!(
+                prompt_receipts(&rig, 0)
+                    .iter()
+                    .filter(|r| r.text == WARM_TEXT)
+                    .count()
+                    <= usize::try_from(count).unwrap(),
+                "ACP sent an extra ping after expected {reason:?}"
+            );
+            if let Some(progress) = store.warm_progress(&session).await.unwrap()
+                && let Some(stopped) = progress.stopped
+            {
+                observed = Some(stopped);
+                assert_eq!(progress.pings_sent, count);
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(
+            observed,
+            Some(reason),
+            "ACP failed to persist stop at ping {count}"
+        );
+        store.close().await.unwrap();
+        rig.clock.advance(WARM_INTERVAL).unwrap();
+        running.host.shutdown().await.unwrap();
+        assert_eq!(
+            prompt_receipts(&rig, 0)
+                .iter()
+                .filter(|r| r.text == WARM_TEXT)
+                .count(),
+            usize::try_from(count).unwrap()
+        );
+    }
 }

@@ -75,7 +75,7 @@ fn draw_policy(case: &hegel::TestCase) -> KeepWarmPolicy {
         KeepWarmPolicy::Enabled(
             KeepWarmCadence::new(
                 case.draw(gs::integers::<u16>().min_value(1).max_value(1_440)),
-                case.draw(gs::integers::<u16>().min_value(1).max_value(168)),
+                case.draw(gs::integers::<u16>().min_value(1).max_value(1000)),
             )
             .unwrap(),
         )
@@ -309,29 +309,29 @@ fn a_cadence_exists_exactly_inside_its_bounds(case: hegel::TestCase) {
     let built = KeepWarmCadence::new(minutes, hours);
     match (
         KEEP_WARM_EVERY_MINUTES.contains(&minutes),
-        KEEP_WARM_FOR_HOURS.contains(&hours),
+        KEEP_WARM_MAX_PINGS.contains(&hours),
     ) {
         (true, true) => {
             let cadence = built.unwrap();
             assert_eq!(
-                (cadence.every_minutes(), cadence.for_hours()),
+                (cadence.every_minutes(), cadence.max_pings()),
                 (minutes, hours)
             );
         }
         (false, _) => assert_eq!(built, Err(KeepWarmCadenceRefusal::EveryMinutesOutOfRange)),
-        (true, false) => assert_eq!(built, Err(KeepWarmCadenceRefusal::ForHoursOutOfRange)),
+        (true, false) => assert_eq!(built, Err(KeepWarmCadenceRefusal::MaxPingsOutOfRange)),
     }
 }
 
 #[test]
-fn compiled_defaults_warm_claude_and_antigravity_and_leave_cursor_and_codex_off() {
+fn compiled_defaults_warm_claude_and_antigravity() {
     assert_eq!(
         compiled_keep_warm_default(&HarnessKind::Claude),
         KeepWarmPolicy::Enabled(KeepWarmCadence::new(55, 3).unwrap())
     );
     assert_eq!(
         compiled_keep_warm_default(&HarnessKind::Antigravity),
-        KeepWarmPolicy::Enabled(KeepWarmCadence::new(25, 3).unwrap())
+        KeepWarmPolicy::Enabled(KeepWarmCadence::new(23, 2).unwrap())
     );
     assert_eq!(
         compiled_keep_warm_default(&HarnessKind::Cursor),
@@ -460,5 +460,34 @@ fn an_override_id_needs_the_rfc_4122_variant_from_text_and_from_a_minted_uuid() 
             Err(KeepWarmIdRefusal),
             "{text}"
         );
+    }
+}
+
+#[test]
+fn every_explicit_override_survives_a_change_in_compiled_default() {
+    let enabled = KeepWarmPolicy::Enabled(KeepWarmCadence::new(23, 2).unwrap());
+    let asking = subject_running(HarnessKind::Antigravity, Some(model("gemini")));
+    for (kind, specific) in PRECEDENCE {
+        for policy in [enabled, KeepWarmPolicy::Disabled] {
+            let row = override_for(
+                asking.scope(kind),
+                HarnessKind::Antigravity,
+                specific.then(|| model("gemini")),
+                policy,
+                1,
+            );
+            for default in [enabled, KeepWarmPolicy::Disabled] {
+                let (actual, source) =
+                    resolve_inherited(&asking, std::slice::from_ref(&row), default).unwrap();
+                assert_eq!(actual, policy);
+                assert!(
+                    matches!(source,KeepWarmSource::Override{override_id,..} if override_id==row.override_id)
+                );
+                assert_eq!(
+                    resolve_inherited(&asking, &[], default).unwrap(),
+                    (default, KeepWarmSource::CompiledDefault)
+                );
+            }
+        }
     }
 }

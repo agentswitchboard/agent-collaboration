@@ -90,17 +90,22 @@ impl ApprovalLinkFixture for Fixture {
         })
     }
 
-    async fn connect_without_capabilities(&self) -> Result<WebSocket> {
+    async fn connect_with_reader(
+        &self,
+        reader: Option<central_link_protocol::MacVocabulary>,
+    ) -> Result<WebSocket> {
         let token = self.refresh().await?;
-        let mut socket = self
+        let mut request = self
             .client
             .get(self.link_url(self.organization.as_str()))
-            .bearer_auth(token)
-            .upgrade()
-            .send()
-            .await?
-            .into_websocket()
-            .await?;
+            .bearer_auth(token);
+        if let Some(vocabulary) = reader {
+            request = request.header(
+                central_link_protocol::MAC_VOCABULARY_HEADER,
+                vocabulary.header_value(),
+            );
+        }
+        let mut socket = request.upgrade().send().await?.into_websocket().await?;
         if !matches!(
             receive_frame(&mut socket).await?,
             LinkFrame::Data(DataFrame::Welcome { .. })

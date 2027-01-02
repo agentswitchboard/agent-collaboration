@@ -282,6 +282,7 @@ async fn yielding_own_turn_keeps_its_draft_and_stays_out_of_the_queued_reply() {
         let WorkReply::Dispatch(DispatchResult::PromptFinished {
             outcome:
                 WireOutcome::Confirmed(PromptCompletion {
+                    turn_usage: None,
                     stop_reason: StopReason::EndTurn,
                     local_cause: None,
                     response,

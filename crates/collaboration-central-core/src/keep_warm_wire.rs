@@ -47,11 +47,26 @@ pub(crate) fn domain_policy(
     policy: KeepWarmPolicyWire,
 ) -> Result<KeepWarmPolicy, KeepWarmCadenceRefusal> {
     match policy {
+        KeepWarmPolicyWire::LegacyEnabled {
+            every_minutes,
+            for_hours,
+        } => {
+            if every_minutes == 0 {
+                return Err(KeepWarmCadenceRefusal::EveryMinutesOutOfRange);
+            }
+            if !(1..=168).contains(&for_hours) {
+                return Err(KeepWarmCadenceRefusal::MaxPingsOutOfRange);
+            }
+            let count = ((for_hours * 60 - 1) / every_minutes).clamp(1, 1000);
+            KeepWarmCadence::new(every_minutes, count)?
+                .with_compat_hours(for_hours)
+                .map(KeepWarmPolicy::Enabled)
+        }
         KeepWarmPolicyWire::Disabled {} => Ok(KeepWarmPolicy::Disabled),
         KeepWarmPolicyWire::Enabled {
             every_minutes,
-            for_hours,
-        } => KeepWarmCadence::new(every_minutes, for_hours).map(KeepWarmPolicy::Enabled),
+            max_pings,
+        } => KeepWarmCadence::new(every_minutes, max_pings).map(KeepWarmPolicy::Enabled),
     }
 }
 
@@ -60,7 +75,7 @@ fn wire_policy(policy: KeepWarmPolicy) -> KeepWarmPolicyWire {
         KeepWarmPolicy::Disabled => KeepWarmPolicyWire::Disabled {},
         KeepWarmPolicy::Enabled(cadence) => KeepWarmPolicyWire::Enabled {
             every_minutes: cadence.every_minutes(),
-            for_hours: cadence.for_hours(),
+            max_pings: cadence.max_pings(),
         },
     }
 }
@@ -94,7 +109,7 @@ pub(crate) fn wire_effective(
         },
         KeepWarmSource::SessionToggleOff { inherited } => KeepWarmSourceWire::SessionToggleOff {
             inherited_every_minutes: inherited.every_minutes(),
-            inherited_for_hours: inherited.for_hours(),
+            inherited_max_pings: inherited.max_pings(),
         },
     };
     EffectiveKeepWarmView {

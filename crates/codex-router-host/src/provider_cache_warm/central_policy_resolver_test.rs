@@ -61,7 +61,7 @@ use collaboration_runtime::provider_cache_warm::{
     WarmPromptRefusalReason, WarmSessionScope,
 };
 use provider_session_machines::{
-    cache_warm_policy::PolicyWarmCadence, session_setting_machine::SettingValueId,
+    session_setting_machine::SettingValueId, session_warm_machine::WarmCadence as PolicyWarmCadence,
 };
 
 #[path = "central_policy_resolver_test/confirmed_model.rs"]
@@ -82,6 +82,7 @@ impl WarmPromptSubmitter for RecordingSubmitter {
         &self,
         target: SessionRef,
         _run: WarmRun,
+        _previous_pings: u32,
         input_id: InputId,
         fence: CancellationToken,
         _model: collaboration_runtime::provider_cache_warm::WarmModelFence,
@@ -143,10 +144,10 @@ impl WarmPolicyResolver for ObservedResolver {
     }
 }
 
-fn cadence(every_minutes: u64, for_hours: u64) -> PolicyWarmCadence {
+fn cadence(every_minutes: u64, max_pings: u64) -> PolicyWarmCadence {
     PolicyWarmCadence {
         every: Duration::from_secs(every_minutes * 60),
-        keep_warm_for: Duration::from_secs(for_hours * 3600),
+        max_pings: u32::try_from(max_pings).unwrap(),
     }
 }
 
@@ -256,7 +257,7 @@ async fn dropped_keep_warm_disable_write_disarms_armed_fire_timer_over_real_cent
                 model: None,
                 policy: KeepWarmPolicyWire::Enabled {
                     every_minutes: 4,
-                    for_hours: 2,
+                    max_pings: 2,
                 },
             },
         )

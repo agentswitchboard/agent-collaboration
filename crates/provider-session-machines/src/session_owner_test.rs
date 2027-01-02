@@ -278,6 +278,7 @@ pub(super) fn end_turn(
         OwnerEvent::Dispatch(DispatchResult::PromptFinished {
             authorization,
             outcome: WireOutcome::Confirmed(PromptCompletion {
+                turn_usage: None,
                 stop_reason: session_event_model::StopReason::EndTurn,
                 local_cause: None,
                 response: String::new(),
@@ -645,4 +646,36 @@ fn setting_authorized(
         OwnerEvent::Dispatch(DispatchResult::Taken(key.clone())),
     );
     key
+}
+
+#[test]
+fn merged_warm_snapshot_retains_prompt_completion_usage() {
+    let mut state = fresh();
+    let run = restore_live(&mut state, 10);
+    let prompt = input(run.generation, 11);
+    let authorization = send_prompt(&mut state, &prompt);
+    let usage = switchboard_harness_contracts::TurnTokenUsage {
+        cached_read_tokens: Some(0),
+        input_tokens: Some(10),
+        ..Default::default()
+    };
+    apply(
+        &mut state,
+        OwnerEvent::Dispatch(DispatchResult::PromptFinished {
+            authorization,
+            outcome: WireOutcome::Confirmed(PromptCompletion {
+                turn_usage: Some(Box::new(usage)),
+                stop_reason: session_event_model::StopReason::EndTurn,
+                local_cause: None,
+                response: String::new(),
+            }),
+        }),
+    );
+    let last = state.snapshot().last_live_turn.unwrap();
+    assert_eq!(last.input, prompt.input);
+    assert_eq!(
+        last.turn_usage,
+        Some(usage),
+        "a coalesced snapshot must carry the completed prompt's usage"
+    );
 }

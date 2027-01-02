@@ -82,6 +82,7 @@ pub(super) fn exact_offer(
 
 pub(super) fn prompt_end(stop_reason: StopReason) -> PromptCompletion {
     PromptCompletion {
+        turn_usage: None,
         stop_reason,
         local_cause: None,
         response: String::new(),

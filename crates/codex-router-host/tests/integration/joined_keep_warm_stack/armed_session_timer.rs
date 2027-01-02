@@ -15,9 +15,9 @@ use collaboration_runtime::provider_cache_warm::{
 };
 use provider_session_machines::{
     SessionGeneration,
-    cache_warm_policy::PolicyWarmCadence,
     session_owner::{ConnectionEpoch, OwnerAddress, OwnerIncarnation},
     session_setting_machine::SettingValueId,
+    session_warm_machine::WarmCadence as PolicyWarmCadence,
 };
 use router_clock::{ClockInstant, ClockNow as _, ManualClock};
 use session_event_model::{InputId, SessionEvent, StopReason, TurnOutcome};
@@ -128,13 +128,15 @@ impl WarmPolicyResolver for LiveLinkResolver {
             };
             WarmPolicyLookup::Resolved(ResolvedSessionWarmPolicy {
                 cadence: match effective.policy {
-                    KeepWarmPolicyWire::Disabled {} => None,
+                    KeepWarmPolicyWire::Disabled {} | KeepWarmPolicyWire::LegacyEnabled { .. } => {
+                        None
+                    }
                     KeepWarmPolicyWire::Enabled {
                         every_minutes,
-                        for_hours,
+                        max_pings,
                     } => Some(PolicyWarmCadence {
                         every: Duration::from_secs(u64::from(every_minutes) * 60),
-                        keep_warm_for: Duration::from_secs(u64::from(for_hours) * 3600),
+                        max_pings: u32::from(max_pings),
                     }),
                 },
                 scope: Some(WarmSessionScope {
@@ -158,6 +160,7 @@ impl WarmPromptSubmitter for RecordingSubmitter {
         &self,
         _target: SessionRef,
         _run: WarmRun,
+        _previous_pings: u32,
         input_id: InputId,
         fence: CancellationToken,
         _model: WarmModelFence,

@@ -225,6 +225,7 @@ fn effective_matches(
     let subject = &effective.subject;
     let source_valid = match &effective.source {
         KeepWarmSourceWire::CompiledDefault {} => true,
+        KeepWarmSourceWire::LegacyToggleOff { .. } => false,
         KeepWarmSourceWire::Override {
             scope,
             override_id,
@@ -245,12 +246,12 @@ fn effective_matches(
         }
         KeepWarmSourceWire::SessionToggleOff {
             inherited_every_minutes,
-            inherited_for_hours,
+            inherited_max_pings,
         } => {
             !effective.session_toggle_enabled
                 && KeepWarmPolicyWire::Enabled {
                     every_minutes: *inherited_every_minutes,
-                    for_hours: *inherited_for_hours,
+                    max_pings: *inherited_max_pings,
                 }
                 .cadence_valid()
         }

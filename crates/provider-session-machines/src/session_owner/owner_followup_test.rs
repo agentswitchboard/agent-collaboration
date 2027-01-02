@@ -761,6 +761,7 @@ fn t2_correlated_provider_started_turn_is_applied_and_eligible_without_another_s
         OwnerEvent::Dispatch(DispatchResult::PromptFinished {
             authorization: first,
             outcome: WireOutcome::Confirmed(PromptCompletion {
+                turn_usage: None,
                 stop_reason: session_event_model::StopReason::EndTurn,
                 local_cause: None,
                 response: String::new(),

@@ -92,7 +92,7 @@ async fn an_admitted_chat_that_names_itself_passes_on_the_local_listener_and_the
                     "callerSessionId": chat.session_id,
                     "scope": {"kind": "org"},
                     "harness": "cursor",
-                    "policy": {"kind": "enabled", "everyMinutes": 4, "forHours": 2}
+                    "policy": {"kind": "enabled", "everyMinutes": 4, "maxPings": 2}
                 }
             }}),
         )

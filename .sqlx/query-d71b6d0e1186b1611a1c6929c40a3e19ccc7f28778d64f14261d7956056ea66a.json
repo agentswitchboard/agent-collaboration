@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT override_id,scope_kind,scope_id,harness_kind,model_key,enabled,every_minutes,for_hours,created_at,updated_at FROM keep_warm_model_overrides WHERE scope_kind='org' AND scope_id=?1 AND harness_kind=?4 AND model_key=?5\nUNION ALL\nSELECT override_id,scope_kind,scope_id,harness_kind,model_key,enabled,every_minutes,for_hours,created_at,updated_at FROM keep_warm_model_overrides WHERE scope_kind='workspace' AND scope_id=?2 AND harness_kind=?4 AND model_key=?5\nUNION ALL\nSELECT override_id,scope_kind,scope_id,harness_kind,model_key,enabled,every_minutes,for_hours,created_at,updated_at FROM keep_warm_model_overrides WHERE scope_kind='machine' AND scope_id=?3 AND harness_kind=?4 AND model_key=?5\n",
+  "query": "SELECT override_id,scope_kind,scope_id,harness_kind,model_specific AS \"model_specific!: i64\",model_key,enabled,every_minutes,for_hours,max_pings,created_at,updated_at FROM (\nSELECT * FROM (SELECT override_id,scope_kind,scope_id,harness_kind,0 AS model_specific,'' AS model_key,enabled,every_minutes,for_hours,max_pings,created_at,updated_at FROM keep_warm_overrides\nWHERE (scope_kind,scope_id,harness_kind)>(COALESCE(?1,''),COALESCE(?2,''),COALESCE(?3,''))\nORDER BY scope_kind,scope_id,harness_kind LIMIT ?5)\nUNION ALL\nSELECT * FROM (SELECT override_id,scope_kind,scope_id,harness_kind,1 AS model_specific,model_key,enabled,every_minutes,for_hours,max_pings,created_at,updated_at FROM keep_warm_model_overrides\nWHERE (scope_kind,scope_id,harness_kind,model_key)>(COALESCE(?1,''),COALESCE(?2,''),COALESCE(?3,''),COALESCE(?4,''))\nORDER BY scope_kind,scope_id,harness_kind,model_key LIMIT ?5)\n) ORDER BY scope_kind,scope_id,harness_kind,model_key LIMIT ?5\n",
   "describe": {
     "columns": [
       {
@@ -48,8 +48,14 @@
         }
       },
       {
-        "name": "model_key",
+        "name": "model_specific!: i64",
         "ordinal": 4,
+        "type_info": "Null",
+        "origin": "Expression"
+      },
+      {
+        "name": "model_key",
+        "ordinal": 5,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -60,7 +66,7 @@
       },
       {
         "name": "enabled",
-        "ordinal": 5,
+        "ordinal": 6,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -71,7 +77,7 @@
       },
       {
         "name": "every_minutes",
-        "ordinal": 6,
+        "ordinal": 7,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -82,7 +88,7 @@
       },
       {
         "name": "for_hours",
-        "ordinal": 7,
+        "ordinal": 8,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -92,8 +98,19 @@
         }
       },
       {
+        "name": "max_pings",
+        "ordinal": 9,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "keep_warm_model_overrides",
+            "name": "max_pings"
+          }
+        }
+      },
+      {
         "name": "created_at",
-        "ordinal": 8,
+        "ordinal": 10,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -104,7 +121,7 @@
       },
       {
         "name": "updated_at",
-        "ordinal": 9,
+        "ordinal": 11,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -122,13 +139,15 @@
       false,
       false,
       false,
+      null,
       false,
       false,
+      true,
       true,
       true,
       false,
       false
     ]
   },
-  "hash": "b30b9286c710a08f18efda51e40acd4dc55fc0058f3a9c90628219e1da70b4d6"
+  "hash": "d71b6d0e1186b1611a1c6929c40a3e19ccc7f28778d64f14261d7956056ea66a"
 }

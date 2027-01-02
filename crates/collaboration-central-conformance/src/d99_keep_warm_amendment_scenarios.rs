@@ -172,22 +172,23 @@ async fn toggle_running(
     }
 }
 
-fn enabled(every_minutes: u16, for_hours: u16) -> KeepWarmPolicyWire {
+fn enabled(every_minutes: u16, max_pings: u16) -> KeepWarmPolicyWire {
     KeepWarmPolicyWire::Enabled {
         every_minutes,
-        for_hours,
+        max_pings,
     }
 }
 
-/// Antigravity resolves to its compiled 25m/3h and Cursor to disabled with no
-/// override; a Cursor model override at the machine applies to a session
-/// running that model only.
+/// Antigravity defaults to two pings at 23-minute intervals. Cursor stays
+/// disabled unless an override applies to the session's model.
 pub async fn keep_warm_antigravity_default_and_cursor_model_override(
     fixture: &impl ApprovalLinkFixture,
 ) -> Result<()> {
     let target = fixture.target()?;
     let organization = &target.organization_id;
-    let mut socket = fixture.connect_without_capabilities().await?;
+    let mut socket = fixture
+        .connect_with_reader(Some(central_link_protocol::MacVocabulary::CURRENT))
+        .await?;
     let antigravity = register_program(
         &mut socket,
         organization,
@@ -204,7 +205,7 @@ pub async fn keep_warm_antigravity_default_and_cursor_model_override(
     .await?;
 
     let agy = runtime_effective(&mut socket, organization, &antigravity.session, None).await?;
-    assert_eq!(agy.policy, enabled(25, 3));
+    assert_eq!(agy.policy, enabled(23, 2));
     assert_eq!(agy.source, KeepWarmSourceWire::CompiledDefault {});
     assert!(agy.session_toggle_enabled);
     let cursor_default =
@@ -292,12 +293,14 @@ pub async fn keep_warm_session_toggle_is_capped_by_owner_disable(
 ) -> Result<()> {
     let target = fixture.target()?;
     let organization = &target.organization_id;
-    let mut socket = fixture.connect_without_capabilities().await?;
+    let mut socket = fixture
+        .connect_with_reader(Some(central_link_protocol::MacVocabulary::CURRENT))
+        .await?;
     let session = register_program(
         &mut socket,
         organization,
         "d99-amend-toggle",
-        HarnessKind::Antigravity,
+        HarnessKind::Claude,
     )
     .await?;
     let inherited = runtime_effective(&mut socket, organization, &session.session, None).await?;
@@ -307,8 +310,8 @@ pub async fn keep_warm_session_toggle_is_capped_by_owner_disable(
     assert_eq!(
         off.source,
         KeepWarmSourceWire::SessionToggleOff {
-            inherited_every_minutes: 25,
-            inherited_for_hours: 3,
+            inherited_every_minutes: 55,
+            inherited_max_pings: 3,
         }
     );
     assert!(!off.session_toggle_enabled);
@@ -333,7 +336,7 @@ pub async fn keep_warm_session_toggle_is_capped_by_owner_disable(
         &mut socket,
         organization,
         &session,
-        (workspace.clone(), HarnessKind::Antigravity, None),
+        (workspace.clone(), HarnessKind::Claude, None),
         KeepWarmPolicyWire::Disabled {},
     )
     .await?
@@ -371,7 +374,9 @@ pub async fn keep_warm_model_toggle_matches_the_runtime_lookup(
 ) -> Result<()> {
     let target = fixture.target()?;
     let organization = &target.organization_id;
-    let mut socket = fixture.connect_without_capabilities().await?;
+    let mut socket = fixture
+        .connect_with_reader(Some(central_link_protocol::MacVocabulary::CURRENT))
+        .await?;
     let cursor = register_program(
         &mut socket,
         organization,
@@ -430,7 +435,7 @@ pub async fn keep_warm_model_toggle_matches_the_runtime_lookup(
             KeepWarmPolicyWire::Disabled {},
             KeepWarmSourceWire::SessionToggleOff {
                 inherited_every_minutes: 20,
-                inherited_for_hours: 2,
+                inherited_max_pings: 2,
             },
         ),
         (

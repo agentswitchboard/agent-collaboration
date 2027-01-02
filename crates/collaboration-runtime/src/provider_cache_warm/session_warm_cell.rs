@@ -1,15 +1,11 @@
 //! Per-run policy, timer, and submit-fence state for the cache-warm worker.
 use super::warm_ports::{WarmChangeScope, WarmRun, WarmSessionScope};
-use provider_session_machines::{
-    cache_warm_machine::CacheWarm,
-    cache_warm_policy::{CacheWarmPolicyCell, PolicyWarmCadence},
-};
+use provider_session_machines::session_warm_machine::{PolicySlot, SessionWarm};
 use tokio_util::sync::CancellationToken;
 
 pub(super) struct SessionWarmCell {
     pub(super) run: WarmRun,
-    pub(super) standalone: CacheWarm,
-    pub(super) managed: CacheWarmPolicyCell,
+    pub(super) machine: SessionWarm,
     pub(super) resolved_model: Option<super::WarmModelFence>,
     pub(super) ever_confirmed: bool,
     pub(super) scope: Option<WarmSessionScope>,
@@ -23,13 +19,10 @@ pub(super) struct SessionWarmCell {
 }
 
 impl SessionWarmCell {
-    pub(super) fn new(run: WarmRun, fallback: Option<PolicyWarmCadence>) -> Self {
+    pub(super) fn new(run: WarmRun, policy: PolicySlot) -> Self {
         Self {
             run,
-            standalone: CacheWarm::Cold {
-                last_real_end: None,
-            },
-            managed: CacheWarmPolicyCell::new(fallback),
+            machine: SessionWarm::new(policy),
             resolved_model: None,
             ever_confirmed: false,
             scope: None,
@@ -86,18 +79,15 @@ impl SessionWarmCell {
         }
     }
 
-    pub(super) fn reset(&mut self, run: WarmRun) {
+    pub(super) fn reset(&mut self, run: WarmRun, policy: PolicySlot) {
         self.disarm();
         self.cancel_resolve();
         self.cancel_submit_fence();
         self.run = run;
-        self.history_requested = false;
+        self.history_requested = true;
         self.resolved_model = None;
         self.ever_confirmed = false;
         self.scope = None;
-        self.standalone = CacheWarm::Cold {
-            last_real_end: None,
-        };
-        self.managed.reset();
+        self.machine = SessionWarm::new(policy);
     }
 }

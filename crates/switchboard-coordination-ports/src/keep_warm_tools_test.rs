@@ -24,7 +24,7 @@ fn set_arguments(
 fn set_arguments_validate_cadence_bounds() {
     let enabled = |every_minutes| KeepWarmPolicyInput::Enabled {
         every_minutes,
-        for_hours: 4,
+        max_pings: 4,
     };
     assert!(
         set_arguments(KeepWarmScopeInput::Org { id: None }, None, enabled(30))

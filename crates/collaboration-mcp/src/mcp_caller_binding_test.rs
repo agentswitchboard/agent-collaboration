@@ -83,7 +83,7 @@ async fn bound_session_rejects_spoofed_caller_session_id_on_coordination_and_wor
                 "callerSessionId": "session-victim",
                 "scope": { "kind": "org" },
                 "harness": "cursor",
-                "policy": { "kind": "enabled", "everyMinutes": 4, "forHours": 2 }
+                "policy": { "kind": "enabled", "everyMinutes": 4, "maxPings": 2 }
             }
         }
     });

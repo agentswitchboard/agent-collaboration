@@ -2337,6 +2337,8 @@ dependencies = [
  "hegeltest",
  "message-board",
  "nix",
+ "opentelemetry",
+ "opentelemetry_sdk",
  "provider-session-machines",
  "router-clock",
  "runtime-primitives",

@@ -16,6 +16,7 @@ pub(crate) enum CaseMigrator {
     Widgets,
     FailingSecondStatement,
     Sessions,
+    BeforeWarmPings,
 }
 
 impl CaseMigrator {
@@ -23,6 +24,13 @@ impl CaseMigrator {
         match self {
             Self::Widgets => conformance::widgets_migrator(),
             Self::FailingSecondStatement => conformance::failing_second_statement_migrator(),
+            Self::BeforeWarmPings => Migrator::with_migrations(
+                fleet_storage_schema::workspace_migrations::central_migrator()
+                    .iter()
+                    .filter(|m| m.version <= 44)
+                    .cloned()
+                    .collect(),
+            ),
             Self::Sessions => fleet_storage_schema::workspace_migrations::central_migrator(),
         }
     }

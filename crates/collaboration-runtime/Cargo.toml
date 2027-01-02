@@ -13,6 +13,7 @@ test-support = ["sqlite-storage-maintenance/test-support"]
 workspace = true
 
 [dependencies]
+opentelemetry.workspace = true
 router-clock.workspace = true
 switchboard-local-peer-auth.workspace = true
 collaboration-contracts = { version = "0.1.105", path = "../collaboration-contracts" }
@@ -45,6 +46,7 @@ tracing.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+opentelemetry_sdk = { workspace = true, features = ["testing"] }
 collaboration-service = { path = "../collaboration-service", version = "0.1.14", features = ["test-support"] }
 central-engine-test-support.workspace = true
 hegel = { package = "hegeltest", version = "=0.52.6", features = ["static-engine"] }

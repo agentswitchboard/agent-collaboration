@@ -70,7 +70,7 @@ fn set_reply_requires_exact_scope_harness_policy_and_uuidv7_id() {
     let scope = KeepWarmScopeWire::Org { id: sample_org() };
     let policy = KeepWarmPolicyWire::Enabled {
         every_minutes: 30,
-        for_hours: 4,
+        max_pings: 4,
     };
     let request = KeepWarmCallRequest::Session {
         session_id: sample_session(),
@@ -118,7 +118,7 @@ fn listed_row(
         model: None,
         policy: KeepWarmPolicyWire::Enabled {
             every_minutes: 20,
-            for_hours: 2,
+            max_pings: 2,
         },
         created_at: sample_time(),
         updated_at: sample_time(),
@@ -292,4 +292,158 @@ fn effective_reply_rejects_unrelated_scopes_and_non_rfc4122_override_ids() {
             model: None,
         })
     ));
+}
+
+fn v6_answer(answer: KeepWarmAnswer) -> KeepWarmAnswer {
+    use crate::{
+        CentralCallReply, DataFrame, EgressReader, LinkFrame, MacVocabulary, TypedCallResult,
+    };
+    let frame = LinkFrame::Data(DataFrame::CentralCallReply {
+        correlation_id: sample_override_id("0234").parse().unwrap(),
+        result: Box::new(TypedCallResult::Answered {
+            reply: CentralCallReply::KeepWarmCommand(fleet_rpc::Envelope {
+                target: sample_org(),
+                body: KeepWarmCommandReply {
+                    result: KeepWarmResult::Answered { answer },
+                },
+            }),
+        }),
+    });
+    let adapted =
+        crate::mac_vocabulary::adapt_for_reader(&frame, EgressReader::Mac(MacVocabulary::V6))
+            .unwrap();
+    let LinkFrame::Data(DataFrame::CentralCallReply { result, .. }) = adapted.into_owned() else {
+        panic!("missing reply")
+    };
+    let TypedCallResult::Answered {
+        reply: CentralCallReply::KeepWarmCommand(envelope),
+    } = *result
+    else {
+        panic!("missing envelope")
+    };
+    let KeepWarmResult::Answered { answer } = envelope.body.result else {
+        panic!("unexpected refusal")
+    };
+    answer
+}
+
+#[test]
+fn legacy_set_keeps_the_exact_requested_hours() {
+    for (minutes, hours) in [
+        (20, 1),
+        (30, 1),
+        (60, 1),
+        (120, 1),
+        (45, 3),
+        (55, 3),
+        (23, 1),
+    ] {
+        let scope = KeepWarmScopeWire::Org { id: sample_org() };
+        let json = serde_json::json!({"operation":"set","scope":scope,"harness":"claude","policy":{"kind":"enabled","everyMinutes":minutes,"forHours":hours}});
+        let operation: KeepWarmOperation = serde_json::from_value(json.clone()).unwrap();
+        let KeepWarmOperation::Set { policy, .. } = operation else {
+            panic!("expected Set")
+        };
+        let req = KeepWarmCallRequest::Session {
+            session_id: sample_session(),
+            secret: sample_secret(),
+            operation,
+        };
+        let mut row = listed_row("0421", scope, HarnessKind::Claude);
+        row.policy = policy;
+        let answer = v6_answer(KeepWarmAnswer::Set { override_row: row });
+        assert!(check(&req, answer.clone()));
+        let KeepWarmAnswer::Set { override_row } = answer else {
+            panic!("expected Set")
+        };
+        assert_eq!(
+            serde_json::to_value(override_row.policy).unwrap(),
+            json["policy"]
+        );
+    }
+}
+
+#[test]
+fn frozen_v6_payloads_normalize_and_ambiguous_budgets_fail() {
+    let policy: KeepWarmPolicyWire =
+        serde_json::from_str(r#"{"kind":"enabled","everyMinutes":20,"forHours":1}"#).unwrap();
+    assert_eq!(
+        policy,
+        KeepWarmPolicyWire::Enabled {
+            every_minutes: 20,
+            max_pings: 2
+        }
+    );
+    let source: KeepWarmSourceWire = serde_json::from_str(
+        r#"{"kind":"sessionToggleOff","inheritedEveryMinutes":23,"inheritedForHours":1}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        source,
+        KeepWarmSourceWire::SessionToggleOff {
+            inherited_every_minutes: 23,
+            inherited_max_pings: 2
+        }
+    );
+    for extra in [
+        "",
+        r#","forHours":0"#,
+        r#","forHours":169"#,
+        r#","forHours":1,"maxPings":3"#,
+        r#","forHours":null,"maxPings":3"#,
+    ] {
+        assert!(
+            serde_json::from_str::<KeepWarmPolicyWire>(&format!(
+                r#"{{"kind":"enabled","everyMinutes":20{extra}}}"#
+            ))
+            .is_err()
+        );
+    }
+}
+
+#[test]
+fn v6_reads_receive_only_legacy_budget_fields() {
+    let mut row = listed_row(
+        "0422",
+        KeepWarmScopeWire::Org { id: sample_org() },
+        HarnessKind::Claude,
+    );
+    row.policy = KeepWarmPolicyWire::Enabled {
+        every_minutes: 60,
+        max_pings: 1,
+    };
+    let active = EffectiveKeepWarmView {
+        subject: sample_subject(),
+        policy: row.policy,
+        source: KeepWarmSourceWire::CompiledDefault {},
+        session_toggle_enabled: true,
+    };
+    let paused = EffectiveKeepWarmView {
+        subject: sample_subject(),
+        policy: KeepWarmPolicyWire::Disabled {},
+        source: KeepWarmSourceWire::SessionToggleOff {
+            inherited_every_minutes: 60,
+            inherited_max_pings: 1,
+        },
+        session_toggle_enabled: false,
+    };
+    for answer in [
+        KeepWarmAnswer::Listed {
+            overrides: vec![row],
+            next: None,
+        },
+        KeepWarmAnswer::Effective { effective: active },
+        KeepWarmAnswer::SessionToggle {
+            enabled: false,
+            session_id: sample_session(),
+            effective: paused,
+        },
+    ] {
+        let encoded = serde_json::to_string(&v6_answer(answer)).unwrap();
+        assert!(!encoded.contains("Pings"));
+        assert!(
+            encoded.contains(r#""forHours":2"#) || encoded.contains(r#""inheritedForHours":2"#),
+            "{encoded}"
+        );
+    }
 }

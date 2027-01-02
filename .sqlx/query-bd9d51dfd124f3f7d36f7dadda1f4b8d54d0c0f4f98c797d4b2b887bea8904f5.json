@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT override_id,scope_kind,scope_id,harness_kind,model_key,enabled,every_minutes,for_hours,created_at,updated_at FROM keep_warm_model_overrides WHERE scope_kind=? AND scope_id=? AND harness_kind=? AND model_key=?\n",
+  "query": "SELECT override_id,scope_kind,scope_id,harness_kind,model_key,enabled,every_minutes,for_hours,max_pings,created_at,updated_at FROM keep_warm_model_overrides WHERE scope_kind='org' AND scope_id=?1 AND harness_kind=?4 AND model_key=?5\nUNION ALL\nSELECT override_id,scope_kind,scope_id,harness_kind,model_key,enabled,every_minutes,for_hours,max_pings,created_at,updated_at FROM keep_warm_model_overrides WHERE scope_kind='workspace' AND scope_id=?2 AND harness_kind=?4 AND model_key=?5\nUNION ALL\nSELECT override_id,scope_kind,scope_id,harness_kind,model_key,enabled,every_minutes,for_hours,max_pings,created_at,updated_at FROM keep_warm_model_overrides WHERE scope_kind='machine' AND scope_id=?3 AND harness_kind=?4 AND model_key=?5\n",
   "describe": {
     "columns": [
       {
@@ -92,8 +92,19 @@
         }
       },
       {
-        "name": "created_at",
+        "name": "max_pings",
         "ordinal": 8,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "keep_warm_model_overrides",
+            "name": "max_pings"
+          }
+        }
+      },
+      {
+        "name": "created_at",
+        "ordinal": 9,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -104,7 +115,7 @@
       },
       {
         "name": "updated_at",
-        "ordinal": 9,
+        "ordinal": 10,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -115,7 +126,7 @@
       }
     ],
     "parameters": {
-      "Right": 4
+      "Right": 5
     },
     "nullable": [
       false,
@@ -126,9 +137,10 @@
       false,
       true,
       true,
+      true,
       false,
       false
     ]
   },
-  "hash": "3eb81d32d5a859b172a389e884de0058743ca9cee28bac7e93fdad0558947f71"
+  "hash": "bd9d51dfd124f3f7d36f7dadda1f4b8d54d0c0f4f98c797d4b2b887bea8904f5"
 }

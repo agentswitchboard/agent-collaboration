@@ -39,8 +39,18 @@ pub enum WireOutcome<Reply> {
     Unknown,
 }
 
+/// Counts for a single completed turn. Input excludes cached reads and writes.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct TurnTokenUsage {
+    pub input_tokens: Option<u64>,
+    pub cached_read_tokens: Option<u64>,
+    pub cache_write_tokens: Option<u64>,
+    pub output_tokens: Option<u64>,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PromptCompletion {
+    pub turn_usage: Option<Box<TurnTokenUsage>>,
     pub stop_reason: StopReason,
     pub local_cause: Option<LocalCause>,
     pub response: String,

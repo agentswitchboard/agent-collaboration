@@ -172,6 +172,7 @@ fn a_turn_that_was_being_stopped_counts_as_cancelled_however_it_ended() {
     ] {
         for (cancel_requested, expected) in [(false, by_itself), (true, after_a_stop)] {
             let last = LastLiveTurn {
+                turn_usage: None,
                 operation: named().0,
                 generation: provider_session_machines::SessionGeneration::from_number(1),
                 turn: named(),

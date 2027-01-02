@@ -375,7 +375,7 @@ async fn central_policy_resolver_drives_provider_cache_warm_over_real_central_li
                 model: None,
                 policy: KeepWarmPolicyWire::Enabled {
                     every_minutes: 4,
-                    for_hours: 2,
+                    max_pings: 2,
                 },
             },
         )

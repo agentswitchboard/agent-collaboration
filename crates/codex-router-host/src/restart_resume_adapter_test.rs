@@ -284,6 +284,7 @@ async fn submit_warm(
                 owner: snapshot.owner,
                 generation,
             },
+            0,
             input,
             CancellationToken::new(),
             WarmModelFence::AnyModel,
@@ -574,4 +575,73 @@ async fn graceful_restart_resumes_once_after_the_log_closed_the_turn() {
 #[tokio::test]
 async fn graceful_restart_during_keep_warm_never_loads() {
     Box::pin(check_restart(InterruptedInput::Warm, Stop::Graceful)).await;
+}
+
+#[tokio::test]
+async fn owner_unsent_refunds_the_reserved_warm_ping() {
+    let rig = LoadRig::with_recovery(false, true).await;
+    rig.ownership.release.notify_one();
+    assert_eq!(
+        ensure_provider_session_loaded(
+            &rig.supervisor,
+            &rig.store,
+            rig.ownership.as_ref(),
+            &rig.target,
+            LoadPolicy::MayLoad
+        )
+        .await,
+        ProviderSessionLoadOutcome::Ready
+    );
+    let snapshot = rig.supervisor.owner_session_snapshot(&rig.target).unwrap();
+    let SessionLifecycle::Live { generation } = snapshot.lifecycle else {
+        panic!("loaded session")
+    };
+    let before = {
+        let mut store = rig.store.lock().await;
+        store
+            .record_last_real_turn_ended_at(&rig.target, 1)
+            .await
+            .unwrap();
+        store.warm_progress(&rig.target).await.unwrap().unwrap()
+    };
+    let input = InputId::generate();
+    let stale = WarmRun {
+        owner_seq: 1,
+        owner: snapshot.owner,
+        generation: provider_session_machines::SessionGeneration::from_number(
+            generation.number() + 1,
+        ),
+    };
+    let result = SupervisorWarmPromptSubmitter::new(rig.supervisor.clone(), rig.store.clone())
+        .submit_warm_prompt(
+            rig.target.clone(),
+            stale,
+            0,
+            input.clone(),
+            CancellationToken::new(),
+            WarmModelFence::AnyModel,
+        )
+        .await;
+    assert_eq!(result, Err(WarmPromptRefusalReason::OwnerRefused));
+    assert_eq!(
+        saved_warm_input(&rig).await.as_deref(),
+        Some(input.as_str()),
+        "the pre-send reservation committed"
+    );
+    assert_eq!(
+        rig.store
+            .lock()
+            .await
+            .warm_progress(&rig.target)
+            .await
+            .unwrap(),
+        Some(before),
+        "Unsent must restore both the prior count and prior end"
+    );
+    rig.supervisor.shutdown().await.unwrap();
+    assert!(
+        !std::fs::read_to_string(rig.root.path().join("wire.jsonl"))
+            .unwrap()
+            .contains("session/prompt")
+    );
 }

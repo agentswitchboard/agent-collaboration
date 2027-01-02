@@ -12,59 +12,79 @@ use workspace_ids::{CentralSessionId, MachineId, WorkspaceId};
 
 /// How often a warming prompt may be sent: at most once a day.
 pub const KEEP_WARM_EVERY_MINUTES: std::ops::RangeInclusive<u16> = 1..=1_440;
-/// How long after the last real turn warming may continue: at most a week.
-pub const KEEP_WARM_FOR_HOURS: std::ops::RangeInclusive<u16> = 1..=168;
+/// Maximum prompts after one real turn.
+pub const KEEP_WARM_MAX_PINGS: std::ops::RangeInclusive<u16> = 1..=1000;
 
 /// Claude keeps its prompt cache warm by default: just inside its one-hour
-/// cache lifetime, for three hours after the last real turn.
+/// cache lifetime, for three pings after the last real turn.
 const CLAUDE_DEFAULT: KeepWarmCadence = KeepWarmCadence {
     every_minutes: 55,
-    for_hours: 3,
+    max_pings: 3,
+    compat_hours: 3,
 };
 
-/// Antigravity keeps its prompt cache warm by default inside its shorter
-/// cache lifetime, for three hours after the last real turn.
+/// Antigravity warms twice at 23-minute intervals after a real turn.
 const ANTIGRAVITY_DEFAULT: KeepWarmCadence = KeepWarmCadence {
-    every_minutes: 25,
-    for_hours: 3,
+    every_minutes: 23,
+    max_pings: 2,
+    compat_hours: 1,
 };
 
 /// One warming prompt every `every_minutes` to an idle session, for
-/// `for_hours` after its last real turn. Both are inside their bounds.
+/// `max_pings` after its last real turn. Both are inside their bounds.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct KeepWarmCadence {
     every_minutes: u16,
-    for_hours: u16,
+    max_pings: u16,
+    compat_hours: u16,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum KeepWarmCadenceRefusal {
     EveryMinutesOutOfRange,
-    ForHoursOutOfRange,
+    MaxPingsOutOfRange,
 }
 
 impl KeepWarmCadence {
-    pub fn new(every_minutes: u16, for_hours: u16) -> Result<Self, KeepWarmCadenceRefusal> {
+    pub fn new(every_minutes: u16, max_pings: u16) -> Result<Self, KeepWarmCadenceRefusal> {
         if !KEEP_WARM_EVERY_MINUTES.contains(&every_minutes) {
             return Err(KeepWarmCadenceRefusal::EveryMinutesOutOfRange);
         }
-        if !KEEP_WARM_FOR_HOURS.contains(&for_hours) {
-            return Err(KeepWarmCadenceRefusal::ForHoursOutOfRange);
+        if !KEEP_WARM_MAX_PINGS.contains(&max_pings) {
+            return Err(KeepWarmCadenceRefusal::MaxPingsOutOfRange);
         }
         Ok(Self {
             every_minutes,
-            for_hours,
+            max_pings,
+            compat_hours: u16::try_from(
+                (u32::from(every_minutes) * u32::from(max_pings) + 1)
+                    .div_ceil(60)
+                    .clamp(1, 168),
+            )
+            .map_err(|_| KeepWarmCadenceRefusal::MaxPingsOutOfRange)?,
         })
     }
 
     #[must_use]
+    pub const fn compat_hours(self) -> u16 {
+        self.compat_hours
+    }
+
+    pub fn with_compat_hours(mut self, hours: u16) -> Result<Self, KeepWarmCadenceRefusal> {
+        if !(1..=168).contains(&hours) {
+            return Err(KeepWarmCadenceRefusal::MaxPingsOutOfRange);
+        }
+        self.compat_hours = hours;
+        Ok(self)
+    }
+
     pub const fn every_minutes(self) -> u16 {
         self.every_minutes
     }
 
     #[must_use]
-    pub const fn for_hours(self) -> u16 {
-        self.for_hours
+    pub const fn max_pings(self) -> u16 {
+        self.max_pings
     }
 }
 
@@ -268,7 +288,11 @@ pub fn resolve_keep_warm(
     candidates: &[KeepWarmOverride],
     session_toggle_enabled: bool,
 ) -> Result<EffectiveKeepWarm, KeepWarmConflict> {
-    let (inherited, source) = resolve_inherited(subject, candidates)?;
+    let (inherited, source) = resolve_inherited(
+        subject,
+        candidates,
+        compiled_keep_warm_default(&subject.harness),
+    )?;
     Ok(match (inherited, session_toggle_enabled) {
         (KeepWarmPolicy::Enabled(cadence), false) => EffectiveKeepWarm {
             policy: KeepWarmPolicy::Disabled,
@@ -288,6 +312,7 @@ pub fn resolve_keep_warm(
 fn resolve_inherited(
     subject: &KeepWarmSubject,
     candidates: &[KeepWarmOverride],
+    default: KeepWarmPolicy,
 ) -> Result<(KeepWarmPolicy, KeepWarmSource), KeepWarmConflict> {
     let mut covering: [Option<&KeepWarmOverride>; PRECEDENCE_SLOTS] = [None; PRECEDENCE_SLOTS];
     for candidate in candidates
@@ -313,10 +338,7 @@ fn resolve_inherited(
                 model: chosen.model.clone(),
             },
         ),
-        None => (
-            compiled_keep_warm_default(&subject.harness),
-            KeepWarmSource::CompiledDefault,
-        ),
+        None => (default, KeepWarmSource::CompiledDefault),
     })
 }
 

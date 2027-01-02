@@ -109,11 +109,17 @@ fn format_effective(effective: &EffectiveKeepWarmView) -> String {
             format_scope(scope),
             format_model(model.as_ref())
         ),
-        KeepWarmSourceWire::SessionToggleOff {
+        KeepWarmSourceWire::LegacyToggleOff {
             inherited_every_minutes,
             inherited_for_hours,
         } => format!(
             "this session turned keep-warm off; on restores every {inherited_every_minutes}m for {inherited_for_hours}h"
+        ),
+        KeepWarmSourceWire::SessionToggleOff {
+            inherited_every_minutes,
+            inherited_max_pings,
+        } => format!(
+            "this session turned keep-warm off; on restores every {inherited_every_minutes}m up to {inherited_max_pings} pings"
         ),
     };
     format!("{} (source: {source})", format_policy(effective.policy))
@@ -183,10 +189,14 @@ fn format_model(model: Option<&KeepWarmModelWire>) -> String {
 
 fn format_policy(policy: KeepWarmPolicyWire) -> String {
     match policy {
-        KeepWarmPolicyWire::Disabled {} => "disabled".to_owned(),
-        KeepWarmPolicyWire::Enabled {
+        KeepWarmPolicyWire::LegacyEnabled {
             every_minutes,
             for_hours,
         } => format!("enabled (every {every_minutes}m for {for_hours}h)"),
+        KeepWarmPolicyWire::Disabled {} => "disabled".to_owned(),
+        KeepWarmPolicyWire::Enabled {
+            every_minutes,
+            max_pings,
+        } => format!("enabled (every {every_minutes}m up to {max_pings} pings)"),
     }
 }

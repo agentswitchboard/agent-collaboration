@@ -167,6 +167,20 @@ fn prompt_result(
     DispatchResult::PromptFinished {
         authorization,
         outcome: WireOutcome::Confirmed(PromptCompletion {
+            turn_usage: data
+                .get("usage")
+                .and_then(Value::as_object)
+                .map(|usage| switchboard_harness_contracts::TurnTokenUsage {
+                    input_tokens: usage.get("input_tokens").and_then(Value::as_u64),
+                    cached_read_tokens: usage
+                        .get("cache_read_input_tokens")
+                        .and_then(Value::as_u64),
+                    cache_write_tokens: usage
+                        .get("cache_creation_input_tokens")
+                        .and_then(Value::as_u64),
+                    output_tokens: usage.get("output_tokens").and_then(Value::as_u64),
+                })
+                .map(Box::new),
             stop_reason,
             local_cause: None,
             response: result.result.unwrap_or_default().to_owned(),
