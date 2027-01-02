@@ -34,6 +34,7 @@ use MigrationError as Error;
 
 #[derive(Clone, Debug)]
 pub struct ChatMigration {
+    expected_shared_app_data_dir: Option<PathBuf>,
     homes: BTreeMap<Uuid, PathBuf>,
     source: Uuid,
     target: Uuid,
@@ -109,6 +110,7 @@ impl ChatMigration {
             return Err(Error::UnsafeProfilePath);
         }
         Ok(Self {
+            expected_shared_app_data_dir: None,
             root: root.canonicalize()?,
             homes,
             source,
@@ -118,6 +120,28 @@ impl ChatMigration {
         })
     }
 
+    pub fn with_shared_app_data_dir(mut self, dir: Option<PathBuf>) -> Result<Self> {
+        self.expected_shared_app_data_dir = None;
+        if let Some(dir) = dir {
+            if !dir.is_absolute() || dir.components().any(|part| part == Component::ParentDir) {
+                return Err(Error::UnsafeProfilePath);
+            }
+            // Empty legacy destinations may be awaiting recovery before provisioning.
+            if exists(&dir)? {
+                checked_directory(&dir)?;
+                let root = dir.canonicalize()?;
+                if self
+                    .homes
+                    .values()
+                    .any(|home| root.starts_with(home) || home.starts_with(&root))
+                {
+                    return Err(Error::UnsafeProfilePath);
+                }
+                self.expected_shared_app_data_dir = Some(root);
+            }
+        }
+        Ok(self)
+    }
     fn home(&self, account: Uuid) -> Result<&Path> {
         self.homes
             .get(&account)
@@ -164,7 +188,7 @@ impl ChatMigration {
                 if !target.is_dir()
                     || target != parent.join(sub)
                     || parent == home
-                    || root.as_deref().is_some_and(|r: &Path| r != parent)
+                    || self.expected_shared_app_data_dir.as_deref() != Some(parent)
                 {
                     return Err(Error::UnsafeProfilePath);
                 }

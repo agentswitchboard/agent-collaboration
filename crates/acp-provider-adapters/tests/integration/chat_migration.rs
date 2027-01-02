@@ -305,7 +305,11 @@ async fn shared_chat_switch_preserves_files_and_still_checks_sqlite() {
     fs::create_dir(p.data(1)).unwrap();
     fs::create_dir(shared.join("media_cas")).unwrap();
     fs::write(shared.join("media_cas/image"), "media").unwrap();
-    let m = p.migration(1, 2, 70).unwrap();
+    let m = p
+        .migration(1, 2, 70)
+        .unwrap()
+        .with_shared_app_data_dir(Some(shared.clone()))
+        .unwrap();
     for n in [1, 2] {
         for sub in ["brain", "annotations", "conversations", "media_cas"] {
             let path = p.data(n).join(sub);
@@ -320,6 +324,23 @@ async fn shared_chat_switch_preserves_files_and_still_checks_sqlite() {
                 Err(MigrationError::UnsafeProfilePath)
             ));
         }
+    }
+    let other = p.root.path().join("outside");
+    fs::create_dir(&other).unwrap();
+    for expected in [None, Some(other)] {
+        let untrusted = p
+            .migration(1, 2, 72)
+            .unwrap()
+            .with_shared_app_data_dir(expected)
+            .unwrap();
+        assert!(matches!(
+            untrusted.preflight(),
+            Err(MigrationError::UnsafeProfilePath)
+        ));
+        assert!(matches!(
+            untrusted.database(id(1)),
+            Err(MigrationError::UnsafeProfilePath)
+        ));
     }
     let journal = m.preflight().unwrap();
     assert_eq!(journal, Default::default());
@@ -364,7 +385,12 @@ async fn shared_chat_switch_preserves_files_and_still_checks_sqlite() {
     );
     fs::write(db, "broken").unwrap();
     assert!(matches!(
-        p.migration(1, 2, 71).unwrap().backup(43).await,
+        p.migration(1, 2, 71)
+            .unwrap()
+            .with_shared_app_data_dir(Some(shared))
+            .unwrap()
+            .backup(43)
+            .await,
         Err(MigrationError::DatabaseCorrupt)
     ));
     for sub in ["brain", "annotations", "conversations", "media_cas"] {

@@ -150,6 +150,15 @@ impl CollaborationRuntime {
                     name=="ANTHROPIC_BASE_URL" && value==&format!("http://{endpoint}/anthropic")))
                 })
             });
+        let antigravity_shared_app_data_dir =
+            provider_launches.iter().find_map(|startup| match startup {
+                crate::ExternalProviderStartup::Launch(binding)
+                    if binding.provider() == collaboration_protocol::ProviderKind::Antigravity =>
+                {
+                    binding.antigravity_shared_app_data_dir.clone()
+                }
+                _ => None,
+            });
         let startup = crate::provider_startup_composition::compose_provider_startup(
             provider_launches,
             startup_accounts
@@ -384,8 +393,6 @@ impl CollaborationRuntime {
             provider_session_hub.as_ref(),
             native_prompts.clone(),
         );
-        let command_hub = provider_session_hub.clone();
-        drop(provider_session_hub);
         let publication = publication.with_acp_listener()?;
         let manifest = collaboration_runtime::ManifestPublication::publish(
             &inputs.directory,
@@ -431,7 +438,8 @@ impl CollaborationRuntime {
                 session_log,
                 approval_log_effects: session_log_lifecycle.approval_log_effects(),
                 owner_human_id: owner_human_id.clone(),
-                provider_hub: command_hub,
+                provider_hub: provider_session_hub,
+                antigravity_shared_app_data_dir,
                 provider_delivery: provider_delivery_route.clone(),
                 helper_turn_notifier,
                 helper_turn_inbox,
