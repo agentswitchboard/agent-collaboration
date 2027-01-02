@@ -256,11 +256,11 @@ fn an_antigravity_entry_without_executable_starts_agy_acp_under_its_endpoint() {
     assert_eq!(
         antigravity.cache_warm,
         Some(codex_router_host::CacheWarmSetting {
-            enabled: false,
+            enabled: true,
             every_minutes: 23,
             max_pings: 2,
         }),
-        "Antigravity warming defaults to disabled without an explicit setting"
+        "Antigravity defaults to two pings at 23-minute intervals"
     );
 }
 

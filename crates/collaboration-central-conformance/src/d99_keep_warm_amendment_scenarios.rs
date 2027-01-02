@@ -179,9 +179,8 @@ fn enabled(every_minutes: u16, max_pings: u16) -> KeepWarmPolicyWire {
     }
 }
 
-/// Antigravity and Cursor both resolve to disabled with no
-/// override; a Cursor model override at the machine applies to a session
-/// running that model only.
+/// Antigravity defaults to two pings at 23-minute intervals. Cursor stays
+/// disabled unless an override applies to the session's model.
 pub async fn keep_warm_antigravity_default_and_cursor_model_override(
     fixture: &impl ApprovalLinkFixture,
 ) -> Result<()> {
@@ -206,7 +205,7 @@ pub async fn keep_warm_antigravity_default_and_cursor_model_override(
     .await?;
 
     let agy = runtime_effective(&mut socket, organization, &antigravity.session, None).await?;
-    assert_eq!(agy.policy, KeepWarmPolicyWire::Disabled {});
+    assert_eq!(agy.policy, enabled(23, 2));
     assert_eq!(agy.source, KeepWarmSourceWire::CompiledDefault {});
     assert!(agy.session_toggle_enabled);
     let cursor_default =

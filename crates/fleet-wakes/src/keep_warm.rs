@@ -23,7 +23,12 @@ const CLAUDE_DEFAULT: KeepWarmCadence = KeepWarmCadence {
     compat_hours: 3,
 };
 
-const ANTIGRAVITY_DEFAULT: KeepWarmPolicy = KeepWarmPolicy::Disabled;
+/// Antigravity warms twice at 23-minute intervals after a real turn.
+const ANTIGRAVITY_DEFAULT: KeepWarmCadence = KeepWarmCadence {
+    every_minutes: 23,
+    max_pings: 2,
+    compat_hours: 1,
+};
 
 /// One warming prompt every `every_minutes` to an idle session, for
 /// `max_pings` after its last real turn. Both are inside their bounds.
@@ -98,7 +103,7 @@ pub enum KeepWarmPolicy {
 pub fn compiled_keep_warm_default(harness: &HarnessKind) -> KeepWarmPolicy {
     match harness {
         HarnessKind::Claude => KeepWarmPolicy::Enabled(CLAUDE_DEFAULT),
-        HarnessKind::Antigravity => ANTIGRAVITY_DEFAULT,
+        HarnessKind::Antigravity => KeepWarmPolicy::Enabled(ANTIGRAVITY_DEFAULT),
         HarnessKind::Codex | HarnessKind::Cursor => KeepWarmPolicy::Disabled,
     }
 }

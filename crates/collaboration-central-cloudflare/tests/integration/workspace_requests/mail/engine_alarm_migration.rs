@@ -93,7 +93,7 @@ async fn fresh_production_catalog_contains_machine_allowances_and_an_empty_due_t
         &full_history,
         migrations
             .iter()
-            .filter(|migration| migration.version <= 45)
+            .filter(|migration| migration.version <= 20270102000001)
             .map(|migration| {
                 (
                     migration.version,

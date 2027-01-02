@@ -46,8 +46,11 @@ pub const CLAUDE_DEFAULT_POLICY_CADENCE: PolicyWarmCadence = PolicyWarmCadence {
     max_pings: 3,
 };
 
-/// Antigravity fallback until Central first confirms a policy.
-pub const ANTIGRAVITY_DEFAULT: Option<WarmCadence> = None;
+/// Antigravity falls back to two 23-minute pings until Central confirms a policy.
+pub const ANTIGRAVITY_DEFAULT: Option<WarmCadence> = Some(PolicyWarmCadence {
+    every: Duration::from_secs(23 * 60),
+    max_pings: 2,
+});
 
 mod invalidated_scopes;
 mod session_model_ledger;

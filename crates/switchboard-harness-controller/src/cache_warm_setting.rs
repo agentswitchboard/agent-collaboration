@@ -18,9 +18,9 @@ impl CacheWarmSetting {
         max_pings: 3,
     };
 
-    /// Antigravity stays off unless explicitly configured.
+    /// Antigravity's default, matching Central's compiled 23m / 2 pings.
     pub const ANTIGRAVITY_DEFAULT: Self = Self {
-        enabled: false,
+        enabled: true,
         every_minutes: 23,
         max_pings: 2,
     };

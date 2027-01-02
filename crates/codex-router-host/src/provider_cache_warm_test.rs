@@ -90,7 +90,10 @@ fn managed_fallback_is_the_local_setting_else_centrals_compiled_default() {
         managed_fallback(WarmHarness::Claude, None),
         Some(cadence(55, 3))
     );
-    assert_eq!(managed_fallback(WarmHarness::Antigravity, None), None);
+    assert_eq!(
+        managed_fallback(WarmHarness::Antigravity, None),
+        Some(cadence(23, 2))
+    );
     assert_eq!(managed_fallback(WarmHarness::Cursor, None), None);
     assert_eq!(managed_fallback(WarmHarness::Codex, None), None);
     assert_eq!(

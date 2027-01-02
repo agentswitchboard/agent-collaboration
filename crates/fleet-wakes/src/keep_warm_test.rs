@@ -324,14 +324,14 @@ fn a_cadence_exists_exactly_inside_its_bounds(case: hegel::TestCase) {
 }
 
 #[test]
-fn compiled_defaults_warm_only_claude() {
+fn compiled_defaults_warm_claude_and_antigravity() {
     assert_eq!(
         compiled_keep_warm_default(&HarnessKind::Claude),
         KeepWarmPolicy::Enabled(KeepWarmCadence::new(55, 3).unwrap())
     );
     assert_eq!(
         compiled_keep_warm_default(&HarnessKind::Antigravity),
-        KeepWarmPolicy::Disabled
+        KeepWarmPolicy::Enabled(KeepWarmCadence::new(23, 2).unwrap())
     );
     assert_eq!(
         compiled_keep_warm_default(&HarnessKind::Cursor),

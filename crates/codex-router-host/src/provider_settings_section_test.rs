@@ -98,7 +98,7 @@ fn existing_file_without_cache_warm_loads_with_claude_on_at_55_and_3() {
 }
 
 #[test]
-fn an_antigravity_entry_without_cache_warm_defaults_to_disabled() {
+fn an_antigravity_entry_without_cache_warm_defaults_to_23_and_2() {
     let providers = load_providers_with_antigravity(
         r#"{"enabled":true,"executable":null,"arguments":["acp"]}"#,
     )
@@ -110,7 +110,7 @@ fn an_antigravity_entry_without_cache_warm_defaults_to_disabled() {
             .expect("opted in")
             .effective_antigravity_cache_warm(),
         CacheWarmSetting {
-            enabled: false,
+            enabled: true,
             every_minutes: 23,
             max_pings: 2,
         }

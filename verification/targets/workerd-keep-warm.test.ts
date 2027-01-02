@@ -90,9 +90,14 @@ const compiled = { kind: "compiledDefault" };
 test("Workerd resolves the narrowest override, keeps its id when set again, and falls back when cleared", async () => {
   const object = "keep-warm-precedence";
   await reply(object, { kind: "seed" });
-  for (const harness of ["claude", "codex", "cursor"]) {
+  for (const [harness, policy] of [
+    ["claude", claudeDefault],
+    ["antigravity", enabled(23, 2)],
+    ["codex", disabled],
+    ["cursor", disabled],
+  ] as const) {
     assert.deepEqual(await reply(object, resolve(harness)), {
-      policy: harness === "claude" ? claudeDefault : disabled,
+      policy,
       source: compiled,
     });
   }

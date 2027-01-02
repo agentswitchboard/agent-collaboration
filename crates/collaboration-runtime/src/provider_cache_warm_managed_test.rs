@@ -693,19 +693,19 @@ async fn policy_push_disables_an_armed_antigravity_fallback() {
     let resolver = ScriptedPolicyResolver::new(None);
     let mut harness = managed_harness(
         WarmHarness::Antigravity,
-        Some(cadence(25, 3)),
+        crate::provider_cache_warm::ANTIGRAVITY_DEFAULT,
         resolver.clone(),
     );
     harness.real_turn("session-ag", "first");
     harness.settle().await;
-    for seconds in [5, 30, 25 * 60 - 36] {
+    for seconds in [5, 30, 23 * 60 - 36] {
         harness.advance(Duration::from_secs(seconds)).await;
         assert_eq!(harness.attempts(), 0);
     }
     harness.advance(Duration::from_secs(1)).await;
     let (_, input) = harness
         .next_sent()
-        .expect("Antigravity fallback at 25 minutes");
+        .expect("Antigravity fallback at 23 minutes");
     assert_eq!(resolver.calls().len(), 3);
 
     harness.warm_turn("session-ag", "warm-1", &input);
@@ -722,7 +722,7 @@ async fn policy_push_disables_an_armed_antigravity_fallback() {
     resolver.changes.send_replace(());
     harness.settle().await;
     assert_eq!(resolver.calls().len(), 7);
-    harness.advance(Duration::from_secs(25 * 60)).await;
+    harness.advance(Duration::from_secs(23 * 60)).await;
     assert_eq!(harness.attempts(), 1);
     harness.warm.shutdown().await;
 }
