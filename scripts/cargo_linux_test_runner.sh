@@ -11,8 +11,11 @@ if [[ "${executable%/*}" == */deps ]]; then
   if [[ ${#root} -gt 32 && -w /tmp ]]; then
     root=/tmp
   fi
-  private="$(mktemp -d "${root%/}/tXXXXXX")"
-  chmod 700 "$private"
+
+  private=""
+  child_pid=""
+  received_signal=""
+  in_critical_section=0
 
   cleanup_test_tmpdir() {
     if [[ -n "${private:-}" && -d "$private" && ! -L "$private" && -O "$private" ]]; then
@@ -25,8 +28,6 @@ if [[ "${executable%/*}" == */deps ]]; then
     private=""
   }
 
-  child_pid=""
-  received_signal=""
   forward_test_signal() {
     local sig="$1"
     received_signal="$sig"
@@ -51,38 +52,68 @@ if [[ "${executable%/*}" == */deps ]]; then
     esac
   }
 
+  on_test_signal() {
+    local sig="$1"
+    received_signal="$sig"
+    if [[ "$in_critical_section" == 1 ]]; then
+      return 0
+    fi
+    forward_test_signal "$sig"
+  }
+
   trap cleanup_test_tmpdir EXIT
-  trap 'forward_test_signal HUP' HUP
-  trap 'forward_test_signal INT' INT
-  trap 'forward_test_signal TERM' TERM
+  trap 'on_test_signal HUP' HUP
+  trap 'on_test_signal INT' INT
+  trap 'on_test_signal TERM' TERM
+
+  in_critical_section=1
+  private="$(mktemp -d "${root%/}/tXXXXXX")"
+  chmod 700 "$private"
+  in_critical_section=0
+  if [[ -n "$received_signal" ]]; then
+    forward_test_signal "$received_signal"
+  fi
 
   stdin_fd_open=0
   if { exec 3<&0; } 2>/dev/null; then
     stdin_fd_open=1
   fi
+  if [[ -n "$received_signal" ]]; then
+    if [[ "$stdin_fd_open" == 1 ]]; then
+      exec 3<&-
+    fi
+    forward_test_signal "$received_signal"
+  fi
 
   # Non-interactive background jobs ignore SIGINT and SIGQUIT by POSIX rule.
   # Restore default dispositions in the child before exec so forwarded SIGINT
-  # reaches children with default handlers on both bash 5 and macOS bash 3.2.
+  # reaches children with default handlers on both bash 5 and macOS bash 3.2,
+  # and reset parent traps inside the forked subshell before exec so an early
+  # signal cannot be swallowed by the parent's critical-section handler.
+  in_critical_section=1
   if [[ "$stdin_fd_open" == 1 ]]; then
     if (( BASH_VERSINFO[0] >= 5 )); then
-      ( trap - INT QUIT; TMPDIR="$private" exec "${executable}" "$@" ) <&3 3<&- &
+      ( trap - EXIT HUP INT QUIT TERM; TMPDIR="$private" exec "${executable}" "$@" ) <&3 3<&- &
     elif command -v perl >/dev/null 2>&1; then
-      TMPDIR="$private" perl -e '$SIG{INT}="DEFAULT"; $SIG{QUIT}="DEFAULT"; exec { $ARGV[0] } @ARGV; exit($! == 2 ? 127 : 126)' -- "${executable}" "$@" <&3 3<&- &
+      ( trap - EXIT HUP INT TERM; TMPDIR="$private" exec perl -e '$SIG{INT}="DEFAULT"; $SIG{QUIT}="DEFAULT"; exec { $ARGV[0] } @ARGV; exit($! == 2 ? 127 : 126)' -- "${executable}" "$@" ) <&3 3<&- &
     else
-      TMPDIR="$private" "${executable}" "$@" <&3 3<&- &
+      ( trap - EXIT HUP INT TERM; TMPDIR="$private" exec "${executable}" "$@" ) <&3 3<&- &
     fi
     child_pid=$!
     exec 3<&-
   else
     if (( BASH_VERSINFO[0] >= 5 )); then
-      ( trap - INT QUIT; TMPDIR="$private" exec "${executable}" "$@" ) <&- &
+      ( trap - EXIT HUP INT QUIT TERM; TMPDIR="$private" exec "${executable}" "$@" ) <&- &
     elif command -v perl >/dev/null 2>&1; then
-      TMPDIR="$private" perl -e '$SIG{INT}="DEFAULT"; $SIG{QUIT}="DEFAULT"; exec { $ARGV[0] } @ARGV; exit($! == 2 ? 127 : 126)' -- "${executable}" "$@" <&- &
+      ( trap - EXIT HUP INT TERM; TMPDIR="$private" exec perl -e '$SIG{INT}="DEFAULT"; $SIG{QUIT}="DEFAULT"; exec { $ARGV[0] } @ARGV; exit($! == 2 ? 127 : 126)' -- "${executable}" "$@" ) <&- &
     else
-      TMPDIR="$private" "${executable}" "$@" <&- &
+      ( trap - EXIT HUP INT TERM; TMPDIR="$private" exec "${executable}" "$@" ) <&- &
     fi
     child_pid=$!
+  fi
+  in_critical_section=0
+  if [[ -n "$received_signal" ]]; then
+    forward_test_signal "$received_signal"
   fi
 
   set +e
@@ -90,9 +121,7 @@ if [[ "${executable%/*}" == */deps ]]; then
   status=$?
   set -e
   if [[ -n "$received_signal" ]]; then
-    cleanup_test_tmpdir
-    trap - EXIT HUP INT TERM
-    kill -s "$received_signal" "$$"
+    forward_test_signal "$received_signal"
   fi
   cleanup_test_tmpdir
   trap - EXIT HUP INT TERM

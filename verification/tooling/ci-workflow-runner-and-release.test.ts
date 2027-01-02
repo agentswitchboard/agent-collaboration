@@ -162,7 +162,7 @@ test("workspace shard leak gate catches a live surviving deps process when host 
   const fakeDepsDir = join(workspaceRoot, "target", "debug", "deps");
   mkdirSync(fakeDepsDir, { recursive: true });
   const fakeBin = join(fakeDepsDir, "leaked_live-0123456789abcdef");
-  writeFileSync(fakeBin, '#!/usr/bin/env bash\nprintf "ready\\n" >&6\nexec sleep 30\n', {
+  writeFileSync(fakeBin, '#!/usr/bin/env bash\nprintf "ready\\n" >&6\nread -r _ <&7\n', {
     mode: 0o755,
   });
 
@@ -170,11 +170,11 @@ test("workspace shard leak gate catches a live surviving deps process when host 
     "bash",
     [
       "-c",
-      `mkfifo "$READY_FIFO"
-       exec 6<>"$READY_FIFO"
+      `mkfifo "$READY_FIFO" "$HOLD_FIFO"
+       exec 6<>"$READY_FIFO" 7<>"$HOLD_FIFO"
        "$FAKE_BIN" &
        pid=$!
-       trap 'exec 6>&- 2>/dev/null || true; kill -KILL "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true' EXIT
+       trap 'exec 6>&- 7>&- 2>/dev/null || true; kill -KILL "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true' EXIT
        read -r _ <&6
        bash -c "$GATE_SCRIPT"`,
     ],
@@ -183,6 +183,7 @@ test("workspace shard leak gate catches a live surviving deps process when host 
         PATH: process.env.PATH,
         FAKE_BIN: fakeBin,
         READY_FIFO: join(workspaceRoot, "ready.fifo"),
+        HOLD_FIFO: join(workspaceRoot, "hold.fifo"),
         GATE_SCRIPT: script,
         GITHUB_WORKSPACE: workspaceRoot,
         RUNNER_NEXTEST_TMP: tempRoot,

@@ -115,6 +115,53 @@ rename_asset_or_confirm() {
   return 1
 }
 
+# If a failed promotion already moved UPLOADED_ASSET_ID onto ASSET_NAME (e.g.
+# wrong digest or non-uploaded state), vacate ASSET_NAME first so GitHub's
+# unique asset-name constraint does not block restoring EXISTING_ASSET_ID and
+# no unverified asset stays published under the public name.
+vacate_public_name_from_candidate() {
+  local rejected_name="${ASSET_NAME}.rejected-${UPLOADED_ASSET_ID}"
+  local asset_json=""
+  local current_name=""
+  local attempt=1
+
+  if asset_json="$(gh api "${RELEASE_API}/assets/${UPLOADED_ASSET_ID}" 2>/dev/null)"; then
+    current_name="$(jq -r 'if type == "object" and (.name | type == "string") then .name else "" end' <<< "${asset_json}" 2>/dev/null || true)"
+    if [[ -n "${current_name}" && "${current_name}" != "${ASSET_NAME}" ]]; then
+      return 0
+    fi
+  fi
+
+  if gh api -X PATCH "${RELEASE_API}/assets/${UPLOADED_ASSET_ID}" -f name="${rejected_name}" > /dev/null 2>&1; then
+    return 0
+  fi
+
+  while (( attempt <= RETRY_ATTEMPTS )); do
+    if asset_json="$(gh api "${RELEASE_API}/assets/${UPLOADED_ASSET_ID}" 2>/dev/null)"; then
+      current_name="$(jq -r 'if type == "object" and (.name | type == "string") then .name else "" end' <<< "${asset_json}" 2>/dev/null || true)"
+      if [[ "${current_name}" == "${rejected_name}" ]]; then
+        return 0
+      fi
+    fi
+    if (( attempt < RETRY_ATTEMPTS && RETRY_DELAY_SECONDS > 0 )); then
+      sleep "${RETRY_DELAY_SECONDS}"
+    fi
+    attempt=$((attempt + 1))
+  done
+  return 1
+}
+
+is_not_found_error() {
+  local output="$1"
+  if [[ "${output}" =~ (^|[^0-9A-Za-z_])HTTP(/[0-9.]+)?[[:space:]]+404([^0-9]|$) ]]; then
+    return 0
+  fi
+  if jq -e 'type == "object" and (.status == "404" or .status == 404) and .message == "Not Found"' <<< "${output}" > /dev/null 2>&1; then
+    return 0
+  fi
+  return 1
+}
+
 delete_asset_or_confirm() {
   local asset_id="$1"
   local attempt=1
@@ -127,7 +174,7 @@ delete_asset_or_confirm() {
   while (( attempt <= RETRY_ATTEMPTS )); do
     if inspect_output="$(gh api "${RELEASE_API}/assets/${asset_id}" 2>&1)"; then
       :
-    elif [[ "${inspect_output}" == *"404"* || "${inspect_output}" == *"Not Found"* ]]; then
+    elif is_not_found_error "${inspect_output}"; then
       echo "DELETE for release asset ${asset_id} failed transiently, but server already deleted it (404)" >&2
       return 0
     fi
@@ -149,6 +196,9 @@ if [[ -n "${EXISTING_ASSET_ID}" ]]; then
 fi
 
 if ! rename_asset_or_confirm "${UPLOADED_ASSET_ID}" "${ASSET_NAME}" "${ASSET_SHA256}"; then
+  if ! vacate_public_name_from_candidate; then
+    echo "warning: unable to vacate ${ASSET_NAME} from rejected release asset ${UPLOADED_ASSET_ID}" >&2
+  fi
   if [[ -n "${EXISTING_ASSET_ID}" ]]; then
     if ! rename_asset_or_confirm "${EXISTING_ASSET_ID}" "${ASSET_NAME}"; then
       echo "warning: unable to restore previous release asset ${EXISTING_ASSET_ID} to ${ASSET_NAME}" >&2

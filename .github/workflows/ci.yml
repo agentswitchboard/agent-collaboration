@@ -1176,7 +1176,6 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
       CARGO_INCREMENTAL: "0"
-      RUNNER_NEXTEST_TMP: /tmp/ci-t
     steps:
       - name: Free runner disk space
         background: true
