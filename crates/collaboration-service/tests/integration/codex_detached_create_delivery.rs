@@ -306,8 +306,8 @@ async fn detached_create_records_target_and_starts_first_message_without_resume(
             std::fs::remove_file(file)?;
         }
     }
-    std::fs::remove_dir(scratch)?;
-    std::fs::remove_dir(scratch_parent)?;
+    std::fs::remove_dir_all(scratch_parent)?;
+    std::fs::remove_dir_all(root.join("t"))?;
     std::fs::remove_dir(root)?;
     Ok(())
 }
