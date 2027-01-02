@@ -161,7 +161,13 @@ pub(super) fn apply(
             if digest(&quarantine.join(rel))? != *hash {
                 return Err(MergeError::Changed(rel.clone()));
             }
+            if report.plan.actions.get(rel) == Some(&Action::IdenticalSkip)
+                && digest(&dest.join(rel))? != *hash
+            {
+                return Err(MergeError::Changed(dest.join(rel)));
+            }
         }
+        verify_quarantine(&quarantine, Path::new(""), &report.plan)?;
         hook(Step::Verified)?;
         Ok(())
     })();
@@ -183,5 +189,26 @@ pub(super) fn apply(
         path: quarantine,
         reason: e.to_string(),
     })?;
+    Ok(())
+}
+
+// Refuse to discard a late arrival that wasn't included in the verified backup.
+fn verify_quarantine(root: &Path, relative: &Path, plan: &MergePlan) -> Result<()> {
+    for child in fs::read_dir(root.join(relative))? {
+        let entry = child?;
+        let rel = relative.join(entry.file_name());
+        let kind = entry.file_type()?;
+        match plan.actions.get(&rel) {
+            Some(Action::Directory) if kind.is_dir() => verify_quarantine(root, &rel, plan)?,
+            Some(Action::HistoricalBrainRedirectAlreadyShared)
+                if kind.is_symlink()
+                    && plan.redirects.get(&rel) == Some(&fs::read_link(entry.path())?) =>
+            {
+                ()
+            }
+            _ if kind.is_file() && plan.source_sha512.contains_key(&rel) => (),
+            _ => return Err(MergeError::Changed(entry.path())),
+        }
+    }
     Ok(())
 }

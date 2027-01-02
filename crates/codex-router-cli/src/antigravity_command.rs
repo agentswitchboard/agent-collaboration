@@ -172,7 +172,11 @@ async fn merge_shared(
     };
     let mut locks = Vec::new();
     for account in accounts {
-        if account.profile_home.path() == canonical {
+        let registered = account.profile_home.path();
+        if registered == canonical
+            || registered == home
+            || registered.canonicalize().is_ok_and(|p| p == canonical)
+        {
             if resolve(&target)? != resolve(&default.clone().ok_or_else(missing)?)? {
                 return Err(Error::Antigravity(
                     "Registered profile requires the Host shared directory".into(),
@@ -249,8 +253,8 @@ async fn execute(
     clock: &dyn RuntimeClock,
 ) -> Result<(), Error> {
     let root = match &action {
-        AntigravityCommand::MergeShared { root, .. } => root.clone(),
-        AntigravityCommand::Add { root, .. }
+        AntigravityCommand::MergeShared { root, .. }
+        | AntigravityCommand::Add { root, .. }
         | AntigravityCommand::Login { root, .. }
         | AntigravityCommand::List { root, .. } => root.clone(),
     };
