@@ -1,5 +1,8 @@
 use super::MergeResult as Result;
-use super::*;
+use super::{
+    DirBuilderExt, HISTORY, MergeError, MergePlan, MergeReport, Path, PathBuf,
+    TOPOLOGY_A_SHARED_ENTRIES, fs, io, merge, merge_plan, metadata, new_file, symlinks,
+};
 use merge::{MergeFaultHook, Step};
 use merge_plan::{Action, digest};
 use std::os::unix::fs::symlink;
@@ -202,10 +205,7 @@ fn verify_quarantine(root: &Path, relative: &Path, plan: &MergePlan) -> Result<(
             Some(Action::Directory) if kind.is_dir() => verify_quarantine(root, &rel, plan)?,
             Some(Action::HistoricalBrainRedirectAlreadyShared)
                 if kind.is_symlink()
-                    && plan.redirects.get(&rel) == Some(&fs::read_link(entry.path())?) =>
-            {
-                ()
-            }
+                    && plan.redirects.get(&rel) == Some(&fs::read_link(entry.path())?) => {}
             _ if kind.is_file() && plan.source_sha512.contains_key(&rel) => (),
             _ => return Err(MergeError::Changed(entry.path())),
         }

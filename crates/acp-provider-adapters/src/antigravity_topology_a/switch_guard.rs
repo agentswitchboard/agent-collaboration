@@ -1,4 +1,4 @@
-use super::*;
+use super::{MergeError, Path, metadata, regular};
 use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
 pub(super) async fn check(root: &Path) -> Result<(), MergeError> {
     for name in [

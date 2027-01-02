@@ -1,5 +1,9 @@
 use super::MergeResult as Result;
-use super::*;
+use super::{
+    DirBuilderExt, HISTORY, MergeError, MergePlan, Path, PathBuf, canonical_destination,
+    create_tree, fs, io, merge_plan, merge_rollback, metadata, new_file, profile_holders,
+    switch_guard, symlinks,
+};
 use merge_plan::{Action, digest, inspect};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, io::Write};

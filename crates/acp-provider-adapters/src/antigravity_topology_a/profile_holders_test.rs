@@ -1,3 +1,4 @@
+use super::super::{create_tree, new_file};
 use super::*;
 #[test]
 fn detects_file_and_child_cwd_but_not_sibling() {

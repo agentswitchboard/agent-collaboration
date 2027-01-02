@@ -1,5 +1,7 @@
-use super::*;
+use super::{MergeError, Path, PathBuf, io};
 use serde::Serialize;
+#[cfg(any(test, target_os = "linux"))]
+use std::fs;
 #[derive(Debug, Serialize)]
 pub struct ActiveHolder {
     pub pid: u32,

@@ -1,5 +1,8 @@
 use super::MergeResult as Result;
-use super::*;
+use super::{
+    HISTORY, MergeError, Path, PathBuf, TOPOLOGY_A_SHARED_ENTRIES, fs, io, metadata, regular,
+    symlinks,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha512};
 use std::collections::{BTreeMap, HashSet};
