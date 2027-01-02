@@ -200,6 +200,45 @@ async fn cli_area_list_sends_one_list_of_the_workspace_s_areas() {
 }
 
 #[tokio::test]
+async fn cli_project_list_sends_one_list_of_the_area_s_projects() {
+    assert_command_contract(
+        &[
+            "project",
+            "list",
+            "--workspace-id",
+            WORKSPACE,
+            "--area-id", AREA,
+            "--order",
+            "oldest-first",
+            "--limit",
+            "20",
+        ],
+        &json!({"kind":"done","answer":{"kind":"page","items":[{"kind":"project","item":{
+            "projectId":ITEM,"areaId":AREA,"title":"Release 0.2","description":"Ship it",
+            "status":"open","lead":REQUEST}}],"nextCursor":null}}),
+        &format!(
+            "Items on this page: 1\n\nProject: Release 0.2\nStatus: open\nProject ID: {ITEM}\nArea ID: {AREA}\nLead: {REQUEST}\nDescription: Ship it\n\nNo more items"
+        ),
+        CentralToolPayload::Workspace(WorkspaceRequest {
+            request_id: None,
+            workspace_id: Some(WORKSPACE.parse().unwrap()),
+            operation: WorkspaceOperation::List {
+                query: ListQuery::Projects {
+                    area_id: AREA.parse().unwrap(),
+                },
+                cursor: ListCursor::start(ListOrder::OldestFirst),
+                limit: PageLimit::try_from(20).unwrap(),
+            },
+        }),
+        &[
+            ("--protocol-version", RemovedField::ProtocolVersion),
+            ("--range-top", RemovedField::RangeTop),
+        ],
+    )
+    .await;
+}
+
+#[tokio::test]
 async fn cli_work_trail_add_sends_the_category_tags_supersede_and_deliverable() {
     use collaboration_client::switchboard_workspace_ports::work_trail_write_tools::{
         TrailTag, TrailText, WorkLogCategory,

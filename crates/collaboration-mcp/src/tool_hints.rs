@@ -53,6 +53,7 @@ const TOOL_HINTS: &[(&str, bool, bool, bool)] = &[
     ("post_search", true, false, false),
     ("post_show", true, false, false),
     ("project_create", false, false, false),
+    ("project_list", true, false, false),
     ("project_set_status", false, true, false),
     ("project_show", true, false, false),
     ("project_update", false, true, false),

@@ -30,7 +30,7 @@ const RETIRED_GROUP_COMMANDS: [[&str; 2]; 33] = [
     ["board", "workspace"],
     ["request-effects", "show"],
     ["workspace", "create"],
-    ["project", "list"],
+    ["project", "claim"],
     ["repository", "list"],
     ["post", "post"],
     ["thread", "watch"],
@@ -233,6 +233,7 @@ fn top_level_help_no_longer_lists_retired_command_groups() {
     assert!(help.contains("  message status "));
     assert!(help.contains("  thread show "));
     assert!(help.contains("  project show "));
+    assert!(help.contains("  project list "));
     assert!(help.contains("  post show "));
     assert!(help.contains("  thread list "));
     assert!(help.contains("  post list "));
@@ -287,7 +288,10 @@ const LINK_GROUP_COMMANDS: [(&str, &[&str]); 12] = [
         "thread",
         &["show", "list", "resolve", "leave", "post", "create", "join"],
     ),
-    ("project", &["show", "create", "update", "set-status"]),
+    (
+        "project",
+        &["show", "list", "create", "update", "set-status"],
+    ),
     ("post", &["show", "list", "search"]),
     ("work-trail", &["show", "add"]),
     ("workspace", &["list"]),

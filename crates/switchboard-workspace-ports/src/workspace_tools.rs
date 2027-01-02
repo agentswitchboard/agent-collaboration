@@ -16,6 +16,7 @@ pub const POST_SHOW_DESCRIPTION: &str =
 pub const WORKSPACE_CLI_HELP: &str = concat!(
     "  thread show --workspace-id UUID THREAD_ID [--json]\n",
     "  project show --workspace-id UUID PROJECT_ID [--json]\n",
+    "  project list --workspace-id UUID --area-id UUID [--order newest-first|oldest-first] [--position N] --limit N [--json]\n",
     "  project create --workspace-id UUID --area-id UUID --title TEXT --description TEXT [--lead JSON] [--request-id UUID] [--json]\n",
     "  project update --workspace-id UUID PROJECT_ID --title TEXT [--description TEXT] [--request-id UUID] [--json]\n",
     "  project set-status --workspace-id UUID PROJECT_ID --status backlog|open|on-hold|closed [--request-id UUID] [--json]\n",

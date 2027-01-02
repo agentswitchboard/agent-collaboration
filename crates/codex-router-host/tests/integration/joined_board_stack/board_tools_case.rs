@@ -1,7 +1,7 @@
 //! DEL-02: every board read and immediate write, through the CLI's client on `/mcp/workspace`,
 //! answered by real Central, plus one raw MCP `tools/call` over HTTP.
 use collaboration_client::{
-    central_tool_port::{ItemRef, WorkspaceAnswer},
+    central_tool_port::{ItemRef, ItemView, WorkspaceAnswer},
     switchboard_workspace_ports::link_tool_result::LinkToolOutput,
 };
 use serde::de::DeserializeOwned;
@@ -50,6 +50,22 @@ async fn every_board_tool_is_answered_by_real_central_through_the_workspace_endp
         ))
         .await
         .unwrap();
+    let WorkspaceAnswer::Page { items, .. } = done(&areas) else {
+        panic!("{areas:?}")
+    };
+    let [ItemView::Area(seed)] = items.as_slice() else {
+        panic!("{items:?}")
+    };
+    let projects = client
+        .project_list(arguments(json!({
+            "callerSessionId":AUTHOR,"workspaceId":workspace,"areaId":seed.area_id,
+            "cursor":first_page,"limit":20
+        })))
+        .await
+        .unwrap();
+    assert_eq!(page_len(&projects), 1);
+    assert!(projects.text.contains("Project: Release 0.2"));
+    assert!(projects.text.contains(&format!("Project ID: {project}")));
     let project_shown = client
         .project_show(arguments(
             json!({"callerSessionId":AUTHOR,"workspaceId":workspace,
@@ -263,6 +279,16 @@ async fn every_board_tool_is_answered_by_real_central_through_the_workspace_endp
         "{}",
         created_area.text
     );
+    let project_page = |cursor: Value| {
+        client.project_list(arguments(json!({
+            "callerSessionId":AUTHOR,"workspaceId":workspace,"areaId":created_area_id,
+            "cursor":cursor,"limit":1
+        })))
+    };
+    let empty = project_page(first_page.clone()).await.unwrap();
+    assert_eq!(page_len(&empty), 0);
+    assert_eq!(first_line(&empty), "Items on this page: 0");
+
     let created_project = client
         .project_create(arguments(json!({
             "callerSessionId":AUTHOR,
@@ -298,6 +324,41 @@ async fn every_board_tool_is_answered_by_real_central_through_the_workspace_endp
         first_line(&created_project_shown),
         "Project: CLI Ergonomics"
     );
+
+    let second = client
+        .project_create(arguments(json!({
+            "callerSessionId":AUTHOR,"workspaceId":workspace,"areaId":created_area_id,
+            "title":"Second project","description":"Follow-up","requestId":request(CASE, 11)
+        })))
+        .await
+        .unwrap();
+    let WorkspaceAnswer::Created {
+        item: ItemRef::Project(second_id),
+        ..
+    } = done(&second)
+    else {
+        panic!("{second:?}")
+    };
+    let first = project_page(first_page).await.unwrap();
+    let WorkspaceAnswer::Page {
+        items,
+        next_cursor: Some(next),
+    } = done(&first)
+    else {
+        panic!("{first:?}")
+    };
+    assert!(
+        matches!(items.as_slice(), [ItemView::Project(row)] if row.project_id.as_str() == created_project_id)
+    );
+    let last = project_page(json!(next)).await.unwrap();
+    let WorkspaceAnswer::Page {
+        items,
+        next_cursor: None,
+    } = done(&last)
+    else {
+        panic!("{last:?}")
+    };
+    assert!(matches!(items.as_slice(), [ItemView::Project(row)] if &row.project_id == second_id));
 
     stack.close().await;
 }

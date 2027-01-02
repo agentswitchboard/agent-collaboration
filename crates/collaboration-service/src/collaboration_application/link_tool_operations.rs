@@ -22,8 +22,8 @@ use switchboard_workspace_ports::work_trail_write_tools::{
     ProposeOwnerDecisionArguments, WorkTrailAddArguments,
 };
 use switchboard_workspace_ports::workspace_list_tools::{
-    AreaListArguments, PostListArguments, PostSearchArguments, ThreadListArguments,
-    WorkTrailShowArguments, WorkspaceListArguments,
+    AreaListArguments, PostListArguments, PostSearchArguments, ProjectListArguments,
+    ThreadListArguments, WorkTrailShowArguments, WorkspaceListArguments,
 };
 use switchboard_workspace_ports::workspace_list_tools::{ListCursor, PostScope};
 use switchboard_workspace_ports::workspace_tools::{
@@ -39,9 +39,9 @@ use super::request_id_mint::mint_request_id;
 use link_tool_requests::{
     area_create_request, area_list_request, inbox_acknowledge_request, inbox_fetch_request,
     post_list_request, post_search_request, post_show_request, project_create_request,
-    project_show_request, thread_create_request, thread_join_request, thread_leave_request,
-    thread_list_request, thread_post_request, thread_resolve_request, thread_show_request,
-    work_trail_add_request, work_trail_show_request, workspace_list_request,
+    project_list_request, project_show_request, thread_create_request, thread_join_request,
+    thread_leave_request, thread_list_request, thread_post_request, thread_resolve_request,
+    thread_show_request, work_trail_add_request, work_trail_show_request, workspace_list_request,
 };
 use own_pending_posts::{OwnPostsInRead, own_pending_posts};
 
@@ -239,6 +239,12 @@ impl LinkToolOperations {
     pub async fn list_areas(&self, input: AreaListArguments) -> LinkToolOutput {
         let caller = input.caller_session_id.clone();
         self.workspace(caller, area_list_request(input)).await
+    }
+
+    /// `project_list`: one immediate List of the area's projects (R4, D1).
+    pub async fn list_projects(&self, input: ProjectListArguments) -> LinkToolOutput {
+        let caller = input.caller_session_id.clone();
+        self.workspace(caller, project_list_request(input)).await
     }
 
     /// `area_create`: one immediate CreateArea in a workspace.

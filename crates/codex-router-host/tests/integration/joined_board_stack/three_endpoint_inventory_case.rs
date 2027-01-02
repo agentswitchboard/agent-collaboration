@@ -114,6 +114,7 @@ async fn session_and_central_workspace_inventories_share_one_listener_with_isola
     for name in [
         "area_create",
         "project_create",
+        "project_list",
         "deliverable_create",
         "issue_create",
         "role_project_grant",

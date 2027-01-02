@@ -131,6 +131,22 @@ impl LinkToolArguments for AreaListArguments {
     const REMOVED_INPUTS: &'static [(&'static str, RemovedField)] = LIST_REMOVED_INPUTS;
 }
 
+pub const PROJECT_LIST_DESCRIPTION: &str = "List one page of an area's projects from Central by workspaceId and areaId. Find the areaId with area_list. Pass cursor {\"order\":\"newestFirst\"} or {\"order\":\"oldestFirst\"} to start, and the answer's next cursor to continue. Report your current callerSessionId.";
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProjectListArguments {
+    pub caller_session_id: SessionId,
+    pub workspace_id: WorkspaceId,
+    pub area_id: AreaId,
+    pub cursor: ListCursor,
+    pub limit: PageLimit,
+}
+
+impl LinkToolArguments for ProjectListArguments {
+    const REMOVED_INPUTS: &'static [(&'static str, RemovedField)] = LIST_REMOVED_INPUTS;
+}
+
 /// The directory read names no workspace: it lists the ones this Mac may serve.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

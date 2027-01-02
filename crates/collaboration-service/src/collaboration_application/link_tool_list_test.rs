@@ -5,7 +5,7 @@ use hegel::generators as gs;
 use serde_json::{Value, json};
 use switchboard_workspace_ports::workspace_list_tools::{
     AreaId, AreaListArguments, ChangePosition, ListCursor, ListOrder, PageLimit, PostListArguments,
-    PostScope, PostSearchArguments, SearchQuery, ThreadListArguments,
+    PostScope, PostSearchArguments, ProjectListArguments, SearchQuery, ThreadListArguments,
 };
 use switchboard_workspace_ports::workspace_tools::WorkspaceId;
 
@@ -292,6 +292,64 @@ fn area_list_submits_one_list_of_the_workspace_s_areas_and_words_each_area(case:
             output.text,
             paged(&format!(
                 "Area: Releases\nState: open\nArea ID: {AREA}\nDescription: Release coordination"
+            ))
+        );
+    } else {
+        assert_eq!(output.text, non_success_text(&answer), "{output:?}");
+    }
+}
+
+#[hegel::test(test_cases = 100)]
+fn project_list_submits_one_list_of_the_area_s_projects_and_words_each_project(
+    case: hegel::TestCase,
+) {
+    // Arrange
+    let workspace: WorkspaceId = draw_id(&case, "019f0000-0000-7000-8000");
+    let area_id: AreaId = draw_id(&case, "019f0000-0000-7000-8001");
+    let cursor = draw_cursor(&case);
+    let limit = draw_limit(&case);
+    let project = json!({"kind":"project","item":{"projectId":ITEM,"areaId":area_id,
+        "title":"Release 0.2","description":"Ship it","status":"open","lead":ACTOR}});
+    let answers = read_answers(
+        page_of(project),
+        &workspace,
+        json!({"kind":"workspace","id":workspace}),
+    );
+    let (answer, success, port) = draw_answer(&case, answers);
+    let input = ProjectListArguments {
+        caller_session_id: CALLER.parse().unwrap(),
+        workspace_id: workspace.clone(),
+        area_id: area_id.clone(),
+        cursor,
+        limit,
+    };
+
+    // Act
+    let output = run(link_tools(port.clone()).list_projects(input));
+
+    // Assert
+    assert_eq!(
+        port.submitted(),
+        vec![(
+            admitted_caller(),
+            list_request(
+                workspace,
+                ListQuery::Projects {
+                    area_id: area_id.clone()
+                },
+                cursor,
+                limit
+            )
+        )],
+        "exactly one List of projects, with no write ID"
+    );
+    assert_eq!(output.result, expected_result(answer.clone()));
+    assert_eq!(output.result.succeeded(), success, "{output:?}");
+    if success {
+        assert_eq!(
+            output.text,
+            paged(&format!(
+                "Project: Release 0.2\nStatus: open\nProject ID: {ITEM}\nArea ID: {area_id}\nLead: {ACTOR}\nDescription: Ship it"
             ))
         );
     } else {
