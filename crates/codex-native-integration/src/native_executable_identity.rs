@@ -207,7 +207,9 @@ pub fn executable_identity_sync(
 
 /// Reads the version token from an executable's `--version` output.
 pub async fn executable_version(executable: &Path) -> Result<String, ExecutableIdentityError> {
-    let output = tokio::process::Command::new(executable)
+    let mut command = tokio::process::Command::new(executable);
+    crate::strip_rex_env_tokio(&mut command);
+    let output = command
         .arg("--version")
         .output()
         .await
@@ -222,7 +224,9 @@ pub async fn executable_version(executable: &Path) -> Result<String, ExecutableI
 
 /// Reads the version token synchronously for APIs whose initialization hook is synchronous.
 pub fn executable_version_sync(executable: &Path) -> Result<String, ExecutableIdentityError> {
-    let output = std::process::Command::new(executable)
+    let mut command = std::process::Command::new(executable);
+    crate::strip_rex_env_std(&mut command);
+    let output = command
         .arg("--version")
         .output()
         .map_err(ExecutableIdentityError::VersionCommand)?;

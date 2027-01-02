@@ -14,10 +14,12 @@ use workspace_ids::MachineId;
 use zeroize::Zeroizing;
 
 use crate::{
-    CredentialStore, DeviceAuthorization, DiscoveryAnswer, EnrollmentContext, OrganizationId,
-    PollAnswer, RefreshAnswer, RefreshCredential, RefreshOwner, RefreshSource, RouterClientId,
-    SecretValue, SignInDeployment, SignInFailure, decode_device_authorization, decode_discovery,
-    decode_poll, decode_refresh, decode_start_failure, sign_in_answers::is_transient_status,
+    CredentialStore, DeviceAuthorization, DiscoveryAnswer, EnrollmentContext, InvalidReason,
+    OrganizationId, PollAnswer, RefreshAnswer, RefreshCredential, RefreshOwner, RefreshSource,
+    RouterClientId, SecretValue, SignInDeployment, SignInFailure, decode_device_authorization,
+    decode_discovery, decode_poll, decode_refresh, decode_start_failure,
+    refresh_telemetry::{ExchangeFailure, log_exchange_failure, refusal_kind},
+    sign_in_answers::is_transient_status,
 };
 
 const DEVICE_CODE_PATH: &str = "/api/auth/device/code";
@@ -101,6 +103,67 @@ struct HttpAnswer {
     status: reqwest::StatusCode,
     retry_after: Option<Duration>,
     body: Zeroizing<Vec<u8>>,
+}
+
+/// Why a request brought no answer to decode. reqwest's errors and the body can contain input
+/// bytes, so only this leaves `request`.
+#[derive(Clone, Copy)]
+enum RequestFailure {
+    TimedOut,
+    NotAnswered,
+    Transient {
+        status: reqwest::StatusCode,
+        retry_after: Option<Duration>,
+    },
+    BodyNotRead {
+        status: reqwest::StatusCode,
+    },
+    Oversized {
+        status: reqwest::StatusCode,
+    },
+}
+
+impl RequestFailure {
+    fn answer(self) -> SignInFailure {
+        match self {
+            Self::Transient { retry_after, .. } => SignInFailure::Unavailable { retry_after },
+            Self::TimedOut | Self::NotAnswered | Self::BodyNotRead { .. } => {
+                SignInFailure::Unavailable { retry_after: None }
+            }
+            Self::Oversized { .. } => SignInFailure::Invalid {
+                reason: InvalidReason::OversizedAnswer,
+            },
+        }
+    }
+
+    fn logged(self) -> ExchangeFailure {
+        let (failure_kind, status, retry_after) = match self {
+            Self::TimedOut => ("timeout", None, None),
+            Self::NotAnswered => ("connect_or_transport", None, None),
+            Self::Transient {
+                status,
+                retry_after,
+            } => {
+                let kind = if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+                    "http_429"
+                } else {
+                    "http_5xx"
+                };
+                (kind, Some(status), retry_after)
+            }
+            Self::BodyNotRead { status } => ("body_read_error", Some(status), None),
+            Self::Oversized { status } => (
+                refusal_kind(InvalidReason::OversizedAnswer),
+                Some(status),
+                None,
+            ),
+        };
+        ExchangeFailure {
+            failure_kind,
+            http_status: status.map(|status| status.as_u16()),
+            retry_after,
+        }
+    }
 }
 
 impl SignInClient {
@@ -202,7 +265,8 @@ impl SignInClient {
     pub async fn discover(&self) -> Result<DiscoveryAnswer, SignInFailure> {
         let answer = self
             .request(self.http.get(self.endpoint("/.well-known/fleet-login")))
-            .await?;
+            .await
+            .map_err(RequestFailure::answer)?;
         if answer.status != reqwest::StatusCode::OK {
             return Err(decode_start_failure(
                 answer.status.as_u16(),
@@ -226,7 +290,7 @@ impl SignInClient {
                 .any(|ch| ch.is_control() && !matches!(ch, '\t' | '\n'))
         {
             return Err(SignInFailure::Invalid {
-                reason: crate::InvalidReason::InvalidRequest,
+                reason: InvalidReason::InvalidRequest,
             });
         }
         let form = StartForm {
@@ -238,7 +302,8 @@ impl SignInClient {
         };
         let answer = self
             .request(self.http.post(self.endpoint(DEVICE_CODE_PATH)).form(&form))
-            .await?;
+            .await
+            .map_err(RequestFailure::answer)?;
         if answer.status != reqwest::StatusCode::OK {
             return Err(decode_start_failure(
                 answer.status.as_u16(),
@@ -271,10 +336,12 @@ impl SignInClient {
             .await
         {
             Ok(answer) => decode_poll(answer.status.as_u16(), answer.retry_after, &answer.body),
-            Err(SignInFailure::Unavailable { retry_after }) => {
-                PollAnswer::Unavailable { retry_after }
-            }
-            Err(SignInFailure::Invalid { reason }) => PollAnswer::Invalid { reason },
+            Err(failure) => match failure.answer() {
+                SignInFailure::Unavailable { retry_after } => {
+                    PollAnswer::Unavailable { retry_after }
+                }
+                SignInFailure::Invalid { reason } => PollAnswer::Invalid { reason },
+            },
         }
     }
 
@@ -284,16 +351,17 @@ impl SignInClient {
         url
     }
 
-    async fn request(&self, request: RequestBuilder) -> Result<HttpAnswer, SignInFailure> {
+    async fn request(&self, request: RequestBuilder) -> Result<HttpAnswer, RequestFailure> {
         #[cfg(feature = "test-support")]
         let _observe_settlement = self.loopback_observer.as_deref().map(|observe| {
             observe(LoopbackRequestEvent::Dispatched);
             ObserveLoopbackSettlement(observe)
         });
-        // Only classifications cross this edge. reqwest errors and bodies can contain input bytes.
-        let unavailable = || SignInFailure::Unavailable { retry_after: None };
         timeout(self.clock.as_ref(), SIGN_IN_WAIT, async move {
-            let mut answer = request.send().await.map_err(|_| unavailable())?;
+            let mut answer = request
+                .send()
+                .await
+                .map_err(|_| RequestFailure::NotAnswered)?;
             let status = answer.status();
             let retry_after = answer
                 .headers()
@@ -303,11 +371,11 @@ impl SignInClient {
             // A transient status is classified from its headers alone. Its body
             // (often a proxy's HTML page) is never read, sized or decoded.
             if is_transient_status(status.as_u16()) {
-                return Err(SignInFailure::Unavailable { retry_after });
+                return Err(RequestFailure::Transient {
+                    status,
+                    retry_after,
+                });
             }
-            let oversized = || SignInFailure::Invalid {
-                reason: crate::InvalidReason::OversizedAnswer,
-            };
             if answer
                 .headers()
                 .get(CONTENT_LENGTH)
@@ -315,12 +383,16 @@ impl SignInClient {
                 .and_then(|value| value.parse::<u64>().ok())
                 .is_some_and(|length| length > RESPONSE_BODY_LIMIT as u64)
             {
-                return Err(oversized());
+                return Err(RequestFailure::Oversized { status });
             }
             let mut body = Zeroizing::new(Vec::with_capacity(RESPONSE_BODY_LIMIT));
-            while let Some(chunk) = answer.chunk().await.map_err(|_| unavailable())? {
+            while let Some(chunk) = answer
+                .chunk()
+                .await
+                .map_err(|_| RequestFailure::BodyNotRead { status })?
+            {
                 if chunk.len() > RESPONSE_BODY_LIMIT - body.len() {
-                    return Err(oversized());
+                    return Err(RequestFailure::Oversized { status });
                 }
                 body.extend_from_slice(&chunk);
             }
@@ -331,7 +403,7 @@ impl SignInClient {
             })
         })
         .await
-        .map_err(|_| unavailable())?
+        .map_err(|_| RequestFailure::TimedOut)?
     }
 }
 
@@ -342,26 +414,60 @@ impl RefreshSource for HttpRefreshSource {
             client_id: credential.enrollment_id.to_string(),
             refresh_token: credential.refresh_token.expose_secret(),
         };
-        match self
+        let (answer, failure) = match self
             .0
             .request(self.0.http.post(self.0.endpoint(TOKEN_PATH)).form(&form))
             .await
         {
-            Ok(answer) => decode_refresh(answer.status.as_u16(), answer.retry_after, &answer.body),
-            Err(SignInFailure::Unavailable { retry_after }) => {
-                RefreshAnswer::Unavailable { retry_after }
+            Ok(answer) => {
+                let status = answer.status.as_u16();
+                let decoded = decode_refresh(status, answer.retry_after, &answer.body);
+                let failure =
+                    decoded_failure(credential, &decoded).map(|failure_kind| ExchangeFailure {
+                        failure_kind,
+                        http_status: Some(status),
+                        retry_after: None,
+                    });
+                (decoded, failure)
             }
-            Err(SignInFailure::Invalid {
-                reason: crate::InvalidReason::OversizedAnswer,
-            }) => RefreshAnswer::OversizedReply,
-            Err(SignInFailure::Invalid { reason }) => RefreshAnswer::Refused { reason },
+            Err(failure) => {
+                let answer = match failure.answer() {
+                    SignInFailure::Unavailable { retry_after } => {
+                        RefreshAnswer::Unavailable { retry_after }
+                    }
+                    SignInFailure::Invalid {
+                        reason: InvalidReason::OversizedAnswer,
+                    } => RefreshAnswer::OversizedReply,
+                    SignInFailure::Invalid { reason } => RefreshAnswer::Refused { reason },
+                };
+                (answer, Some(failure.logged()))
+            }
+        };
+        if let Some(failure) = failure {
+            log_exchange_failure(credential.enrollment_id, failure);
         }
+        answer
+    }
+}
+
+/// `None` when the answer is a rotated login for the enrollment that asked. The refresh owner
+/// refuses one for another enrollment.
+fn decoded_failure(asked: &RefreshCredential, answer: &RefreshAnswer) -> Option<&'static str> {
+    match answer {
+        RefreshAnswer::Rotated(grant) if grant.credential.enrollment_id == asked.enrollment_id => {
+            None
+        }
+        RefreshAnswer::Rotated(_) => Some(refusal_kind(InvalidReason::WrongEnrollment)),
+        RefreshAnswer::Refused { reason } => Some(refusal_kind(*reason)),
+        RefreshAnswer::OversizedReply => Some(refusal_kind(InvalidReason::OversizedAnswer)),
+        // `request` answers every transient status itself, before a body is decoded.
+        RefreshAnswer::Unavailable { .. } => Some("http_5xx"),
     }
 }
 
 fn malformed_answer() -> SignInFailure {
     SignInFailure::Invalid {
-        reason: crate::InvalidReason::MalformedAnswer,
+        reason: InvalidReason::MalformedAnswer,
     }
 }
 

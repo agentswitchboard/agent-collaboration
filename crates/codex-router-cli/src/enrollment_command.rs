@@ -211,7 +211,9 @@ fn describe_ending(failure: EnrollmentFailure) -> &'static str {
         }
         EnrollmentFailure::Store(
             CredentialStoreError::Read
+            | CredentialStoreError::Decode
             | CredentialStoreError::Replace
+            | CredentialStoreError::Encode
             | CredentialStoreError::Remove
             | CredentialStoreError::CleanupTimedOut
             | CredentialStoreError::OutcomeNotKnown,

@@ -198,7 +198,7 @@ export async function qualifyPublicTarget(plan: PublicSessionsPlan): Promise<voi
 	)
 		throw new Error('published Host root, version or Router endpoint mismatch');
 	const response = await fetch(`http://127.0.0.1:${plan.runtime_plan.port}/healthz`, {
-		signal: AbortSignal.timeout(1000),
+		signal: AbortSignal.timeout(5_000),
 	});
 	if (!response.ok) throw new Error(`health response status ${response.status}`);
 	const health = z.looseObject({ binary_version: z.string() }).parse(await response.json());

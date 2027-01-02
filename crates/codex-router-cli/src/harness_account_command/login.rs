@@ -22,6 +22,7 @@ fn apply_login_environment(command: &mut Command, spec: &codex_account_adapter::
         .env_remove("OPENAI_API_KEY")
         .env_remove("OPENAI_BASE_URL")
         .env_remove("CODEX_API_KEY");
+    codex_native_integration::strip_rex_env_tokio(command);
 }
 
 impl Accounts {

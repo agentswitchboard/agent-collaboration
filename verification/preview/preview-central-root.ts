@@ -3,7 +3,11 @@ import { userInfo } from "node:os";
 import { join, resolve, sep } from "node:path";
 import { z } from "zod";
 import { readJson } from "../release/release-schemas.ts";
-import { requireOutsideRepositories, requireSeparatePlace } from "./preview-accounts.ts";
+import {
+  requireDurablePlace,
+  requireOutsideRepositories,
+  requireSeparatePlace,
+} from "./preview-accounts.ts";
 import { port } from "./preview-schemas.ts";
 
 export const warmMetadata = z.strictObject({
@@ -20,8 +24,16 @@ const sentinel = "preview-central-root-v1";
 const lock = "preview-central.lock";
 
 function centralPlace(requested: string): string {
-  const root = requireSeparatePlace(resolve(requested));
+  const place = resolve(requested);
+  let root: string;
+  try {
+    root = requireSeparatePlace(place);
+  } catch (error) {
+    requireDurablePlace(place);
+    throw error;
+  }
   requireOutsideRepositories(root);
+  requireDurablePlace(root);
   if (root.length > 48) throw new Error("Central root exceeds 48 characters");
   return root;
 }

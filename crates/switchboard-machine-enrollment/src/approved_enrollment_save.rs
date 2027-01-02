@@ -156,6 +156,8 @@ impl<'read> StateMachine for ApprovedEnrollmentSaveMachine<'read> {
                 },
                 Err(
                     error @ (CredentialStoreError::Read
+                    | CredentialStoreError::Decode
+                    | CredentialStoreError::Encode
                     | CredentialStoreError::Replace
                     | CredentialStoreError::EnrollmentScopeMismatch
                     | CredentialStoreError::Remove

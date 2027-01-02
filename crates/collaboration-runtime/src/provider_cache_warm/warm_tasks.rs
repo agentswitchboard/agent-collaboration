@@ -2,8 +2,8 @@
 use super::{
     Arc, CacheWarmEffect, CacheWarmEvent, CacheWarmMachine, CancellationToken, ClockInstant,
     InputId, InvalidatedScopes, Ordering, PolicyWarmCadence, SessionId, SessionRef,
-    SessionWarmCell, SettingValueId, WarmFireDecision, WarmInner, WarmModelFence, WarmPolicyLookup,
-    WarmRun, WarmScheduleDecision, WarmTimerKind, lock, machine_instant,
+    SessionWarmCell, SettingValueId, WarmFireDecision, WarmInner, WarmInstant, WarmModelFence,
+    WarmPolicyLookup, WarmRun, WarmScheduleDecision, WarmTimerKind, lock, warm_instant,
 };
 
 struct ManagedWarmTimer {
@@ -208,7 +208,7 @@ impl WarmInner {
                     None
                 };
                 drop(state);
-                let now = machine_instant(self.clock.as_ref());
+                let now = warm_instant(self.clock.as_ref());
                 let (decision, follow_up) = cell.managed.apply_resolved_policy(epoch, now, cadence);
                 match decision {
                     WarmScheduleDecision::IgnoreStale => {}
@@ -278,7 +278,7 @@ impl WarmInner {
         cell: &mut SessionWarmCell,
         session_id: &str,
         epoch: u64,
-        now: provider_session_machines::MonotonicInstant,
+        now: WarmInstant,
     ) {
         let (schedule, _) = cell.managed.apply_resolved_policy(epoch, now, None);
         if let WarmScheduleDecision::Arm { at, kind, epoch } = schedule
@@ -362,7 +362,7 @@ impl WarmInner {
             }
             cell.timer = None;
             drop(state);
-            let now = machine_instant(self.clock.as_ref());
+            let now = warm_instant(self.clock.as_ref());
             match kind {
                 WarmTimerKind::FireWarm => {
                     match cell
@@ -458,7 +458,7 @@ impl WarmInner {
             cell.timer = None;
             let event = CacheWarmEvent::TimerFired {
                 input: InputId::generate(),
-                at: machine_instant(self.clock.as_ref()),
+                at: warm_instant(self.clock.as_ref()),
                 cadence,
             };
             self.apply_standalone(&mut cell, &session_id, event)

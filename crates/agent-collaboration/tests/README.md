@@ -1,5 +1,7 @@
 # Agent collaboration tests
 
+On macOS, `integration/debug_signing/mod.rs` checks debug executable identities before version output and the GitHub Actions exception.
+
 Run the package with nextest:
 
 ```sh

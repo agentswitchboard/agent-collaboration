@@ -72,7 +72,8 @@ pub(super) enum TerminalAnswer {
     MalformedGrant,
     /// A 200 whose body exceeds the Mac's 64 KiB answer cap.
     OversizedGrant,
-    NotImplemented,
+    /// A 403 whose body claims a transient refusal: the status decides.
+    Forbidden,
 }
 
 const OVERSIZED_BYTES: usize = 70 * 1024;
@@ -97,7 +98,7 @@ impl TerminalAnswer {
             Self::InvalidClient => (400, r#"{"error":"invalid_client"}"#.to_owned()),
             Self::MalformedGrant => (200, "<html>not a token grant</html>".to_owned()),
             Self::OversizedGrant => (200, " ".repeat(OVERSIZED_BYTES)),
-            Self::NotImplemented => (501, r#"{"error":"temporarily_unavailable"}"#.to_owned()),
+            Self::Forbidden => (403, r#"{"error":"temporarily_unavailable"}"#.to_owned()),
         }
     }
 }
@@ -462,6 +463,7 @@ async fn write_answer(socket: &mut TcpStream, status: u16, retry_after: Option<u
     let reason = match status {
         200 => "OK",
         400 => "Bad Request",
+        403 => "Forbidden",
         429 => "Too Many Requests",
         500 => "Internal Server Error",
         501 => "Not Implemented",

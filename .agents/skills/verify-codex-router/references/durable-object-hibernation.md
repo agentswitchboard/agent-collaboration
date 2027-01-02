@@ -1,5 +1,7 @@
 # Durable Object hibernation
 
+On macOS, run `scripts/cargo_debug_signing_runner.sh --sign-only <path>...` after each build, before recording hashes or launching debug executables directly.
+
 Use this lasting journey for the central link's local workerd forced-eviction boundary. The driver is `verification/observations/central/durable-object-hibernation.ts`; its `--help` describes inputs, evidence and limits. Its real workerd stand-ins qualify the observer. **The C2 product journey remains draft:** neither a fixture pass nor the old SDK session fixtures establish that CentralObject uses the new link correctly.
 
 The adopted outcome is Lead's C disposition of 2026-11-15: fixed text `ping` / `pong` handled by platform auto-response; Router alone schedules liveness; a hibernating socket survives eviction; the next real frame reconstructs the object and restores connection identity. Re-read live enrollment on connect, renewal and after wake. Attachments carry identity, never perpetual authorization. Lead's verification-maintenance commission requires the non-hibernating control to fail first. The governing workspace-storage design and current owner decisions remain the source for the C2 semantic request and authorization result.

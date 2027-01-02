@@ -560,9 +560,17 @@ pub struct SessionLogDurableCut {
 mod session_log_group;
 
 /// Preserve the start of file trouble and the recovery wake across publication.
-struct CompletedForce {
+struct CompletedForce<'writer> {
+    active: Option<&'writer SessionLogWriter>,
     started: ClockInstant,
-    stalled: bool,
+}
+
+impl Drop for CompletedForce<'_> {
+    fn drop(&mut self) {
+        if let Some(writer) = self.active.take() {
+            writer.health_state().force_finished();
+        }
+    }
 }
 
 impl SessionLogWriter {
@@ -570,14 +578,18 @@ impl SessionLogWriter {
     /// any answer is sent: a caller woken by its answer never reads its own work as waiting.
     fn record_health(
         &self,
-        force: CompletedForce,
+        mut force: CompletedForce<'_>,
         trouble: Option<RecordingBehindReason>,
         group: &[WriterRequest],
         outcomes: &[Option<SessionLogMemberOutcome>],
     ) {
         let mut health = self.health_state();
-        let was_blocked = health.store_trouble().is_some() || force.stalled;
+        let was_blocked =
+            health.store_trouble().is_some() || health.force_is_stalled(self.clock.monotonic_now());
         let cause = health.record_force_outcome(force.started, trouble);
+        // Admission must see either the stalled force or its published failure.
+        health.force_finished();
+        force.active = None;
         for (index, request) in group.iter().enumerate() {
             let unresolved = outcomes.get(index).is_none_or(Option::is_none);
             for queued_at in std::iter::once(request.queued_at())

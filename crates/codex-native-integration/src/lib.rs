@@ -7,7 +7,7 @@ pub use codex_project_trust::{
 };
 mod stored_thread_catalog;
 mod stored_thread_query;
-pub use stored_thread_catalog::StoredThreadCatalog;
+pub use stored_thread_catalog::{StoredThreadCatalog, StoredThreadResumeRecord};
 pub use stored_thread_query::path_sql_values;
 pub use stored_thread_query::{
     StoredThreadCursor, StoredThreadProvider, StoredThreadQuery, StoredThreadRoot,
@@ -20,6 +20,7 @@ mod native_session_launch;
 mod native_state_paths;
 mod remote_control_observation;
 mod remote_resume_permission_keys;
+mod rex_env;
 mod router_approvals_reviewer;
 mod router_profile_projection;
 mod router_tool_locations;
@@ -43,6 +44,7 @@ pub use native_executable_identity::{RecordedExecutableIdentity, RecordedExecuta
 pub use native_protocol_observation::AppServerObservation;
 pub use native_protocol_observation::CodexProtocolError;
 pub use native_protocol_observation::observe_app_server;
+pub use native_protocol_observation::observe_app_server_on_clock;
 pub use native_session_launch::CallerOverrides;
 pub use native_session_launch::NativeWorkingDirectoryMetadata;
 pub use native_session_launch::ResumeModelChoice;
@@ -55,6 +57,7 @@ pub use remote_control_observation::RemoteControlObservation;
 pub use remote_resume_permission_keys::{
     REMOTE_RESUME_PERMISSION_KEYS, profile_remote_resume_permission_keys,
 };
+pub use rex_env::{is_rex_env_key, strip_rex_env_std, strip_rex_env_tokio};
 pub use router_approvals_reviewer::{
     ROUTER_APPROVALS_REVIEWER, is_auto_approvals_reviewer, set_router_approvals_reviewer,
 };

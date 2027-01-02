@@ -23,6 +23,7 @@ export function step(body: string, marker: string): string {
 const empty = {
   PLAN_RESULT: "success",
   GITHUB_EVENT_NAME: "pull_request",
+  BASE_SHA: "",
   MODE: "docs",
   RUN_TS: "false",
   RUN_RUST: "false",
