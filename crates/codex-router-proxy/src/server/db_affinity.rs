@@ -129,14 +129,29 @@ impl AsyncProviderErrorObserver for AsyncSqliteProviderErrorObserver {
             clock,
         }) = &self.releases
         {
-            crate::session_account_affinity_cache::release_rejected_openai_pins(
-                cache,
-                &self.writable_state_store,
-                tasks,
-                account,
-                clock(),
+            tasks.spawn(
+                crate::session_account_affinity_cache::release_rejected_openai_pins(
+                    cache,
+                    &self.writable_state_store,
+                    account,
+                    clock(),
+                ),
             );
         }
+    }
+    fn release_rejected_pins_now<'a>(
+        &'a self,
+        account: &'a codex_router_core::ids::AccountId,
+    ) -> BoxFuture<'a, ()> {
+        let Some(PinReleases { cache, clock, .. }) = &self.releases else {
+            return Box::pin(std::future::ready(()));
+        };
+        crate::session_account_affinity_cache::release_rejected_openai_pins(
+            cache,
+            &self.writable_state_store,
+            account,
+            clock(),
+        )
     }
     fn mark_runtime_account_quota_exhausted(
         &self,

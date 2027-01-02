@@ -480,3 +480,53 @@ async fn already_ended_turn_needs_no_callback_to_release_the_queue() {
     );
     rig.close().await;
 }
+
+#[tokio::test]
+async fn lag_recheck_waits_for_the_watched_turn_then_switches_and_releases() {
+    let rig = Rig::open(Scenario::Proxy).await;
+    let key = &rig.provider.key;
+    let mut changes = rig
+        .service
+        .core
+        .writer
+        .subscribe_live(key)
+        .expect("live subscription")
+        .changes;
+    assert!(matches!(
+        rig.pick(10, "beta", Timing::AtTurnEnd).await,
+        Outcome::Accepted {
+            phase: AccountSwitchPhase::PendingAtTurnEnd,
+            ..
+        }
+    ));
+    rig.queue(21).await;
+    rig.service.recheck_pending_switch_after_lag(key).await;
+    assert!(matches!(
+        rig.provider.store.lock().await.state,
+        State::PendingAtTurnEnd(_)
+    ));
+    assert!(rig.provider.starts.lock().await.is_empty());
+    {
+        let mut live = rig.provider.live.lock().await;
+        live.turn = AgentTurn::Idle;
+        live.last_ended = Some((original(), TurnEnding::Finished));
+    }
+    // Overflow a single-entry subscription with real non-terminal log entries.
+    // The watcher must recover from Lagged without seeing any TurnEnded record.
+    let (tx, mut rx) = tokio::sync::broadcast::channel(1);
+    tx.send(changes.recv().await.expect("switch event"))
+        .expect("receiver");
+    tx.send(changes.recv().await.expect("queue event"))
+        .expect("receiver");
+    drop(tx);
+    rig.service.observe_turn_ends(key, &mut rx, &rig.stop).await;
+    assert!(matches!(
+        rig.pick(10, "beta", Timing::AtTurnEnd).await,
+        Outcome::Switched { .. }
+    ));
+    assert_eq!(
+        *rig.provider.starts.lock().await,
+        [(request(21).to_string(), "beta".into())]
+    );
+    rig.close().await;
+}

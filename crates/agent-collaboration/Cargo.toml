@@ -37,6 +37,7 @@ reqwest = { workspace = true, features = ["json"] }
 router-clock.workspace = true
 rmcp = { workspace = true, features = ["client"] }
 rustls.workspace = true
+switchboard-local-peer-auth.workspace = true
 switchboard-outbound-tls.workspace = true
 url.workspace = true
 serde.workspace = true

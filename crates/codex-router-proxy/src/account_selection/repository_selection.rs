@@ -413,17 +413,31 @@ where
                         let released = codex_router_state::session_account_affinity::SessionAccountAffinity::with_pin_state(
                             provider, id, None, next, now_unix_seconds,
                         );
-                        if !state_store_result_on_failure(
+                        let released = if state_store_result_on_failure(
                             self.claude_affinity_writer
                                 .compare_and_set_session_account_affinity(&pin, &released, 0)
                                 .await,
                             SelectionDiagnosticStage::SessionAffinity,
                             route_band,
                         )? {
-                            return Err(HttpProxyError::Selection {
+                            released
+                        } else {
+                            // The rejection observer can win this same release. Never overwrite a later pick.
+                            state_store_result_on_failure(
+                                self.state_repository
+                                    .load_session_account_affinity(provider, id)
+                                    .await,
+                                SelectionDiagnosticStage::SessionAffinity,
+                                route_band,
+                            )?
+                            .filter(|row| {
+                                row.account_id().is_none()
+                                    && row.manual_pin_set_at_unix_seconds().is_none()
+                            })
+                            .ok_or(HttpProxyError::Selection {
                                 reason: QuotaAwareAccountSelectorError::StateUnavailable,
-                            });
-                        }
+                            })?
+                        };
                         (pin, _) = session_affinity_publication_result_on_failure(
                             crate::session_account_affinity_cache::reconcile_pin(
                                 &self.session_affinity_cache,

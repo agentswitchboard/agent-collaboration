@@ -594,3 +594,57 @@ fn selector_with_runtime_state<'a>(
 fn responses_request() -> crate::http_sse::HttpProxyRequest {
     crate::http_sse::HttpProxyRequest::new(crate::routes::Method::Post, "/v1/responses")
 }
+
+#[tokio::test]
+async fn manual_pin_released_by_concurrent_quota_observer_fails_over() {
+    use codex_router_state::session_account_affinity::SessionAccountAffinity;
+    let (_dir, store) = open_local_migrated_store().await;
+    let primary = seed_eligible_account(&store, "primary").await;
+    let fallback = seed_eligible_account(&store, "fallback").await;
+    let picked = store
+        .force_rebind_session_account_affinity(Provider::Openai, "manual", &primary, 1000)
+        .await
+        .expect("write")
+        .expect("pin");
+    let repo = SlowSelectionProjectionRepository::new_with_accounts(vec![
+        primary.clone(),
+        fallback.clone(),
+    ]);
+    let released = SessionAccountAffinity::with_pin_state(
+        Provider::Openai,
+        "manual",
+        None,
+        picked.pin_version() + 1,
+        1000,
+    );
+    repo.persisted_affinities.lock().expect("pins").push(picked);
+    repo.release_contention_pins
+        .lock()
+        .expect("race")
+        .push_back(released);
+    let runtime = default_runtime_state();
+    let exhaustion = runtime.runtime_exhaustions.clone();
+    let selector = AsyncRepositoryBackedAccountSelector::new_with_runtime_dependencies(
+        &repo,
+        runtime,
+        DEFAULT_ACCOUNT_HOLD_COOLDOWN_SECONDS,
+        Arc::new(|| 1000),
+    );
+    let request =
+        responses_request().with_header(crate::headers::Header::new("session-id", "manual"));
+    let select = async || {
+        selector
+            .select_upstream_account(&request, TokenGeneration::new(1), None)
+            .await
+            .expect("selection")
+            .account_id()
+            .clone()
+    };
+    assert_eq!(select().await, primary);
+    mark_runtime_quota_exhausted(&exhaustion, RouteBand::Responses, primary, 1000).expect("429");
+    assert_eq!(select().await, fallback);
+    assert_eq!(
+        repo.release_compare_and_set_count.load(Ordering::Relaxed),
+        1
+    );
+}

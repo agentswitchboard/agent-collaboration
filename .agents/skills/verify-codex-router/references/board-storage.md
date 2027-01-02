@@ -1,5 +1,7 @@
 # Board records, replication and holder changes
 
+On macOS, run `scripts/cargo_debug_signing_runner.sh --sign-only <path>...` after each build, before recording hashes or launching debug executables directly.
+
 For central-storage-reset D1 project isolation, use [D1 central mail](d1-central-mail.md). A consumed one-shot CopyFull fault does not prove P1 remains unavailable while mail and P2 complete.
 
 ## Current entry

@@ -127,6 +127,8 @@ async fn terminal_delivery_blocks_next_create_until_turn_state_commits() {
     )
     .expect("fixture affinity secret");
     let affinity_owner_context = WebSocketAffinityOwnerContext {
+        session_id: None,
+        manual_pin_active: false,
         affinity_secret,
         account_id,
         credential_generation: 1,
@@ -258,6 +260,8 @@ async fn hard_floor_closes_old_upstream_while_terminal_delivery_holds_turn_gate(
     )
     .expect("fixture affinity secret");
     let affinity_owner_context = WebSocketAffinityOwnerContext {
+        session_id: None,
+        manual_pin_active: false,
         affinity_secret,
         account_id: account_id.clone(),
         credential_generation: 1,

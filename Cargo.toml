@@ -145,108 +145,108 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.294"
+version = "0.1.296"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 publish = false
 
 [workspace.dependencies]
-grok-account-adapter = { path = "crates/grok-account-adapter", version = "0.1.280" }
-cursor-account-adapter = { path = "crates/cursor-account-adapter", version = "0.1.280" }
-codex-account-adapter = { path = "crates/codex-account-adapter", version = "0.1.280" }
-claude-account-adapter = { path = "crates/claude-account-adapter", version = "0.1.280" }
-antigravity-account-adapter = { path = "crates/antigravity-account-adapter", version = "0.1.280" }
-switchboard-account-contracts = { path = "crates/switchboard-account-contracts", version = "0.1.280" }
-switchboard-account-machines = { path = "crates/switchboard-account-machines", version = "0.1.280" }
-switchboard-credential-custody = { path = "crates/switchboard-credential-custody", version = "0.1.280" }
-switchboard-account-store = { path = "crates/switchboard-account-store", version = "0.1.280" }
-switchboard-account-controller = { path = "crates/switchboard-account-controller", version = "0.1.280" }
-approval-request-protocol = { path = "crates/approval-request-protocol", version = "0.1.158" }
-switchboard-approval-holder = { path = "crates/switchboard-approval-holder", version = "0.1.158" }
-switchboard-approval-custody = { path = "crates/switchboard-approval-custody", version = "0.1.179" }
-switchboard-run-gate = { path = "crates/switchboard-run-gate", version = "0.1.158" }
-switchboard-approval-ports = { path = "crates/switchboard-approval-ports", version = "0.1.158" }
-switchboard-message-system = { path = "crates/switchboard-message-system", version = "0.1.158" }
-switchboard-harness-shared-mechanics = { path = "crates/switchboard-harness-shared-mechanics", version = "0.1.158" }
-switchboard-harness-setup = { path = "crates/switchboard-harness-setup", version = "0.1.280" }
-switchboard-harness-baseline = { path = "crates/switchboard-harness-baseline", version = "0.1.280" }
-switchboard-harness-controller = { path = "crates/switchboard-harness-controller", version = "0.1.280" }
-switchboard-harness-contracts = { path = "crates/switchboard-harness-contracts", version = "0.1.158" }
-central-link-protocol = { path = "crates/central-link-protocol", version = "0.1.153" }
-central-tool-port = { path = "crates/central-tool-port", version = "0.1.169" }
-switchboard-coordination-ports = { path = "crates/switchboard-coordination-ports", version = "0.1.169" }
-switchboard-workspace-ports = { path = "crates/switchboard-workspace-ports", version = "0.1.169" }
-central-link-call-composition = { path = "crates/central-link-call-composition", version = "0.1.158" }
-central-person-link = { path = "crates/central-person-link", version = "0.1.158" }
-central-person-link-client = { path = "crates/central-person-link-client", version = "0.1.158" }
-central-link-client = { path = "crates/central-link-client", version = "0.1.158" }
-switchboard-central-link = { path = "crates/switchboard-central-link", version = "0.1.158" }
-switchboard-link-lease = { path = "crates/switchboard-link-lease", version = "0.1.158" }
-collaboration-central-tokio = { path = "crates/collaboration-central-tokio", version = "0.1.158" }
-collaboration-central-conformance = { path = "crates/collaboration-central-conformance", version = "0.1.158" }
-workspace-ids = { path = "crates/workspace-ids", version = "0.1.149" }
-workspace-capability-ticket = { path = "crates/workspace-capability-ticket", version = "0.1.194" }
-interactive-session-token-file = { path = "crates/interactive-session-token-file", version = "0.1.181" }
-workspace-model = { path = "crates/workspace-model", version = "0.1.149" }
-central-storage = { path = "crates/central-storage", version = "0.1.149" }
-central-engine-model = { path = "crates/central-engine-model", version = "0.1.153" }
-state-machine-core = { path = "crates/state-machine-core", version = "0.1.154" }
-provider-session-machines = { path = "crates/provider-session-machines", version = "0.1.157" }
-fleet-runtime-ports = { path = "crates/fleet-runtime-ports", version = "0.1.156" }
-fleet-runtime-test-support = { path = "crates/fleet-runtime-test-support", version = "0.1.156" }
-fleet-contracts = { path = "crates/fleet-contracts", version = "0.1.156" }
-fleet-rpc = { path = "crates/fleet-rpc", version = "0.1.157" }
-fleet-signin = { path = "crates/fleet-signin", version = "0.1.157" }
-fleet-machine-login = { path = "crates/fleet-machine-login", version = "0.1.158" }
-fleet-actor-identity = { path = "crates/fleet-actor-identity", version = "0.1.158" }
-fleet-workspace-service = { path = "crates/fleet-workspace-service", version = "0.1.157" }
-fleet-request-log = { path = "crates/fleet-request-log", version = "0.1.156" }
-fleet-runtime = { path = "crates/fleet-runtime", version = "0.1.156" }
-fleet-engine = { path = "crates/fleet-engine", version = "0.1.156" }
-fleet-lent-transaction = { path = "crates/fleet-lent-transaction", version = "0.1.157" }
-fleet-mail = { path = "crates/fleet-mail", version = "0.1.156" }
-fleet-approvals = { path = "crates/fleet-approvals", version = "0.1.158" }
-fleet-notices = { path = "crates/fleet-notices", version = "0.1.156" }
-fleet-wakes = { path = "crates/fleet-wakes", version = "0.1.156" }
-fleet-schedules = { path = "crates/fleet-schedules", version = "0.1.156" }
-fleet-timer-policy = { path = "crates/fleet-timer-policy", version = "0.1.156" }
-central-engine-test-support = { path = "crates/central-engine-test-support", version = "0.1.156" }
-reach-test-support = { path = "crates/reach-test-support", version = "0.1.234" }
-log-capture-test-support = { path = "crates/log-capture-test-support", version = "0.1.285" }
-fleet-workspace-access = { path = "crates/fleet-workspace-access", version = "0.1.156" }
-fleet-workspace-directory = { path = "crates/fleet-workspace-directory", version = "0.1.156" }
-fleet-storage-schema = { path = "crates/fleet-storage-schema", version = "0.1.156" }
-fleet-store-sqlx = { path = "crates/fleet-store-sqlx", version = "0.1.156" }
-router-clock = { path = "crates/router-clock", version = "0.1.136" }
-switchboard-credentials-store = { path = "crates/switchboard-credentials-store", version = "0.1.179" }
-switchboard-machine-core-store = { path = "crates/switchboard-machine-core-store", version = "0.1.158" }
-switchboard-rex-delivery = { path = "crates/switchboard-rex-delivery", version = "0.1.280" }
-switchboard-message-custody = { path = "crates/switchboard-message-custody", version = "0.1.158" }
-switchboard-session-events = { path = "crates/switchboard-session-events", version = "0.1.158" }
-switchboard-session-log = { path = "crates/switchboard-session-log", version = "0.1.181" }
-switchboard-session-payloads = { path = "crates/switchboard-session-payloads", version = "0.1.181" }
-switchboard-session-account-switch = { path = "crates/switchboard-session-account-switch", version = "0.1.294" }
-switchboard-session-calls = { path = "crates/switchboard-session-calls", version = "0.1.192" }
-switchboard-session-ports = { path = "crates/switchboard-session-ports", version = "0.1.192" }
-switchboard-session-read-service = { path = "crates/switchboard-session-read-service", version = "0.1.201" }
-switchboard-session-command-service = { path = "crates/switchboard-session-command-service", version = "0.1.203" }
-switchboard-ticket-authority = { path = "crates/switchboard-ticket-authority", version = "0.1.201" }
-switchboard-local-peer-auth = { path = "crates/switchboard-local-peer-auth", version = "0.1.233" }
-switchboard-router-broker = { path = "crates/switchboard-router-broker", version = "0.1.233" }
-switchboard-session-read-version = { path = "crates/switchboard-session-read-version", version = "0.1.181" }
-switchboard-session-store-contracts = { path = "crates/switchboard-session-store-contracts", version = "0.1.252" }
-switchboard-session-store = { path = "crates/switchboard-session-store", version = "0.1.158" }
-switchboard-session-registration = { path = "crates/switchboard-session-registration", version = "0.1.179" }
+grok-account-adapter = { path = "crates/grok-account-adapter", version = "0.1.296" }
+cursor-account-adapter = { path = "crates/cursor-account-adapter", version = "0.1.296" }
+codex-account-adapter = { path = "crates/codex-account-adapter", version = "0.1.296" }
+claude-account-adapter = { path = "crates/claude-account-adapter", version = "0.1.296" }
+antigravity-account-adapter = { path = "crates/antigravity-account-adapter", version = "0.1.296" }
+switchboard-account-contracts = { path = "crates/switchboard-account-contracts", version = "0.1.296" }
+switchboard-account-machines = { path = "crates/switchboard-account-machines", version = "0.1.296" }
+switchboard-credential-custody = { path = "crates/switchboard-credential-custody", version = "0.1.296" }
+switchboard-account-store = { path = "crates/switchboard-account-store", version = "0.1.296" }
+switchboard-account-controller = { path = "crates/switchboard-account-controller", version = "0.1.296" }
+approval-request-protocol = { path = "crates/approval-request-protocol", version = "0.1.296" }
+switchboard-approval-holder = { path = "crates/switchboard-approval-holder", version = "0.1.296" }
+switchboard-approval-custody = { path = "crates/switchboard-approval-custody", version = "0.1.296" }
+switchboard-run-gate = { path = "crates/switchboard-run-gate", version = "0.1.296" }
+switchboard-approval-ports = { path = "crates/switchboard-approval-ports", version = "0.1.296" }
+switchboard-message-system = { path = "crates/switchboard-message-system", version = "0.1.296" }
+switchboard-harness-shared-mechanics = { path = "crates/switchboard-harness-shared-mechanics", version = "0.1.296" }
+switchboard-harness-setup = { path = "crates/switchboard-harness-setup", version = "0.1.296" }
+switchboard-harness-baseline = { path = "crates/switchboard-harness-baseline", version = "0.1.296" }
+switchboard-harness-controller = { path = "crates/switchboard-harness-controller", version = "0.1.296" }
+switchboard-harness-contracts = { path = "crates/switchboard-harness-contracts", version = "0.1.296" }
+central-link-protocol = { path = "crates/central-link-protocol", version = "0.1.296" }
+central-tool-port = { path = "crates/central-tool-port", version = "0.1.296" }
+switchboard-coordination-ports = { path = "crates/switchboard-coordination-ports", version = "0.1.296" }
+switchboard-workspace-ports = { path = "crates/switchboard-workspace-ports", version = "0.1.296" }
+central-link-call-composition = { path = "crates/central-link-call-composition", version = "0.1.296" }
+central-person-link = { path = "crates/central-person-link", version = "0.1.296" }
+central-person-link-client = { path = "crates/central-person-link-client", version = "0.1.296" }
+central-link-client = { path = "crates/central-link-client", version = "0.1.296" }
+switchboard-central-link = { path = "crates/switchboard-central-link", version = "0.1.296" }
+switchboard-link-lease = { path = "crates/switchboard-link-lease", version = "0.1.296" }
+collaboration-central-tokio = { path = "crates/collaboration-central-tokio", version = "0.1.296" }
+collaboration-central-conformance = { path = "crates/collaboration-central-conformance", version = "0.1.296" }
+workspace-ids = { path = "crates/workspace-ids", version = "0.1.296" }
+workspace-capability-ticket = { path = "crates/workspace-capability-ticket", version = "0.1.296" }
+interactive-session-token-file = { path = "crates/interactive-session-token-file", version = "0.1.296" }
+workspace-model = { path = "crates/workspace-model", version = "0.1.296" }
+central-storage = { path = "crates/central-storage", version = "0.1.296" }
+central-engine-model = { path = "crates/central-engine-model", version = "0.1.296" }
+state-machine-core = { path = "crates/state-machine-core", version = "0.1.296" }
+provider-session-machines = { path = "crates/provider-session-machines", version = "0.1.296" }
+fleet-runtime-ports = { path = "crates/fleet-runtime-ports", version = "0.1.296" }
+fleet-runtime-test-support = { path = "crates/fleet-runtime-test-support", version = "0.1.296" }
+fleet-contracts = { path = "crates/fleet-contracts", version = "0.1.296" }
+fleet-rpc = { path = "crates/fleet-rpc", version = "0.1.296" }
+fleet-signin = { path = "crates/fleet-signin", version = "0.1.296" }
+fleet-machine-login = { path = "crates/fleet-machine-login", version = "0.1.296" }
+fleet-actor-identity = { path = "crates/fleet-actor-identity", version = "0.1.296" }
+fleet-workspace-service = { path = "crates/fleet-workspace-service", version = "0.1.296" }
+fleet-request-log = { path = "crates/fleet-request-log", version = "0.1.296" }
+fleet-runtime = { path = "crates/fleet-runtime", version = "0.1.296" }
+fleet-engine = { path = "crates/fleet-engine", version = "0.1.296" }
+fleet-lent-transaction = { path = "crates/fleet-lent-transaction", version = "0.1.296" }
+fleet-mail = { path = "crates/fleet-mail", version = "0.1.296" }
+fleet-approvals = { path = "crates/fleet-approvals", version = "0.1.296" }
+fleet-notices = { path = "crates/fleet-notices", version = "0.1.296" }
+fleet-wakes = { path = "crates/fleet-wakes", version = "0.1.296" }
+fleet-schedules = { path = "crates/fleet-schedules", version = "0.1.296" }
+fleet-timer-policy = { path = "crates/fleet-timer-policy", version = "0.1.296" }
+central-engine-test-support = { path = "crates/central-engine-test-support", version = "0.1.296" }
+reach-test-support = { path = "crates/reach-test-support", version = "0.1.296" }
+log-capture-test-support = { path = "crates/log-capture-test-support", version = "0.1.296" }
+fleet-workspace-access = { path = "crates/fleet-workspace-access", version = "0.1.296" }
+fleet-workspace-directory = { path = "crates/fleet-workspace-directory", version = "0.1.296" }
+fleet-storage-schema = { path = "crates/fleet-storage-schema", version = "0.1.296" }
+fleet-store-sqlx = { path = "crates/fleet-store-sqlx", version = "0.1.296" }
+router-clock = { path = "crates/router-clock", version = "0.1.296" }
+switchboard-credentials-store = { path = "crates/switchboard-credentials-store", version = "0.1.296" }
+switchboard-machine-core-store = { path = "crates/switchboard-machine-core-store", version = "0.1.296" }
+switchboard-rex-delivery = { path = "crates/switchboard-rex-delivery", version = "0.1.296" }
+switchboard-message-custody = { path = "crates/switchboard-message-custody", version = "0.1.296" }
+switchboard-session-events = { path = "crates/switchboard-session-events", version = "0.1.296" }
+switchboard-session-log = { path = "crates/switchboard-session-log", version = "0.1.296" }
+switchboard-session-payloads = { path = "crates/switchboard-session-payloads", version = "0.1.296" }
+switchboard-session-account-switch = { path = "crates/switchboard-session-account-switch", version = "0.1.296" }
+switchboard-session-calls = { path = "crates/switchboard-session-calls", version = "0.1.296" }
+switchboard-session-ports = { path = "crates/switchboard-session-ports", version = "0.1.296" }
+switchboard-session-read-service = { path = "crates/switchboard-session-read-service", version = "0.1.296" }
+switchboard-session-command-service = { path = "crates/switchboard-session-command-service", version = "0.1.296" }
+switchboard-ticket-authority = { path = "crates/switchboard-ticket-authority", version = "0.1.296" }
+switchboard-local-peer-auth = { path = "crates/switchboard-local-peer-auth", version = "0.1.296" }
+switchboard-router-broker = { path = "crates/switchboard-router-broker", version = "0.1.296" }
+switchboard-session-read-version = { path = "crates/switchboard-session-read-version", version = "0.1.296" }
+switchboard-session-store-contracts = { path = "crates/switchboard-session-store-contracts", version = "0.1.296" }
+switchboard-session-store = { path = "crates/switchboard-session-store", version = "0.1.296" }
+switchboard-session-registration = { path = "crates/switchboard-session-registration", version = "0.1.296" }
 # The one installer of each native process's rustls provider (pq-cryptography/DEL-03).
-switchboard-outbound-tls = { path = "crates/switchboard-outbound-tls", version = "0.1.194" }
-switchboard-agent-skill = { path = "crates/switchboard-agent-skill", version = "0.1.280" }
-outbound-tls-peer-test-support = { path = "crates/outbound-tls-peer-test-support", version = "0.1.194" }
+switchboard-outbound-tls = { path = "crates/switchboard-outbound-tls", version = "0.1.296" }
+switchboard-agent-skill = { path = "crates/switchboard-agent-skill", version = "0.1.296" }
+outbound-tls-peer-test-support = { path = "crates/outbound-tls-peer-test-support", version = "0.1.296" }
 runtime-primitives = { version = "0.4.0", git = "https://github.com/agent-collaboration/agent-fleet-sync.git", rev = "b75d072c116afa46cfa82facd34db6317f380687", default-features = false }
 aes-gcm = { version = "=0.11.1", features = ["zeroize"] }
 apple-native-keyring-store = { version = "=1.0.2", default-features = false, features = ["keychain"] }
 agent-client-protocol = { version = "=2.2.0", features = ["unstable_session_fork"] }
 agent-client-protocol-schema = { version = "=1.9.1", features = ["unstable_session_fork"] }
-vendor-protocol = { path = "crates/vendor-protocol", version = "0.1.156" }
+vendor-protocol = { path = "crates/vendor-protocol", version = "0.1.296" }
 croner = { version = "=4.0.0", default-features = false, features = ["jiff"] }
 # Neither jiff line reads the host's zoneinfo or bundles its own database: every zone comes
 # from the one jiff-tzdb below, handed to both lines as the same TZif bytes (UW-21).
@@ -259,12 +259,12 @@ chrono-tz = "0.10.4"
 fs2 = "=0.4.3"
 keyring-core = "1"
 uuid = { version = "1.26.0", features = ["v5", "v7"] }
-codex-router-core = { path = "crates/codex-router-core", version = "0.1.6" }
-agent-collaboration-tui = { path = "crates/agent-collaboration-tui", version = "0.1.96" }
-codex-native-integration = { path = "crates/codex-native-integration", version = "0.1.6" }
-codex-router-antigravity-pool = { path = "crates/codex-router-antigravity-pool", version = "0.1.210" }
-codex-router-host = { path = "crates/codex-router-host", version = "0.1.6" }
-codex-router-quota = { path = "crates/codex-router-quota", version = "0.1.6" }
+codex-router-core = { path = "crates/codex-router-core", version = "0.1.296" }
+agent-collaboration-tui = { path = "crates/agent-collaboration-tui", version = "0.1.296" }
+codex-native-integration = { path = "crates/codex-native-integration", version = "0.1.296" }
+codex-router-antigravity-pool = { path = "crates/codex-router-antigravity-pool", version = "0.1.296" }
+codex-router-host = { path = "crates/codex-router-host", version = "0.1.296" }
+codex-router-quota = { path = "crates/codex-router-quota", version = "0.1.296" }
 axum = { version = "0.8.8", default-features = false }
 base64 = "0.22.1"
 bytes = "1.11.0"

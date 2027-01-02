@@ -24,11 +24,12 @@ use crate::db_write_actor::DbWriteCommand;
 pub(crate) fn release_rejected_openai_pins(
     cache: &SharedSessionAccountAffinityCache,
     store: &codex_router_state::sqlite::AsyncSqliteStateStore,
-    tasks: &tokio_util::task::TaskTracker,
     account: &AccountId,
     observed: u64,
-) {
-    let Ok(guard) = cache.lock() else { return };
+) -> futures_util::future::BoxFuture<'static, ()> {
+    let Ok(guard) = cache.lock() else {
+        return Box::pin(std::future::ready(()));
+    };
     let candidates = guard
         .entries
         .iter()
@@ -47,11 +48,11 @@ pub(crate) fn release_rejected_openai_pins(
         .collect::<Vec<_>>();
     drop(guard);
     if candidates.is_empty() {
-        return;
+        return Box::pin(std::future::ready(()));
     }
     let cache = cache.clone();
     let store = store.clone();
-    tasks.spawn(async move {
+    Box::pin(async move {
         for (session, pin) in candidates {
             let Some(version) = pin.version().checked_add(1) else {
                 continue;
@@ -84,7 +85,7 @@ pub(crate) fn release_rejected_openai_pins(
                 Err(_) => tracing::error!("manual pin persistence release failed"),
             }
         }
-    });
+    })
 }
 
 /// Default idle lifetime shared by provider session pins.

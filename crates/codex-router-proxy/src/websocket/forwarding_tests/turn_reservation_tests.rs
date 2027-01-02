@@ -39,6 +39,8 @@ async fn response_completed_releases_active_reservation_before_socket_closes() {
     )
     .unwrap_or_else(|error| panic!("test affinity secret should parse: {error}"));
     let affinity_owner_context = WebSocketAffinityOwnerContext {
+        session_id: None,
+        manual_pin_active: false,
         affinity_secret,
         account_id: selected_account.clone(),
         credential_generation: 1,
@@ -165,6 +167,8 @@ async fn same_socket_request_after_completion_reserves_pinned_account_again() {
     )
     .unwrap_or_else(|error| panic!("test affinity secret should parse: {error}"));
     let affinity_owner_context = WebSocketAffinityOwnerContext {
+        session_id: None,
+        manual_pin_active: false,
         affinity_secret,
         account_id: selected_account.clone(),
         credential_generation: 1,
@@ -309,6 +313,8 @@ async fn same_socket_immediate_request_after_completion_has_fresh_active_load() 
     )
     .unwrap_or_else(|error| panic!("test affinity secret should parse: {error}"));
     let affinity_owner_context = WebSocketAffinityOwnerContext {
+        session_id: None,
+        manual_pin_active: false,
         affinity_secret,
         account_id: selected_account.clone(),
         credential_generation: 1,

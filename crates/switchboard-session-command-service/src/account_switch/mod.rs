@@ -422,6 +422,26 @@ impl SessionCommandService {
         }
     }
 
+    pub(crate) async fn recheck_pending_switch_after_lag(&self, key: &SessionLogKey) {
+        let Some(runtime) = self.core.accounts.get() else {
+            return;
+        };
+        let Some(watched) = runtime
+            .waiting
+            .lock()
+            .await
+            .get(key)
+            .map(|pending| pending.id.clone())
+        else {
+            return;
+        };
+        if !matches!(self.core.agent.live_state(key).await.map(|s|s.turn), Some(crate::AgentTurn::Running(active)) if active == watched)
+        {
+            self.complete_pending_switch(key, &watched).await;
+            self.dispatch_waiting(key).await;
+        }
+    }
+
     pub(crate) async fn complete_pending_switch(
         &self,
         key: &SessionLogKey,

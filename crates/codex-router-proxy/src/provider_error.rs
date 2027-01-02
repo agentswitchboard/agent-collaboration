@@ -31,6 +31,10 @@ pub enum ProviderErrorObservationError {
 
 pub trait AsyncProviderErrorObserver: Send + Sync {
     fn release_rejected_pins(&self, _account: &AccountId) {}
+    fn release_rejected_pins_now<'a>(&'a self, account: &'a AccountId) -> BoxFuture<'a, ()> {
+        self.release_rejected_pins(account);
+        Box::pin(std::future::ready(()))
+    }
     fn mark_runtime_account_quota_exhausted(
         &self,
         _account_id: AccountId,

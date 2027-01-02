@@ -24,6 +24,16 @@ struct Manifest {
     journal: MoveJournal,
 }
 
+/// Only the operation that successfully created a staging directory may discard it.
+struct PartialBackup<'a>(Option<&'a Path>);
+impl Drop for PartialBackup<'_> {
+    fn drop(&mut self) {
+        if let Some(path) = self.0 {
+            let _ = fs::remove_dir_all(path);
+        }
+    }
+}
+
 impl ChatMigration {
     /// Prune only recognized, fully verified snapshots of this exact chat after terminal settlement.
     pub fn retain_recent_backups(&self) -> Result<()> {
@@ -36,6 +46,18 @@ impl ChatMigration {
                 continue;
             }
             let path = entry.path();
+            let name = entry.file_name();
+            if let Some(partial) = name
+                .to_str()
+                .and_then(|n| n.strip_prefix('.'))
+                .and_then(|n| n.strip_suffix(".partial"))
+            {
+                if partial != self.operation.to_string() {
+                    check_tree(&path)?;
+                    fs::remove_dir_all(&path)?;
+                }
+                continue;
+            }
             let Ok(id) = uuid::Uuid::parse_str(&entry.file_name().to_string_lossy()) else {
                 continue;
             };
@@ -210,6 +232,7 @@ impl ChatMigration {
             return Err(Error::BackupFailed);
         }
         fs::DirBuilder::new().mode(0o700).create(&dir)?;
+        let mut partial = PartialBackup(Some(&dir));
         for part in [
             "raw",
             "raw/conversations",
@@ -256,6 +279,7 @@ impl ChatMigration {
         fs::rename(dir.join("manifest.tmp"), dir.join("manifest.json"))?;
         sync_dir(&dir)?;
         fs::rename(&dir, self.backup_dir())?;
+        partial.0 = None;
         sync_dir(&parent)?;
         self.verify(&journal)?;
         Ok(journal)

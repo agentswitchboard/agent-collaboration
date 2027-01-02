@@ -268,3 +268,31 @@ async fn repeated_rollbacks_retain_five_verified_snapshots() -> TestResult {
     }
     Ok(())
 }
+
+#[tokio::test]
+#[expect(
+    clippy::panic_in_result_fn,
+    reason = "Check the on-disk staging directories after real backup failure and retention."
+)]
+async fn failed_backup_and_interrupted_staging_are_cleaned_without_removing_current_work()
+-> TestResult {
+    let profiles = Profiles::new().await?;
+    let migration = profiles.migration(1, 2, 51)?;
+    fs::write(migration.database(id(1))?, b"invalid SQLite")?;
+    assert!(matches!(
+        migration.backup(1).await,
+        Err(MigrationError::DatabaseCorrupt)
+    ));
+    let backup = migration.backup_path();
+    let parent = backup.parent().expect("backup root");
+    let current = parent.join(format!(".{}.partial", id(51)));
+    assert!(!current.exists());
+    let stale = parent.join(format!(".{}.partial", id(50)));
+    fs::create_dir(&stale)?;
+    fs::write(stale.join("manifest.tmp"), b"interrupted")?;
+    fs::create_dir(&current)?;
+    migration.retain_recent_backups()?;
+    assert!(!stale.exists());
+    assert!(current.is_dir());
+    Ok(())
+}

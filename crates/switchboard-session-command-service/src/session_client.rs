@@ -145,7 +145,10 @@ impl SessionCommandService {
                         std::ops::ControlFlow::Break(answer) => return Some(answer),
                         std::ops::ControlFlow::Continue(()) => {
                             drop(order);
-                            tokio::task::yield_now().await;
+                            tokio::select! {
+                                () = service.core.fork_stop.cancelled() => return None,
+                                guard = execution.lock() => drop(guard),
+                            }
                         }
                     }
                 }
