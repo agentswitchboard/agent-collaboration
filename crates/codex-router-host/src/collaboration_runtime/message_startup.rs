@@ -314,6 +314,9 @@ pub(super) async fn start_message_services(
         endpoints: Arc::new(AdmittedInteractiveSessionInventory::new(Arc::downgrade(
             &interactive_sessions,
         ))),
+        rex: rex_binding
+            .as_ref()
+            .map(|binding| binding.registrar.services.clone()),
         fallback: fallback.clone(),
         provider_supervisor: inventories.provider_supervisor.clone(),
         provider_store: provider_store_for_warm.as_ref().map(Arc::downgrade),
