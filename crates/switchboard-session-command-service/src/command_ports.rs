@@ -5,6 +5,7 @@
 
 use std::future::Future;
 use std::pin::Pin;
+
 use switchboard_session_payloads::side_question::{
     SideQuestionAction, SideQuestionRefusalReason, SideQuestionReply,
 };
@@ -44,6 +45,8 @@ pub struct AgentLiveState {
     /// An agent program runs the session in this Router run.
     pub loaded: bool,
     pub turn: AgentTurn,
+    /// A non-terminal rejection for this exact running turn.
+    pub turn_stalled_on_quota: bool,
     /// Last end in this run, observed in the same snapshot as the active turn.
     pub last_ended: Option<(TurnId, TurnEnding)>,
     /// None until a managed session has a connection on its pinned account.
@@ -272,6 +275,35 @@ pub trait CommandAgentPort: Send + Sync {
     ) -> PortCall<'a, Option<crate::SideAnswer>> {
         Box::pin(async { None })
     }
+
+    fn session_quota(
+        &self,
+        _key: &SessionLogKey,
+        _profile: uuid::Uuid,
+    ) -> Option<switchboard_session_payloads::session_account::SessionAccountQuotaSummary> {
+        None
+    }
+
+    fn managed_front(
+        &self,
+        _key: &SessionLogKey,
+        _profile: uuid::Uuid,
+    ) -> Option<acp_provider_adapters::antigravity_chat_migration::holders::ManagedFront> {
+        None
+    }
+
+    fn close_for_switch<'a>(
+        &'a self,
+        _key: &'a SessionLogKey,
+        _operation: RequestId,
+    ) -> PortCall<'a, bool> {
+        Box::pin(async { false })
+    }
+
+    fn rebind_pool(&self, _key: &SessionLogKey, _from: uuid::Uuid, _to: uuid::Uuid) -> bool {
+        false
+    }
+
     fn side_question<'a>(
         &'a self,
         _session: &'a SessionLogKey,

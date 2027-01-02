@@ -24,6 +24,8 @@ pub struct ArchivedSession {
 
 /// Exclusive lock-acquiring session store handle for controllers and writers.
 pub trait SessionStore: Send + Sync {
+    /// Wait without retaining the store lock until the session is safe to reopen.
+    fn wait_for_account<'a>(&'a self, target: &'a SessionRef) -> StoreFuture<'a, ()>;
     fn lock(&self) -> Pin<Box<dyn Future<Output = Box<dyn SessionStoreGuard + Send>> + Send + '_>>;
 }
 

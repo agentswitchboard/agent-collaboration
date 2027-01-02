@@ -14,6 +14,8 @@ pub(super) const SESSION_STORE: (&str, &[&str]) = (
         "state-machine-core",
         "switchboard-credentials-store",
         SESSION_STORE_CONTRACTS.0,
+        "switchboard-session-account-switch",
+        "switchboard-session-payloads",
         // Registration rows persist canonical machine, Central session, and workspace IDs.
         "workspace-ids",
     ],
@@ -58,6 +60,12 @@ pub(super) const SESSION_READ_SERVICE: (&str, &[&str]) = (
 pub(super) const SESSION_COMMAND_SERVICE: (&str, &[&str]) = (
     "switchboard-session-command-service",
     &[
+        // Native account effects behind the portable switch machine.
+        "switchboard-session-account-switch",
+        "acp-provider-adapters",
+        "codex-native-integration",
+        "codex-router-core",
+        "codex-router-state",
         "router-clock",
         "state-machine-core",
         "switchboard-session-calls",

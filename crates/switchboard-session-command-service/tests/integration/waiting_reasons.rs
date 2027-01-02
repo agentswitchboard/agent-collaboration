@@ -33,6 +33,7 @@ async fn cause(why: Why) -> (Rig, TestSession, RequestId) {
     let (mut id, answer) = stage(&rig, &who, &session, &two_kib_body(1)).await;
     assert!(matches!(answer, CommandEnding::Queued { .. }));
     match why {
+        Why::AccountSwitching => panic!("account switching requires the provider store fixture"),
         Why::TurnRunning => {}
         Why::StopSettling | Why::Stopped | Why::BehindHeld => {
             let request = rig.command(&session, &rig.new_request_id(), interrupt(&busy));

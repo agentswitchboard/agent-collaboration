@@ -97,7 +97,7 @@ mod prompt_projection_tests;
 mod initialization_authentication_tests;
 
 pub struct ExternalProviderRuntime {
-    client: AgentSessionClient<HostRequestPayloads>,
+    pub(crate) client: AgentSessionClient<HostRequestPayloads>,
     owner_ingress: Arc<SessionOwnerIngress>,
     #[cfg(any(test, feature = "test-support"))]
     owner_door_slot: FixtureOwnerDoorSlot,

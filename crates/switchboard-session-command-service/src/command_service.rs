@@ -63,6 +63,8 @@ impl SessionCommandService {
     /// Stop and drain outstanding forks before the Host releases its providers and writer.
     pub async fn stop_forks(&self) {
         self.core.fork_stop.cancel();
+        self.core.switch_tasks.close();
+        self.core.switch_tasks.wait().await;
         self.core.fork_tasks.close();
         self.core.fork_tasks.wait().await;
     }

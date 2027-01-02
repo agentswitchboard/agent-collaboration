@@ -22,12 +22,12 @@ pub(crate) enum ReceiptDetail {
 impl ReceiptDetail {
     pub(crate) fn shows_turns(self) -> bool {
         match self {
-            Self::StepOnly(version) | Self::Status(version) => version == ReadContractVersion::V2,
+            Self::StepOnly(version) | Self::Status(version) => version.supports_v2(),
         }
     }
 
     pub(crate) fn shows_reasons(self) -> bool {
-        matches!(self, Self::Status(ReadContractVersion::V2))
+        matches!(self, Self::Status(version) if version.supports_v2())
     }
 
     /// The pin keeps the original cut. Its continuation can have less authority.
@@ -56,7 +56,13 @@ impl ReceiptDetail {
         } else if let Some(wait) = wait {
             for entry in std::sync::Arc::make_mut(&mut cut.waiting) {
                 if entry.reason.is_none() && entry.state == State::Queued {
-                    entry.reason = Some(wait.reason);
+                    entry.reason = Some(match (self, wait.reason) {
+                        (
+                            Self::Status(ReadContractVersion::V2),
+                            switchboard_session_payloads::WaitingReason::AccountSwitching,
+                        ) => switchboard_session_payloads::WaitingReason::StopSettling,
+                        (_, reason) => reason,
+                    });
                 }
             }
         }
@@ -121,6 +127,17 @@ pub(crate) fn published_record(
                     turn_id: turn_id.clone(),
                 },
             ))
+        }
+        SessionLogEventPayload::AccountStateChanged { payload } => {
+            let (ReceiptDetail::StepOnly(version) | ReceiptDetail::Status(version)) = detail;
+            version.supports_v3().then(|| {
+                record(
+                    request_id,
+                    SessionEventPayload::AccountStateChanged {
+                        payload: payload.clone(),
+                    },
+                )
+            })
         }
         SessionLogEventPayload::TitleChanged { title } => Some(record(
             request_id,

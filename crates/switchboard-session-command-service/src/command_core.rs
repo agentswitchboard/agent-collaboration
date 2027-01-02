@@ -125,6 +125,7 @@ pub(crate) struct UnrecordedStop {
 }
 
 struct SessionOwner {
+    switches: Arc<tokio::sync::Mutex<()>>,
     commands: Arc<tokio::sync::Mutex<OwnerState>>,
     wait: tokio::sync::watch::Sender<Option<switchboard_session_read_service::PassingWait>>,
 }
@@ -133,12 +134,15 @@ impl Default for SessionOwner {
     fn default() -> Self {
         Self {
             commands: Arc::default(),
+            switches: Arc::default(),
             wait: tokio::sync::watch::channel(None).0,
         }
     }
 }
 
 pub(crate) struct CommandCore {
+    pub(crate) accounts: std::sync::OnceLock<crate::AccountSwitchRuntime>,
+    pub(crate) switch_tasks: tokio_util::task::TaskTracker,
     pub(crate) fork_tasks: tokio_util::task::TaskTracker,
     pub(crate) fork_stop: tokio_util::sync::CancellationToken,
     pub(crate) writer: Arc<SessionLogWriter>,
@@ -197,6 +201,8 @@ impl CommandCore {
             writer: parts.writer,
             directory: parts.directory,
             gate: parts.gate,
+            accounts: Default::default(),
+            switch_tasks: Default::default(),
             agent: parts.agent,
             central: parts.central,
             clock: parts.clock,
@@ -230,6 +236,15 @@ impl CommandCore {
         self.steps.reached(step);
     }
 
+    pub(crate) fn switch_execution(&self, session: &SessionLogKey) -> Arc<tokio::sync::Mutex<()>> {
+        self.owners
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(session.clone())
+            .or_default()
+            .switches
+            .clone()
+    }
     /// The one owner of `session`: commands for it are decided one at a time.
     pub(crate) fn owner(&self, session: &SessionLogKey) -> Arc<tokio::sync::Mutex<OwnerState>> {
         self.owners

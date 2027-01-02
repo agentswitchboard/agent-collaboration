@@ -45,6 +45,8 @@ pub(in super::super) fn session_client_examples()
     let denied = ActionAvailability::No(ActionReason::NotDriver);
     let offline = ActionAvailability::No(ActionReason::RouterNotConnected);
     let view = SessionCapabilities {
+        current_account_label: None,
+        account_switch_supported: None,
         agent_program: AgentProgram::Claude,
         agent_version: None,
         working_directory: Some("/project".into()),

@@ -185,6 +185,7 @@ impl CommandAgentPort for EffectAgent {
         let running = self.running.lock().expect("agent").clone();
         Box::pin(async move {
             Some(AgentLiveState {
+                turn_stalled_on_quota: false,
                 last_ended: None,
                 loaded: true,
                 turn: running.map_or(AgentTurn::Idle, AgentTurn::Running),

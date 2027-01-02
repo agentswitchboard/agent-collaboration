@@ -72,6 +72,11 @@ where
         context.account_admission_assessor,
         context.initial_turn_active,
     )
+    .with_session_id(
+        affinity_owner_context
+            .as_ref()
+            .and_then(|c| c.session_id.clone()),
+    )
     .with_credit_backed_admission_seen(
         affinity_owner_context
             .as_ref()

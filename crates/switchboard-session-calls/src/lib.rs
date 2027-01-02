@@ -15,6 +15,7 @@ mod position_number;
 mod read_contract_version;
 mod read_endings;
 mod search_call;
+pub mod session_account;
 pub mod session_client;
 mod session_position;
 #[path = "side_sessions/side_fork.rs"]

@@ -7,6 +7,7 @@ mod first_seen_at_ms;
 mod item_identifiers;
 mod money_reading;
 mod object_reader;
+pub mod session_account;
 pub mod session_client;
 mod session_event_record;
 mod session_item;

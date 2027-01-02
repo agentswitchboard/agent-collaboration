@@ -2,6 +2,16 @@
 // Regenerate with UPDATE_SESSION_READ_CONTRACT=1 and the switchboard-session-payloads tests.
 // Patterns, lengths and numeric ranges are schema rules a type cannot carry.
 
+export type AccountStateChangedPayload = { currentLabel?: (string | null); currentProfileId?: (string | null); switchState: SessionAccountSwitchState; terminalOutcome?: (SessionAccountSwitchOutcome | null) };
+
+export type AccountSwitchPhase = ("pendingAtTurnEnd" | "rebindingAffinity" | "quiescingSource" | "preflightCollisionCheck" | "backingUp" | "moving" | "pinUpdating" | "openingTarget" | "quiescingTargetForRollback" | "rollingBack" | "rollbackPending");
+
+export type AccountSwitchRefusalCode = ("alreadyOnProfile" | "profileNotEligible" | "profileNotFound" | "switchAlreadyInProgress" | "requestIdConflict" | "turnStalledUseCancelAndContinue" | "supersededByNewSwitch" | "interruptedByRestart" | "targetCollision" | "unknownChatArtifact" | "unsupportedMediaCasFiles" | "unsafeProfilePath" | "backupFailed" | "databaseCorrupt" | "affinityRebindFailed" | "pinConflict" | "rollbackPending" | "singleAccountHarnessUntilProxyV2" | "targetRequiredUntilProxyV2" | "unsupportedHarness" | "permissionDenied");
+
+export type AccountSwitchTiming = ("atTurnEnd" | "cancelActiveTurnAndContinue");
+
+export type AccountSwitchWarning = ({ floorBasisPoints: number; kind: "belowWeeklyFloor"; remainingBasisPoints?: (number | null) } | { kind: "quotaExhausted"; resetAtMs?: (number | null) } | { kind: "accountInCooldown"; untilMs?: (number | null) } | { kind: "quotaReadingStale" });
+
 export type ActionAvailability = ({ yes: Confirmed } | { no: ActionReason });
 
 export type ActionReason = ("notOpen" | "notLoaded" | "agentCannot" | "notDriver" | "notOwner" | "noCatalogue" | "routerNotConnected");
@@ -445,11 +455,15 @@ export type SearchSelector = ({ kind: "words"; words: SearchWords } | { fromHit:
 
 export type SearchWords = string;
 
+export type SessionAccountSwitchOutcome = ({ fromProfileId?: (string | null); kind: "switched"; switchId: string; toLabel: string; toProfileId: string; warnings: Array<AccountSwitchWarning> } | { kind: "accepted"; phase: AccountSwitchPhase; switchId: string; warnings: Array<AccountSwitchWarning> } | { kind: "waitingForLock"; reason: string; switchId: string } | { kind: "rolledBack"; reason: string; restoredProfileId: string; switchId: string } | { kind: "rollbackPending"; reason: string; switchId: string } | { code: AccountSwitchRefusalCode; kind: "refused" });
+
+export type SessionAccountSwitchState = ({ kind: "idle" } | { kind: "switching"; phase: AccountSwitchPhase; switchId: string; targetProfileId: string } | { fromProfileId: string; kind: "rollbackPending"; reason: string; requestId: string; switchId: string; timing: AccountSwitchTiming; toProfileId: string });
+
 export type SessionActions = { attach: ActionAvailability; changeSettings: ActionAvailability; compact: ActionAvailability; findFiles: ActionAvailability; fork: ActionAvailability };
 
 export type SessionBody = ({ kind: "notice"; text: string } | { kind: "settingChange"; text: string } | { kind: "usage"; reading: UsageReading } | { fullBytes: DecimalCount; kind: "oversizedNotice"; originalKind: string } | { kind: "other"; sourceKind: string; text?: (string | null) });
 
-export type SessionCapabilities = { agentProgram: AgentProgram; agentVersion?: (string | null); attachments: AttachmentLimits; can: SessionActions; commands: Array<AgentCommand>; current: SessionChoices; models: Array<AgentModel>; modes: Array<AgentMode>; skills: Array<AgentSkill>; skillsNote?: (SkillsNote | null); state: AgentLoadState; workingDirectory?: (string | null) };
+export type SessionCapabilities = { accountSwitchSupported?: (boolean | null); agentProgram: AgentProgram; agentVersion?: (string | null); attachments: AttachmentLimits; can: SessionActions; commands: Array<AgentCommand>; current: SessionChoices; currentAccountLabel?: (string | null); models: Array<AgentModel>; modes: Array<AgentMode>; skills: Array<AgentSkill>; skillsNote?: (SkillsNote | null); state: AgentLoadState; workingDirectory?: (string | null) };
 
 export type SessionChoices = { effort?: (string | null); mode?: (string | null); model?: (string | null) };
 
@@ -458,7 +472,7 @@ export type SessionEventEncoding = "plainJson";
 /**
  * What a saved event says. The session log adds its own event kinds beside these.
  */
-export type SessionEventPayload = ({ item: Item; kind: "item" } | { kind: "receiptStep" } | { kind: "receiptStatus"; status: CommandReceiptStatus } | { kind: "titleChanged"; title: string } | { kind: "turnChanged"; outcome?: (TurnOutcome | null); state: TurnState; turnId: TurnId } | { kind: "approvalsChanged"; turnId?: (TurnId | null) });
+export type SessionEventPayload = ({ item: Item; kind: "item" } | { kind: "receiptStep" } | { kind: "receiptStatus"; status: CommandReceiptStatus } | { kind: "titleChanged"; title: string } | { kind: "accountStateChanged"; payload: AccountStateChangedPayload } | { kind: "turnChanged"; outcome?: (TurnOutcome | null); state: TurnState; turnId: TurnId } | { kind: "approvalsChanged"; turnId?: (TurnId | null) });
 
 /**
  * One saved event of a session's log.
@@ -629,7 +643,7 @@ export type WaitingPromptState = (("cannotBeSent" | "mayHaveBeenSent") | "queued
  */
 export type WaitingPromptSummary = { displayAlias?: (string | null); order: number; preview: BoundedText; reason?: (WaitingReason | null); requestId: RequestId; state: WaitingPromptState; version: number };
 
-export type WaitingReason = ("turnRunning" | "stopSettling" | "recordingBehind" | "centralUnavailable" | "textUnreadable" | "stopped" | "sessionClosed" | "restarted" | "agentGone" | "confirmNeeded" | "behindHeld" | "contentUnsupported" | "textDamaged" | "senderMayNotDrive" | "mayHaveBeenSent");
+export type WaitingReason = ("turnRunning" | "stopSettling" | "accountSwitching" | "recordingBehind" | "centralUnavailable" | "textUnreadable" | "stopped" | "sessionClosed" | "restarted" | "agentGone" | "confirmNeeded" | "behindHeld" | "contentUnsupported" | "textDamaged" | "senderMayNotDrive" | "mayHaveBeenSent");
 
 /**
  * One workspace in central's directory.

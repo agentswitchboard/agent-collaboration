@@ -35,6 +35,126 @@ struct AppliedMigration {
     execution_time: i64,
 }
 
+#[tokio::test]
+#[expect(
+    clippy::panic_in_result_fn,
+    reason = "Setup errors propagate while assertions identify the violated contract."
+)]
+async fn filled_0288_store_atomic_switch_commit_survives_reopen_and_detects_conflicts() -> TestResult
+{
+    use switchboard_session_account_switch::machine::{Route, SwitchRequest, SwitchState};
+    use switchboard_session_payloads::session_account::{
+        AccountSwitchRefusalCode as Code, AccountSwitchTiming as Timing,
+        SessionAccountSwitchOutcome as Outcome,
+    };
+    use switchboard_session_store::account_switch::SwitchAddress;
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("provider-operations.sqlite");
+    fs::write(&path, HISTORICAL_DATABASE)?;
+    let mut db =
+        SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&path)).await?;
+    sqlx::migrate!("./migrations")
+        .run_direct(Some(20261230000002), &mut db, false)
+        .await?;
+    db.close().await?;
+    let address = SwitchAddress {
+        service: SERVICE_ID,
+        endpoint: "claude-local",
+        session: "saved-with-setup",
+        session_key: "fixture",
+    };
+    let mut store = ProviderOperationStore::open(&path).await?;
+    for record in expected_sessions()? {
+        assert_eq!(
+            store.session_record(&record.target).await?.as_ref(),
+            Some(&record)
+        );
+    }
+    let request = SwitchRequest {
+        request_id: "01890f2e-7b4c-7cc0-98c4-000000000001".parse()?,
+        switch_id: "01890f2e-7b4c-7cc0-98c4-000000000002".parse()?,
+        route: Route::Proxy {
+            from: Some("a".into()),
+        },
+        to: "b".into(),
+        to_label: "B".into(),
+        warnings: vec![],
+        timing: Timing::AtTurnEnd,
+    };
+    let pending = SwitchState::RebindingAffinity(request.clone());
+    assert_eq!(
+        store.account_switch_state(&address).await?,
+        SwitchState::Idle
+    );
+    store
+        .persist_account_switch(&address, &SwitchState::Idle, &pending, 12)
+        .await?;
+    assert!(
+        store
+            .persist_account_switch(&address, &SwitchState::Idle, &pending, 13)
+            .await
+            .is_err()
+    );
+    store.close().await?;
+    let mut store = ProviderOperationStore::open(&path).await?;
+    assert_eq!(store.account_switch_state(&address).await?, pending);
+    let outcome = Outcome::Switched {
+        switch_id: request.switch_id.to_string(),
+        from_profile_id: Some("a".into()),
+        to_profile_id: "b".into(),
+        to_label: "B".into(),
+        warnings: vec![],
+    };
+    let receipt = "01890f2e-7b4c-7cc0-98c4-000000000003".parse()?;
+    store
+        .atomic_commit_receipt_and_clear_switch(&address, &request, &receipt, &outcome, 14)
+        .await?;
+    store.close().await?;
+    let mut store = ProviderOperationStore::open(&path).await?;
+    assert_eq!(
+        store.account_switch_state(&address).await?,
+        SwitchState::Idle
+    );
+    assert_eq!(
+        store
+            .account_switch_receipt("fixture", &request.request_id, Some("b"), request.timing)
+            .await?,
+        Some(outcome)
+    );
+    assert_eq!(
+        store
+            .account_switch_receipt("fixture", &request.request_id, Some("c"), request.timing)
+            .await?,
+        Some(Outcome::Refused {
+            code: Code::RequestIdConflict
+        })
+    );
+    // A duplicate receipt insertion must roll back the state clear in the same transaction.
+    let mut other = request.clone();
+    other.request_id = "01890f2e-7b4c-7cc0-98c4-000000000004".parse()?;
+    other.switch_id = "01890f2e-7b4c-7cc0-98c4-000000000005".parse()?;
+    let next = SwitchState::RebindingAffinity(other.clone());
+    store
+        .persist_account_switch(&address, &SwitchState::Idle, &next, 15)
+        .await?;
+    assert!(
+        store
+            .atomic_commit_receipt_and_clear_switch(
+                &address,
+                &other,
+                &receipt,
+                &Outcome::Refused {
+                    code: Code::AffinityRebindFailed
+                },
+                16
+            )
+            .await
+            .is_err()
+    );
+    assert_eq!(store.account_switch_state(&address).await?, next);
+    Ok(())
+}
+
 async fn applied_migrations(path: &Path) -> TestResult<Vec<AppliedMigration>> {
     let mut connection = SqliteConnection::connect_with(
         &SqliteConnectOptions::new()
@@ -218,6 +338,7 @@ async fn keeps_all_applied_migrations_and_typed_records() -> TestResult {
             (20261230000001, true),
             (20261230000002, true),
             (20261230020001, true),
+            (20270101000001, true),
         ]
     );
     assert_eq!(
@@ -321,6 +442,7 @@ async fn remote_reply_upgrade_preserves_filled_december_store() {
             .collect::<Vec<_>>(),
         [
             (20261230020001, true),
+            (20270101000001, true),
             (20261230000002, true),
             (20261230000001, true)
         ]
@@ -490,6 +612,7 @@ async fn filled_store_preserves_old_sessions_and_reopens_confirmed_model_and_eff
             .collect::<Vec<_>>(),
         [
             (20261230020001, true),
+            (20270101000001, true),
             (20261230000002, true),
             (20261230000001, true)
         ]

@@ -43,6 +43,7 @@ use workspace_ids::{AttachmentGeneration, MachineId, SessionReadAddress};
 use super::read_client::{DirectReader, ReadAnswer};
 use super::seeded_session::{SeedWorkspaceBinding, seed_registered_session};
 
+mod manual_switch;
 #[path = "startup_link.rs"]
 mod startup_link;
 pub(super) use startup_link::{enroll_mac, enroll_mac_with_refresh};

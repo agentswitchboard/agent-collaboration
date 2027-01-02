@@ -85,7 +85,7 @@ fn an_agent_or_refused_caller_never_reaches_the_command_owner() {
 fn every_command_tool_is_named_once_and_listed_with_object_schemas() {
     let catalog = command_tool_catalog();
     assert_eq!(catalog.len(), SessionCommandTool::ALL.len());
-    assert_eq!(catalog.len(), 18);
+    assert_eq!(catalog.len(), 20);
     for (tool, listed) in SessionCommandTool::ALL.into_iter().zip(&catalog) {
         assert_eq!(SessionCommandTool::named(tool.name()), Some(tool));
         assert_eq!(listed.name, tool.name());

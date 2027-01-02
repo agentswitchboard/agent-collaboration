@@ -174,6 +174,27 @@ impl OneSessionReader {
         clock: Arc<dyn RuntimeClock>,
         limits: ReadLimits,
     ) -> Result<Self, ReaderError> {
+        Self::open_for_log_key(
+            folder,
+            machine_id,
+            workspace,
+            gate,
+            clock,
+            limits,
+            SessionLogKey::new(format!("service/endpoint/{SESSION}")),
+        )
+        .await
+    }
+
+    pub async fn open_for_log_key(
+        folder: &Path,
+        machine_id: MachineId,
+        workspace: Option<&WorkspaceId>,
+        gate: Arc<RevocationGate>,
+        clock: Arc<dyn RuntimeClock>,
+        limits: ReadLimits,
+        key: SessionLogKey,
+    ) -> Result<Self, ReaderError> {
         let (writer, task) = SessionLogWriter::open(
             &folder.join("session-log.sqlite"),
             Arc::clone(&clock),
@@ -183,7 +204,6 @@ impl OneSessionReader {
         writer.run_startup_recovery().await?;
         let stop = CancellationToken::new();
         tokio::spawn(task.run(stop.clone()));
-        let key = SessionLogKey::new(format!("service/endpoint/{SESSION}"));
         writer
             .ensure_session(&SessionLogSessionInput {
                 session_key: key.clone(),

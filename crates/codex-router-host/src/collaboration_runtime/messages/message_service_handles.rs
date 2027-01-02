@@ -9,6 +9,7 @@ pub(in super::super) struct HostMessageInventory {
     pub(in super::super) codex_create_adapter:
         Option<Arc<super::super::managed_codex_composition::CodexCreateAdapter>>,
     pub(in super::super) harness_accounts_v2: bool,
+    pub(in super::super) proxy_claude: bool,
     pub(in super::super) codex_home: PathBuf,
     pub(in super::super) registration: super::super::managed_codex_composition::RegistrationSlot,
     pub(in super::super) unmaterialized_threads:

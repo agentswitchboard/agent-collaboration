@@ -450,6 +450,7 @@ impl LoopbackProtocolConnectionHandler {
             self.db_write_actor.clone(),
             self.runtime_clock(),
         )))
+        .with_claude_affinity_writer(&self.provider_error_state_store)
         .with_session_affinity_writer(self.db_write_actor.clone());
         let service = AuthenticatedHttpProxyService::new(
             &self.auth_gate,
@@ -458,14 +459,21 @@ impl LoopbackProtocolConnectionHandler {
             &self.upstream,
         )
         .with_affinity_secret_provider(&self.affinity_secret_provider)
-        .with_provider_error_observer(Arc::new(AsyncSqliteProviderErrorObserver::new(
-            self.provider_error_state_store.clone(),
-            self.selection_state_store.clone(),
-            Arc::clone(&self.active_reservations),
-            Arc::clone(&self.runtime_exhaustions),
-            Arc::clone(&self.route_band_queue_health),
-            self.db_write_actor.clone(),
-        )));
+        .with_provider_error_observer(Arc::new(
+            AsyncSqliteProviderErrorObserver::new(
+                self.provider_error_state_store.clone(),
+                self.selection_state_store.clone(),
+                Arc::clone(&self.active_reservations),
+                Arc::clone(&self.runtime_exhaustions),
+                Arc::clone(&self.route_band_queue_health),
+                self.db_write_actor.clone(),
+            )
+            .with_manual_pins(
+                self.session_affinity_cache.clone(),
+                self.affinity_record_tasks.clone(),
+                self.runtime_clock(),
+            ),
+        ));
         let service = if let Some(audit_sink) = &self.audit_sink {
             service.with_audit_sink(audit_sink)
         } else {
@@ -526,6 +534,9 @@ impl LoopbackProtocolConnectionHandler {
                 Err(PrecommitHttpResponseFailure::AccountQuotaExhausted)
             }
             Ok(PrecommitHttpResponseProbe::CredentialRejected) => {
+                if let Some(observer) = provider_error_observer {
+                    observer.release_rejected_pins(&account_id);
+                }
                 Err(PrecommitHttpResponseFailure::CredentialRejected { account_id })
             }
             Err(error) => Err(PrecommitHttpResponseFailure::ProbeFailed(error)),

@@ -374,6 +374,7 @@ fn item_ended_or_replaced(payload: &SessionLogEventPayload) -> Option<&ItemId> {
         | SessionLogEventPayload::TurnInterrupted { .. }
         | SessionLogEventPayload::Refilled { .. }
         | SessionLogEventPayload::Command { .. }
+        | SessionLogEventPayload::AccountStateChanged { .. }
         | SessionLogEventPayload::TitleChanged { .. }
         | SessionLogEventPayload::Forked { .. } => None,
     }

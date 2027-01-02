@@ -237,6 +237,12 @@
     "SessionCapabilities": {
       "additionalProperties": false,
       "properties": {
+        "accountSwitchSupported": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "agentProgram": {
           "$ref": "#/$defs/AgentProgram"
         },
@@ -260,6 +266,12 @@
         },
         "current": {
           "$ref": "#/$defs/SessionChoices"
+        },
+        "currentAccountLabel": {
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "models": {
           "items": {

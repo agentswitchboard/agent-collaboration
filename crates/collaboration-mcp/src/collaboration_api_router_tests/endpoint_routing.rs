@@ -59,7 +59,7 @@ async fn each_endpoint_lists_only_its_group_s_tools() {
 
     // Assert
     // Includes workspace_sessions_list on the session endpoint.
-    assert_eq!(session.len(), 48, "{session:?}");
+    assert_eq!(session.len(), 50, "{session:?}");
     assert_eq!(coordination.len(), 45, "{coordination:?}");
     assert_eq!(workspace.len(), 60, "{workspace:?}");
     assert_eq!(
@@ -142,6 +142,8 @@ async fn each_endpoint_lists_only_its_group_s_tools() {
         "endpoints_list",
         "session_inspect",
         "workspace_sessions_list",
+        "session_account_options",
+        "session_account_switch",
         "session_capabilities",
         "session_files_find",
         "session_side_question",

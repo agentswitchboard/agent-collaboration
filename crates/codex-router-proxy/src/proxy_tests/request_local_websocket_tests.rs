@@ -17,8 +17,11 @@ enum UpstreamHandshakeScenario {
     clippy::result_large_err,
     reason = "The existing error contract preserves the complete diagnostic payload."
 )]
-fn prove_websocket_recovery(scenario: UpstreamHandshakeScenario) {
+fn prove_websocket_recovery(scenario: UpstreamHandshakeScenario, manual: bool) {
     let fixture = AuthRejectionFixture::new("request_local_websocket_recovery");
+    if manual {
+        manual_switch::pin(&fixture, &fixture.primary);
+    }
     let original_credential_metadata = fixture.credential_metadata();
     let listener = TcpListener::bind("127.0.0.1:0").expect("provider should bind");
     let runtime = fixture.start(listener.local_addr().expect("address should read"));
@@ -108,6 +111,12 @@ fn prove_websocket_recovery(scenario: UpstreamHandshakeScenario) {
         "x-codex-router-token",
         HeaderValue::from_static("current-token"),
     );
+    if manual {
+        request.headers_mut().insert(
+            "session-id",
+            HeaderValue::from_static(manual_switch::SESSION),
+        );
+    }
     let (mut client, upgrade) = connect(request).expect("local connection should upgrade");
     assert_eq!(upgrade.status().as_u16(), 101);
     if let tokio_tungstenite::tungstenite::stream::MaybeTlsStream::Plain(stream) = client.get_mut()
@@ -176,12 +185,12 @@ fn prove_websocket_recovery(scenario: UpstreamHandshakeScenario) {
 
 #[test]
 fn request_local_websocket_token_revoked_retries_original_frame_once_and_releases_load() {
-    prove_websocket_recovery(UpstreamHandshakeScenario::RejectThenAccept);
+    prove_websocket_recovery(UpstreamHandshakeScenario::RejectThenAccept, false);
 }
 
 #[test]
 fn request_local_websocket_accepted_auth_error_is_forwarded_without_replay() {
-    prove_websocket_recovery(UpstreamHandshakeScenario::AcceptThenAuthError);
+    prove_websocket_recovery(UpstreamHandshakeScenario::AcceptThenAuthError, false);
 }
 
 #[test]
@@ -261,3 +270,11 @@ fn request_local_websocket_auth_rejection_preserves_hard_previous_response_owner
         ))
     ));
 }
+
+#[test]
+fn rejected_manual_handshake_releases_before_retry() {
+    prove_websocket_recovery(UpstreamHandshakeScenario::RejectThenAccept, true);
+}
+
+#[path = "request_local_websocket_tests/manual_switch.rs"]
+mod manual_switch;

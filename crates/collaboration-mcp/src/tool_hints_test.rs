@@ -25,6 +25,7 @@ const READ_ONLY: &[&str] = &[
     "session_read_search",
     "session_read_waiting_approvals",
     "session_read_load_query",
+    "session_account_options",
     "session_capabilities",
     "session_files_find",
     "session_side_question_status",
@@ -162,6 +163,7 @@ const DESTRUCTIVE_AND_OPEN_WORLD: &[&str] = &[
     "session_side_dispose",
     "session_side_status",
     "session_side_question_cancel",
+    "session_account_switch",
     "session_settings_change",
     "conversation_settings_set",
     "conversation_settings_accept",
@@ -245,7 +247,7 @@ async fn all_three_http_catalogs_declare_the_effects_of_every_served_tool() {
     }
     api.stop().await;
 
-    assert_eq!(served.len(), 153);
+    assert_eq!(served.len(), 155);
     assert_eq!(served.len(), expected.len());
     assert_eq!(served.len(), TOOL_HINTS.len());
     for (name, ..) in TOOL_HINTS {

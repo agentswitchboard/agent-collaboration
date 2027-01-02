@@ -22,6 +22,7 @@ use switchboard_session_command_service::turn_end_channel;
 
 /// The provider side the command owner drives: present only when managed providers run.
 pub struct CommandProviders {
+    pub accounts: Option<switchboard_session_command_service::AccountSwitchRuntime>,
     pub supervisor: Arc<crate::ExternalProviderSupervisor>,
     pub hub: Arc<ProviderSessionEventHub>,
     pub delivery: Arc<crate::ProviderAcpDeliveryRoute>,
@@ -119,6 +120,10 @@ pub(super) fn compose_for_owner(
         stop.clone(),
     );
     let tasks = TaskTracker::new();
+    if let Some(accounts) = inputs.providers.accounts {
+        accounts.install(&service);
+        tasks.spawn(service.clone().recover_switches(stop.clone()));
+    }
     let (notify, reconnects) = tokio::sync::watch::channel(());
     if let Some(registrations) = registrations {
         tasks.spawn(registrations.forward_reconnects(notify, stop.clone().cancelled_owned()));

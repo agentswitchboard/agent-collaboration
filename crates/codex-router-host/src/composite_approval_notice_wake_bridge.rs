@@ -59,6 +59,12 @@ impl ApprovalNoticeWakePort for CompositeWakeBridge {
             let Some(store) = store.upgrade() else {
                 return WakeSavedStateCheck::Unreadable;
             };
+            if switchboard_session_store::ProviderOperationStore::wait_for_account(&store, &target)
+                .await
+                .is_err()
+            {
+                return WakeSavedStateCheck::Unreadable;
+            }
             let slot = supervisor.registration_slot();
             let registrar = slot.get();
             let saved = if let Some(registrar) = registrar {

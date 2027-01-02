@@ -19,6 +19,75 @@ use crate::claude_edge::response_completion::ClaudeResponseCompletion;
 use crate::db_write_actor::DbWriteActor;
 use crate::db_write_actor::DbWriteCommand;
 
+/// Snapshot versions under the same lock as adoption. A delayed failure must not
+/// release a later manual switch, including a subsequent switch to the same account.
+pub(crate) fn release_rejected_openai_pins(
+    cache: &SharedSessionAccountAffinityCache,
+    store: &codex_router_state::sqlite::AsyncSqliteStateStore,
+    account: &AccountId,
+    observed: u64,
+) -> futures_util::future::BoxFuture<'static, ()> {
+    let Ok(guard) = cache.lock() else {
+        return Box::pin(std::future::ready(()));
+    };
+    let candidates = guard
+        .entries
+        .iter()
+        .filter_map(|(key, entry)| {
+            if key.provider != Provider::Openai
+                || entry.manual.is_none()
+                || entry.account_id.as_ref() != Some(account)
+            {
+                return None;
+            }
+            Some((
+                key.session_id.clone(),
+                PinObservation::new(Some(account.clone()), entry.pin_version),
+            ))
+        })
+        .collect::<Vec<_>>();
+    drop(guard);
+    if candidates.is_empty() {
+        return Box::pin(std::future::ready(()));
+    }
+    let cache = cache.clone();
+    let store = store.clone();
+    Box::pin(async move {
+        for (session, pin) in candidates {
+            let Some(version) = pin.version().checked_add(1) else {
+                continue;
+            };
+            let released = SessionAccountAffinity::with_pin_state(
+                Provider::Openai,
+                &session,
+                None,
+                version,
+                observed,
+            );
+            match store
+                .compare_and_set_session_account_affinity(&pin, &released, 0)
+                .await
+            {
+                Ok(true) => {
+                    if reconcile_pin(
+                        &cache,
+                        Provider::Openai,
+                        &session,
+                        Some(&released),
+                        observed,
+                    )
+                    .is_err()
+                    {
+                        tracing::error!("manual pin cache release failed");
+                    }
+                }
+                Ok(false) => {}
+                Err(_) => tracing::error!("manual pin persistence release failed"),
+            }
+        }
+    })
+}
+
 /// Default idle lifetime shared by provider session pins.
 pub const DEFAULT_SESSION_PIN_IDLE_TTL: Duration = Duration::from_secs(75 * 60);
 const CACHE_PRUNE_INTERVAL_SECONDS: u64 = 60;
@@ -41,10 +110,26 @@ pub(crate) enum SessionAccountAffinityPublicationError {
     Persistence(#[from] StateStoreError),
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ManualPin {
+    pub(crate) picked_at: u64,
+    pub(crate) adopted_at_exhaustion_seq: u64,
+}
+
+impl ManualPin {
+    fn adopt(picked_at: u64) -> Self {
+        Self {
+            picked_at,
+            adopted_at_exhaustion_seq: crate::account_selection::exhaustion_sequence(),
+        }
+    }
+}
+
 #[derive(Debug)]
 struct SessionAccountAffinityEntry {
     account_id: Option<AccountId>,
     pin_version: u64,
+    manual: Option<ManualPin>,
     last_seen_unix_seconds: u64,
     owner_token: Arc<()>,
 }
@@ -165,6 +250,7 @@ impl SessionAffinityActivityHandle {
             &self.account_id,
             self.route_band,
             entry.last_seen_unix_seconds,
+            entry.pin_version,
         );
         Ok(true)
     }
@@ -190,8 +276,9 @@ pub fn lookup_session_account_affinity(
     let Some(entry) = cache_guard.entries.get(&key) else {
         return Ok(None);
     };
-    if now_unix_seconds.saturating_sub(entry.last_seen_unix_seconds)
-        >= cache_guard.idle_ttl.as_secs()
+    if entry.manual.is_none()
+        && now_unix_seconds.saturating_sub(entry.last_seen_unix_seconds)
+            >= cache_guard.idle_ttl.as_secs()
     {
         return Ok(None);
     }
@@ -219,8 +306,10 @@ pub fn reconcile_persisted_session_account_affinity(
         session_id: session_id.to_owned(),
     };
     if let Some(live_entry) = cache_guard.entries.get(&key)
-        && now_unix_seconds.saturating_sub(live_entry.last_seen_unix_seconds)
-            < cache_guard.idle_ttl.as_secs()
+        && persisted.is_none_or(|row| row.pin_version() <= live_entry.pin_version)
+        && (live_entry.manual.is_some()
+            || now_unix_seconds.saturating_sub(live_entry.last_seen_unix_seconds)
+                < cache_guard.idle_ttl.as_secs())
     {
         return Ok(selection_from_entry(
             cache, provider, session_id, route_band, writer, live_entry,
@@ -229,8 +318,9 @@ pub fn reconcile_persisted_session_account_affinity(
     let Some(persisted) = persisted.filter(|persisted| {
         persisted.provider() == provider
             && persisted.session_id() == session_id
-            && now_unix_seconds.saturating_sub(persisted.last_seen_unix_seconds())
-                < cache_guard.idle_ttl.as_secs()
+            && (persisted.manual_pin_set_at_unix_seconds().is_some()
+                || now_unix_seconds.saturating_sub(persisted.last_seen_unix_seconds())
+                    < cache_guard.idle_ttl.as_secs())
     }) else {
         return Ok(None);
     };
@@ -251,6 +341,9 @@ pub fn reconcile_persisted_session_account_affinity(
         SessionAccountAffinityEntry {
             account_id: Some(persisted_account_id.clone()),
             pin_version: persisted.pin_version(),
+            manual: persisted
+                .manual_pin_set_at_unix_seconds()
+                .map(ManualPin::adopt),
             last_seen_unix_seconds: persisted.last_seen_unix_seconds(),
             owner_token: Arc::clone(&owner_token),
         },
@@ -308,10 +401,14 @@ pub fn publish_session_account_affinity(
         .or_insert_with(|| SessionAccountAffinityEntry {
             account_id: Some(account_id.clone()),
             pin_version: 0,
+            manual: None,
             last_seen_unix_seconds: now_unix_seconds,
             owner_token: Arc::new(()),
         });
     if entry.account_id.as_ref() != Some(account_id) {
+        if entry.manual.is_some() {
+            return Err(SessionAccountAffinityCacheUnavailable);
+        }
         entry.account_id = Some(account_id.clone());
         entry.owner_token = Arc::new(());
     }
@@ -323,6 +420,7 @@ pub fn publish_session_account_affinity(
         account_id,
         route_band,
         entry.last_seen_unix_seconds,
+        entry.pin_version,
     );
     selection_from_entry(cache, provider, session_id, route_band, writer, entry)
         .ok_or(SessionAccountAffinityCacheUnavailable)
@@ -414,12 +512,29 @@ fn reconcile_claude_pin_observation(
     persisted: Option<&SessionAccountAffinity>,
     now_unix_seconds: u64,
 ) -> Result<PinObservation, SessionAccountAffinityPublicationError> {
+    reconcile_pin(
+        cache,
+        Provider::Claude,
+        session_id,
+        persisted,
+        now_unix_seconds,
+    )
+    .map(|(pin, _)| pin)
+}
+
+pub(crate) fn reconcile_pin(
+    cache: &SharedSessionAccountAffinityCache,
+    provider: Provider,
+    session_id: &str,
+    persisted: Option<&SessionAccountAffinity>,
+    now_unix_seconds: u64,
+) -> Result<(PinObservation, Option<ManualPin>), SessionAccountAffinityPublicationError> {
     let mut cache_guard = cache
         .lock()
-        .map_err(|_error| SessionAccountAffinityPublicationError::CacheUnavailable)?;
+        .map_err(|_| SessionAccountAffinityPublicationError::CacheUnavailable)?;
     prune_if_due(&mut cache_guard, now_unix_seconds);
     let key = SessionAffinityKey {
-        provider: Provider::Claude,
+        provider,
         session_id: session_id.to_owned(),
     };
     if let Some(persisted) = persisted {
@@ -435,10 +550,19 @@ fn reconcile_claude_pin_observation(
                         && entry.account_id.as_ref() == persisted.account_id()
                 })
                 .map_or_else(|| Arc::new(()), |entry| Arc::clone(&entry.owner_token));
+            let manual = live_entry
+                .filter(|old| old.pin_version == persisted.pin_version())
+                .and_then(|old| old.manual)
+                .or_else(|| {
+                    persisted
+                        .manual_pin_set_at_unix_seconds()
+                        .map(ManualPin::adopt)
+                });
             cache_guard.entries.insert(
                 key.clone(),
                 SessionAccountAffinityEntry {
                     account_id: persisted.account_id().cloned(),
+                    manual,
                     pin_version: persisted.pin_version(),
                     last_seen_unix_seconds: persisted.last_seen_unix_seconds(),
                     owner_token,
@@ -447,13 +571,17 @@ fn reconcile_claude_pin_observation(
         }
     }
     let Some(entry) = cache_guard.entries.get(&key) else {
-        return Ok(PinObservation::new(None, 0));
+        return Ok((PinObservation::new(None, 0), None));
     };
-    let active_account = (now_unix_seconds.saturating_sub(entry.last_seen_unix_seconds)
-        < cache_guard.idle_ttl.as_secs())
+    let active_account = (entry.manual.is_some()
+        || now_unix_seconds.saturating_sub(entry.last_seen_unix_seconds)
+            < cache_guard.idle_ttl.as_secs())
     .then(|| entry.account_id.clone())
     .flatten();
-    Ok(PinObservation::new(active_account, entry.pin_version))
+    Ok((
+        PinObservation::new(active_account, entry.pin_version),
+        entry.manual,
+    ))
 }
 
 /// Publishes a Claude pin only after its final response completion was successful.
@@ -564,7 +692,8 @@ fn prune_if_due(cache: &mut SessionAccountAffinityCache, now_unix_seconds: u64) 
     cache.last_pruned_unix_seconds = Some(now_unix_seconds);
     let idle_ttl_seconds = cache.idle_ttl.as_secs();
     cache.entries.retain(|_, entry| {
-        now_unix_seconds.saturating_sub(entry.last_seen_unix_seconds) < idle_ttl_seconds
+        entry.manual.is_some()
+            || now_unix_seconds.saturating_sub(entry.last_seen_unix_seconds) < idle_ttl_seconds
             || Arc::strong_count(&entry.owner_token) > 1
     });
 }
@@ -576,6 +705,7 @@ fn enqueue_affinity_write(
     account_id: &AccountId,
     route_band: RouteBand,
     last_seen_unix_seconds: u64,
+    pin_version: u64,
 ) {
     let Some(writer) = writer else {
         return;
@@ -586,7 +716,7 @@ fn enqueue_affinity_write(
             provider,
             session_id,
             Some(account_id.clone()),
-            0,
+            pin_version,
             last_seen_unix_seconds,
         ),
     ));

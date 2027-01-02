@@ -30,6 +30,7 @@ impl SessionOwnerTask {
             let clock = Arc::clone(&self.clock);
             tokio::select! {
                 biased;
+                () = self.retirement.cancelled() => return Ok(()),
                 () = shutdown.cancelled() => return Ok(()),
                 () = intake_ended.cancelled() => {
                     self.completions.close();
