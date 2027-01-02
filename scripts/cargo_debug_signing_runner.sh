@@ -75,7 +75,7 @@ unlock_profile() {
 
 # The EXIT trap also runs after a refusal deep inside a sweep. Keep the
 # paths here so the trap still knows which files belong to this launch.
-twin_link=""
+twin_copy=""
 unsigned_snapshot=""
 signed_copy=""
 sweep_listing=""
@@ -97,7 +97,7 @@ remove_unsigned_snapshot() {
 cleanup_signing_files() {
   remove_unsigned_snapshot
   remove_private_copy
-  if [[ -n "$twin_link" ]]; then rm -f -- "$twin_link"; fi
+  if [[ -n "$twin_copy" ]]; then rm -f -- "$twin_copy"; fi
   if [[ -n "$sweep_listing" ]]; then rm -f -- "$sweep_listing"; fi
   if [[ -n "$sweep_verified" ]]; then rm -f -- "$sweep_verified"; fi
 }
@@ -196,6 +196,7 @@ prepare_signed_copy() {
   # cp clones where supported and otherwise copies the bytes. A failure
   # leaves the original in place. Only GitHub Actions may run it unsigned.
   if ! signed_copy="$(mktemp "${executable}.signing.XXXXXX")"; then
+    program_exists "$executable" "$requested" || return 0
     warn_unsigned "${executable}" "could not create a private copy"
     return 0
   fi
@@ -239,14 +240,6 @@ file_identity() {
   fi
 }
 
-file_inode() {
-  if stat --version > /dev/null 2>&1; then
-    stat -L -c '%i' "$1"
-  else
-    stat -L -f '%i' "$1"
-  fi
-}
-
 file_size() {
   if stat --version > /dev/null 2>&1; then
     stat -L -c '%s' "$1"
@@ -278,16 +271,21 @@ collect_bin_twins() {
     candidate_identity="$(file_identity "$candidate" 2>/dev/null)" || continue
     same_bin_contents "$candidate" "$executable" "$exec_size" || continue
     if [[ "$candidate" -ef "$executable" && -z "$unsigned_snapshot" ]]; then
-      unsigned_snapshot="$(mktemp "$executable.signing.XXXXXX")"
-      cp -cp "$executable" "$unsigned_snapshot"
+      if ! unsigned_snapshot="$(mktemp "$executable.signing.XXXXXX" 2>/dev/null)" ||
+         ! cp -cp "$executable" "$unsigned_snapshot" 2>/dev/null; then
+        remove_unsigned_snapshot
+        program_exists "$executable" "$requested" || return 0
+        warn_unsigned "$executable" "could not snapshot the hard-linked build"
+        return 0
+      fi
     fi
     twins+=("$candidate" "$candidate_identity")
   done
 }
 
-relink_bin_twins() {
-  local executable="$1" old_inode="$2" twin
-  shift 2
+sync_bin_twins() {
+  local executable="$1" old_inode="$2" expected_exec_identity="$3" twin
+  shift 3
   local expected_twin_identity current_identity
   while (( $# )); do
     twin="$1"
@@ -301,16 +299,29 @@ relink_bin_twins() {
       cmp -s "$unsigned_snapshot" "$twin" || continue
       expected_twin_identity="$current_identity"
     fi
-    twin_link="$(mktemp "$twin.signing.XXXXXX")"
-    ln -f "$executable" "$twin_link"
-    # Cargo does not take .debug-signing-lock. As for the top-level rename,
-    # a rebuild can still land between this final check and mv.
-    if [[ ! -L "$twin" && "$(file_identity "$twin" 2>/dev/null)" == "$expected_twin_identity" ]]; then
-      mv -f "$twin_link" "$twin"
-    else
-      rm -f -- "$twin_link"
+    # Clone into a private file. A running program must never share an
+    # inode with an executable that Cargo can replace independently.
+    if [[ "$(file_identity "$executable" 2>/dev/null)" != "$expected_exec_identity" ]]; then return 0; fi
+    if ! twin_copy="$(mktemp "$twin.signing.XXXXXX" 2>/dev/null)" ||
+       ! cp -cp "$executable" "$twin_copy" 2>/dev/null; then
+      if [[ -n "$twin_copy" ]]; then rm -f -- "$twin_copy"; twin_copy=""; fi
+      if [[ "$(file_identity "$executable" 2>/dev/null)" != "$expected_exec_identity" ]]; then return 0; fi
+      [[ -f "$twin" ]] || continue
+      warn_unsigned "$twin" "could not clone the signed executable"
+      continue
     fi
-    twin_link=""
+    # Cargo does not take .debug-signing-lock. A rebuild can still land
+    # between the final identity checks and the atomic rename.
+    if [[ "$(file_identity "$executable" 2>/dev/null)" == "$expected_exec_identity" &&
+          ! -L "$twin" && "$(file_identity "$twin" 2>/dev/null)" == "$expected_twin_identity" ]]; then
+      if ! mv -f "$twin_copy" "$twin" 2>/dev/null; then
+        rm -f -- "$twin_copy"
+        if [[ -f "$twin" && -f "$executable" ]]; then warn_unsigned "$twin" "could not install the signed clone"; fi
+      fi
+    else
+      rm -f -- "$twin_copy"
+    fi
+    twin_copy=""
   done
 }
 
@@ -401,14 +412,8 @@ sign_with_debug_identity() {
       return 0
     fi
     if (( ${#twins[@]} )); then
-      relink_bin_twins "$executable" "$old_inode" "${twins[@]}"
+      sync_bin_twins "$executable" "$old_inode" "$identity" "${twins[@]}"
       remove_unsigned_snapshot
-      # Creating links changes ctime. Cache the final identity only.
-      read_program_identity current "$executable" "$requested" || return 0
-      if [[ "${current%%:*}" != "${identity%%:*}" ]]; then continue; fi
-      identity="$current"
-      # A concurrent in-place write could have changed ctime too.
-      if ! has_debug_identity "$executable" "$debug_identifier"; then continue; fi
       read_program_identity current "$executable" "$requested" || return 0
       if [[ "$identity" != "$current" ]]; then continue; fi
     fi

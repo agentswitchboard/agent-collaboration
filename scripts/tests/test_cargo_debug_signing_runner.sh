@@ -99,6 +99,18 @@ cat > "$fake_tools/cp" <<'EOF'
 set -eu
 if [[ -n "${FAKE_COPY_LOG:-}" ]]; then echo "$1" >> "$FAKE_COPY_LOG"; fi
 if [[ -n "${FAKE_COPY_FAIL:-}" ]]; then echo "copy failed" >&2; exit 22; fi
+if [[ "$1" == -cp && "$3" == */deps/*.signing.?????? ]]; then
+  if [[ -n "${SWAP_DURING_CLONE:-}" && -e "$SWAP_DURING_CLONE" ]]; then
+    mv -f "$SWAP_DURING_CLONE" "$2"
+  fi
+  if [[ "${REMOVE_DURING_CLONE:-}" == "$2" ]]; then rm -f "$2"; fi
+  if [[ "${INTERRUPT_TWIN_COPY:-}" == true ]]; then
+    /bin/cp -p "$2" "$3"
+    kill -TERM "$PPID"
+    exit 0
+  fi
+fi
+if [[ "$1" == -cp && "${REMOVE_DURING_SNAPSHOT:-}" == "$2" ]]; then rm -f "$2"; fi
 if [[ "$FIXTURE_SYSTEM" == Linux && "$1" == -cp ]]; then
   shift
   exec /bin/cp -p "$@"
@@ -633,6 +645,24 @@ for step in --verify --force -dv; do
   fi
 done
 
+# A neighbor with a real twin can vanish while taking the unsigned
+# snapshot or while cloning the verified build. Neither cancels the test.
+neighbor_twin="$swap_root/profile/deps/neighbor-0123456789abcdef"
+for stage in snapshot clone; do
+  make_executable "$program"
+  if [[ "$stage" == snapshot ]]; then
+    ln "$program" "$neighbor_twin"
+    output="$(REMOVE_DURING_SNAPSHOT="$program" "$runner" "$requested" 2> "$swap_root/removed.err")"
+  else
+    cp "$program" "$neighbor_twin"
+    output="$(REMOVE_DURING_CLONE="$program" "$runner" "$requested" 2> "$swap_root/removed.err")"
+  fi
+  [[ "$output" == 'ran requested' && ! -s "$swap_root/removed.err" && ! -e "$program" ]]
+  [[ -z "$(find "$swap_root/profile" -name '*.signing.*')" ]]
+  if grep -Fq -- " $program" "$list" || grep -q SIGNED "$neighbor_twin"; then exit 1; fi
+  rm -f "$neighbor_twin"
+done
+
 # 23e. A missing requested test is fatal even in GitHub Actions.
 program="$swap_root/profile/deps/vanishing-test"
 for ci in false true; do
@@ -745,20 +775,9 @@ for signal in TERM INT HUP KILL; do
 done
 exec 6>&- 7>&-
 
-# Interrupt the runner after ln creates the temporary link, before mv.
-cat > "$fake_tools/ln" <<'EOF'
-#!/usr/bin/env bash
-set -eu
-/bin/ln "$@"
-if [[ "${INTERRUPT_TWIN_LINK:-}" == true && "$1" == -f && "$3" == */deps/*.signing.?????? ]]; then
-  kill -TERM "$PPID"
-fi
-EOF
-chmod +x "$fake_tools/ln"
-
 # Cargo can hard-link or copy a binary. A test harness with the same
 # stem and byte count belongs to a separate build.
-for mode in sweep sign-only rebuild rewrite interrupt; do
+for mode in sweep sign-only rebuild rewrite interrupt source-swap; do
   root="$fixture_root/$mode-twins"
   mkdir -p "$root/deps" "$root/examples"
   bin="$root/codex-router"
@@ -784,9 +803,18 @@ for mode in sweep sign-only rebuild rewrite interrupt; do
       grep -qx 'new build' "$twin"
       [[ -z "$(find "$root/deps" -name '*.signing.*')" ]]
       continue ;;
+    source-swap)
+      make_executable "$root/replacement"
+      SWAP_DURING_CLONE="$root/replacement" "$runner" --sign-only "$bin"
+      [[ ! -e "$root/replacement" ]]
+      grep -Fxq "echo ran replacement" "$bin"
+      grep -Fxq "echo ran codex-router" "$clone"
+      cmp -s "$clone" "$twin"
+      [[ -z "$(find "$root" -name '*.signing.*')" ]]
+      continue ;;
     interrupt)
       status=0
-      INTERRUPT_TWIN_LINK=true "$runner" --sign-only "$bin" || status=$?
+      INTERRUPT_TWIN_COPY=true "$runner" --sign-only "$bin" || status=$?
       [[ $status == 143 ]]
       [[ -z "$(find "$root" -name '*.signing.*')" ]]
       continue ;;
@@ -796,7 +824,9 @@ for mode in sweep sign-only rebuild rewrite interrupt; do
       [[ -z "$(find "$root/deps" -name '*.signing.*')" ]]
       continue ;;
   esac
-  [[ "$bin" -ef "$clone" && "$bin" -ef "$twin" && ! "$bin" -ef "$harness" ]]
+  [[ ! "$bin" -ef "$clone" && ! "$bin" -ef "$twin" && ! "$clone" -ef "$twin" ]]
+  cmp -s "$bin" "$clone"
+  cmp -s "$bin" "$twin"
   if grep -q SIGNED "$harness" "$unrelated"; then exit 1; fi
   rm -f "$unrelated"
   grep -Fxq '# SIGNED dev.shravansunder.codex-router.debug' "$twin"
