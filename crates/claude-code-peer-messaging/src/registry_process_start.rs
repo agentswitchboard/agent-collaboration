@@ -26,6 +26,7 @@ pub(super) async fn process_started_at<TReap: Future<Output = ()>>(
 
 fn spawn_process_start(command_path: &Path, process_id: u32) -> Option<tokio::process::Child> {
     let mut command = Command::new(command_path);
+    crate::native_claude_job_reader::strip_rex_env_std(&mut command);
     command
         .env("LC_ALL", "C")
         .env("TZ", "UTC")

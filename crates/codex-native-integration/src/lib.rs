@@ -20,6 +20,7 @@ mod native_session_launch;
 mod native_state_paths;
 mod remote_control_observation;
 mod remote_resume_permission_keys;
+mod rex_env;
 mod router_approvals_reviewer;
 mod router_profile_projection;
 mod router_tool_locations;
@@ -55,6 +56,7 @@ pub use remote_control_observation::RemoteControlObservation;
 pub use remote_resume_permission_keys::{
     REMOTE_RESUME_PERMISSION_KEYS, profile_remote_resume_permission_keys,
 };
+pub use rex_env::{is_rex_env_key, strip_rex_env_std, strip_rex_env_tokio};
 pub use router_approvals_reviewer::{
     ROUTER_APPROVALS_REVIEWER, is_auto_approvals_reviewer, set_router_approvals_reviewer,
 };
