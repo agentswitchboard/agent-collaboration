@@ -457,6 +457,7 @@ impl crate::provider_cache_warm::WarmPromptSubmitter for RejectWarm {
         &self,
         _: SessionRef,
         _: crate::provider_cache_warm::WarmRun,
+        _previous_pings: u32,
         _: InputId,
         _: CancellationToken,
         _: collaboration_runtime::provider_cache_warm::WarmModelFence,
@@ -469,7 +470,10 @@ impl LiveDoorFixture {
     fn attach_warm(&self) -> Arc<crate::provider_cache_warm::ProviderCacheWarm> {
         let warm = crate::provider_cache_warm::ProviderCacheWarm::for_provider(
             collaboration_protocol::ProviderKind::Antigravity,
-            Some(crate::CacheWarmSetting::ANTIGRAVITY_DEFAULT),
+            Some(crate::CacheWarmSetting {
+                enabled: true,
+                ..crate::CacheWarmSetting::ANTIGRAVITY_DEFAULT
+            }),
             self.target.endpoint.clone(),
             self.store.clock.clone(),
             Arc::new(RejectWarm),
@@ -590,4 +594,79 @@ fn replay_separates_active_foreground_from_historical_turns() {
     })
     .settings(hegel::Settings::new().test_cases(64).seed(Some(0xa6779)))
     .run();
+}
+
+#[tokio::test]
+async fn merged_warm_snapshot_uses_completion_usage_before_arming_again() {
+    use crate::provider_cache_warm::{ProviderCacheWarm, WarmPromptSubmitter, WarmRun};
+    use collaboration_runtime::provider_cache_warm::{WarmModelFence, WarmPromptFuture};
+    use provider_session_machines::{
+        session_owner::LastLiveTurn, session_warm_machine::TurnTokenUsage,
+    };
+    use router_clock::ClockNow;
+    use session_event_model::{StopReason, TurnOutcome};
+    struct Submit(tokio::sync::mpsc::UnboundedSender<InputId>);
+    impl WarmPromptSubmitter for Submit {
+        fn submit_warm_prompt(
+            &self,
+            _: SessionRef,
+            _: WarmRun,
+            _: u32,
+            input: InputId,
+            _: CancellationToken,
+            _: WarmModelFence,
+        ) -> WarmPromptFuture<'_> {
+            self.0.send(input).unwrap();
+            Box::pin(async { Ok(()) })
+        }
+    }
+    let clock = Arc::new(router_clock::ManualClock::new(chrono::DateTime::UNIX_EPOCH));
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let ep=serde_json::from_value(serde_json::json!({"serviceId":"019f0000-0000-7000-8000-000000000013","endpointId":"claude-local"})).unwrap();
+    let warm = ProviderCacheWarm::for_provider(
+        collaboration_protocol::ProviderKind::ClaudeCode,
+        Some(crate::CacheWarmSetting::CLAUDE_DEFAULT),
+        ep,
+        clock.clone(),
+        Arc::new(Submit(tx)),
+        Arc::default(),
+    )
+    .unwrap();
+    let mut previous = live_snapshot();
+    let interval = std::time::Duration::from_secs(55 * 60);
+    let mut input = InputId::generate();
+    for cached in [None, Some(90), Some(0)] {
+        let mut current = previous.clone();
+        current.last_live_turn = Some(LastLiveTurn {
+            operation: Uuid::now_v7(),
+            generation: provider_session_machines::SessionGeneration::from_number(1),
+            turn: TurnId(Uuid::now_v7()),
+            input: input.clone(),
+            cancel_requested: false,
+            observed_at_ms: clock.utc_now().timestamp_millis(),
+            outcome: TurnOutcome::Ended {
+                stop_reason: StopReason::EndTurn,
+                local_cause: None,
+            },
+            turn_usage: cached.map(|read| TurnTokenUsage {
+                input_tokens: Some(10),
+                cached_read_tokens: Some(read),
+                ..Default::default()
+            }),
+        });
+        let before = clock.wait_checkpoint();
+        warm.observe("snapshot", 1, &previous, &current);
+        if cached == Some(0) {
+            assert!(clock.wait_registrations_since(before).is_empty());
+        } else {
+            clock
+                .not_due_check_now(clock.monotonic_now().after(interval))
+                .await;
+            clock.advance(interval).unwrap();
+            input = rx.recv().await.unwrap();
+        }
+        previous = current;
+    }
+    warm.shutdown().await;
+    assert!(rx.try_recv().is_err());
 }

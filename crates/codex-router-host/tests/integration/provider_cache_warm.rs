@@ -379,3 +379,29 @@ async fn held_settings_and_unknown_outcome_get_no_warm_prompt() {
     assert_eq!(warm_prompts_to(receipt, &witness), 2);
     assert_eq!(recorded(receipt, "session/cancel"), 0, "no cancel");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn claude_wire_usage_stops_on_miss_or_exhaustion() {
+    for (scenario, count, reason) in [
+        ("warm-miss", 1, "cache_missed"),
+        ("warm-hit", 3, "ping_budget_exhausted"),
+    ] {
+        let host = CacheWarmHost::start(&[scenario]).await;
+        let session = host.create().await;
+        assert_eq!(
+            send_end(&host.prompt(&session, "real work").await),
+            SendEnd::Prompted
+        );
+        for index in 1..=count {
+            host.until_warm_timer_armed().await;
+            host.advance(FIFTY_FIVE_MINUTES);
+            host.until_warm_prompts_to(&session, index).await;
+        }
+        host.wait_for_stop(&session, reason, i64::try_from(count).unwrap())
+            .await;
+        host.advance(FIFTY_FIVE_MINUTES);
+        let stopped = host.shutdown().await;
+        stopped.assert_stopped();
+        assert_eq!(warm_prompts_to(&stopped.receipt, &session), count);
+    }
+}

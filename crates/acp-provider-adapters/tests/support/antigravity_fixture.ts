@@ -249,7 +249,19 @@ async function runAcp(): Promise<void> {
               },
               session,
             );
-            agent.endTurn(req);
+            if (existsSync(marker("warm-usage.json")) && text === "Cache warm: reply ok") {
+              const usage = z
+                .object({
+                  inputTokens: z.int().nonnegative(),
+                  cachedReadTokens: z.int().nonnegative(),
+                  cachedWriteTokens: z.int().nonnegative(),
+                  outputTokens: z.int().nonnegative(),
+                })
+                .parse(JSON.parse(read("warm-usage.json")));
+              agent.respond(req, { stopReason: "end_turn", usage });
+            } else {
+              agent.endTurn(req);
+            }
           }
         }),
       );

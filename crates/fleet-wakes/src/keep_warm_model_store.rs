@@ -30,6 +30,7 @@ pub(crate) struct StoredKeepWarmModelRow {
     pub(crate) enabled: i64,
     pub(crate) every_minutes: Option<i64>,
     pub(crate) for_hours: Option<i64>,
+    pub(crate) max_pings: Option<i64>,
     pub(crate) created_at: String,
     pub(crate) updated_at: String,
 }
@@ -44,6 +45,7 @@ impl StoredKeepWarmModelRow {
             self.enabled,
             self.every_minutes,
             self.for_hours,
+            self.max_pings,
             "keep_warm_model_overrides.every_minutes",
         )?;
         let (created_at, updated_at) = decode_times(&self.created_at, &self.updated_at, TABLE)?;
@@ -74,11 +76,13 @@ pub(crate) struct StoredKeepWarmListedRow {
     pub(crate) scope_kind: String,
     pub(crate) scope_id: String,
     pub(crate) harness_kind: String,
+    #[sqlx(rename = "model_specific!: i64")]
     pub(crate) model_specific: i64,
     pub(crate) model_key: String,
     pub(crate) enabled: i64,
     pub(crate) every_minutes: Option<i64>,
     pub(crate) for_hours: Option<i64>,
+    pub(crate) max_pings: Option<i64>,
     pub(crate) created_at: String,
     pub(crate) updated_at: String,
 }
@@ -94,6 +98,7 @@ impl StoredKeepWarmListedRow {
                 enabled: self.enabled,
                 every_minutes: self.every_minutes,
                 for_hours: self.for_hours,
+                max_pings: self.max_pings,
                 created_at: self.created_at,
                 updated_at: self.updated_at,
             }
@@ -107,6 +112,7 @@ impl StoredKeepWarmListedRow {
                 enabled: self.enabled,
                 every_minutes: self.every_minutes,
                 for_hours: self.for_hours,
+                max_pings: self.max_pings,
                 created_at: self.created_at,
                 updated_at: self.updated_at,
             }
@@ -164,7 +170,7 @@ where
         row: &KeepWarmOverride,
         model: &KeepWarmModelKey,
     ) -> Result<(), StoreFailure> {
-        let (enabled, every_minutes, for_hours) = policy_columns(row.policy);
+        let (enabled, every_minutes, for_hours, max_pings) = policy_columns(row.policy);
         let inserted = change_rows!(
             self.tx,
             "src/queries/insert_keep_warm_model_override.sql",
@@ -176,6 +182,7 @@ where
             enabled,
             every_minutes,
             for_hours,
+            max_pings,
             format_utc_millis(row.created_at),
             format_utc_millis(row.updated_at)
         );
@@ -190,19 +197,22 @@ where
         policy: KeepWarmPolicy,
         updated_at: EngineTime,
     ) -> Result<(), StoreFailure> {
-        let (enabled, every_minutes, for_hours) = policy_columns(policy);
-        let (prior_enabled, prior_every_minutes, prior_for_hours) = policy_columns(prior.policy);
+        let (enabled, every_minutes, for_hours, max_pings) = policy_columns(policy);
+        let (prior_enabled, prior_every_minutes, prior_for_hours, prior_max_pings) =
+            policy_columns(prior.policy);
         let updated = change_rows!(
             self.tx,
             "src/queries/update_keep_warm_model_override.sql",
             enabled,
             every_minutes,
             for_hours,
+            max_pings,
             format_utc_millis(updated_at),
             prior.override_id.as_str().to_owned(),
             prior_enabled,
             prior_every_minutes,
             prior_for_hours,
+            prior_max_pings,
             format_utc_millis(prior.updated_at)
         );
         require_one(updated)

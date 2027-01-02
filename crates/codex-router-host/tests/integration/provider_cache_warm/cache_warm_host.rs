@@ -213,7 +213,15 @@ impl CacheWarmHost {
         arguments.push("cursor-login".into());
         arguments.extend(behaviours.iter().map(|behaviour| (*behaviour).to_owned()));
         let clock = Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH));
-        let (binding, endpoint_id) = if behaviours.contains(&"own-turns") {
+        let (binding, endpoint_id) = if let Some(scenario) = behaviours
+            .iter()
+            .find(|name| matches!(**name, "warm-hit" | "warm-miss"))
+        {
+            (
+                crate::provider_fixture_launch::host_sdk(&receipt, scenario),
+                "claude-local",
+            )
+        } else if behaviours.contains(&"own-turns") {
             (
                 crate::provider_fixture_launch::host_sdk(&receipt, "warm"),
                 "claude-local",
@@ -338,6 +346,26 @@ impl CacheWarmHost {
             .expect("count terminal prompt operations");
             if count >= expected {
                 return;
+            }
+            tokio::task::yield_now().await;
+        }
+    }
+
+    pub(super) async fn wait_for_stop(&self, session: &SessionRef, expected: &str, count: i64) {
+        let mut db = SqliteConnection::connect_with(
+            &SqliteConnectOptions::new()
+                .filename(self.root.path().join("provider-operations.sqlite"))
+                .read_only(true),
+        )
+        .await
+        .expect("open Host receipts");
+        loop {
+            let row: (Option<i64>,Option<String>)=sqlx::query_as("SELECT warm_pings_sent,warm_stopped_reason FROM provider_session_records WHERE target_session_id=?")
+                .bind(String::from(session.session_id.clone())).fetch_one(&mut db).await.expect("read durable ping state");
+            if let Some(reason) = row.1 {
+                assert_eq!(reason, expected);
+                assert_eq!(row.0, Some(count));
+                break;
             }
             tokio::task::yield_now().await;
         }

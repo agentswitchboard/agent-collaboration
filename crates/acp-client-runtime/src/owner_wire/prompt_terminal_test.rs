@@ -59,6 +59,7 @@ fn outcome(receipt: &mut oneshot::Receiver<WorkReply>) -> WireOutcome<PromptComp
 
 fn not_captured(stop_reason: StopReason) -> WireOutcome<PromptCompletion> {
     WireOutcome::Confirmed(PromptCompletion {
+        turn_usage: None,
         stop_reason,
         local_cause: Some(LocalCause::Other("outputNotCaptured".to_owned())),
         response: String::new(),
@@ -167,6 +168,7 @@ fn a_turn_the_reader_read_whole_may_really_have_no_text() {
     assert_eq!(
         outcome(&mut receipt),
         WireOutcome::Confirmed(PromptCompletion {
+            turn_usage: None,
             stop_reason: StopReason::EndTurn,
             local_cause: None,
             response: String::new(),
@@ -323,5 +325,29 @@ fn a_prompt_that_met_a_lost_session_says_when_the_session_went() {
             ),
             "{lost_session:?}"
         );
+    }
+}
+
+#[test]
+fn captured_agy_prompt_results_keep_each_turn_usage_separate() {
+    let capture: serde_json::Value =
+        serde_json::from_str(include_str!("agy_acp_usage_fixture.json")).unwrap();
+    let turns = capture["turns"].as_array().unwrap();
+    assert_eq!(turns.len(), 3);
+    for turn in turns {
+        let (terminal, mut receipt) = terminal(Some(Ok(turn["acpPromptResult"].clone())));
+        terminal.finish(String::new(), None);
+        let WireOutcome::Confirmed(reply) = outcome(&mut receipt) else {
+            panic!("captured prompt did not complete");
+        };
+        let usage = reply.turn_usage.expect("usage on completion");
+        let transcript = &turn["transcriptRow"];
+        assert_eq!(usage.input_tokens, transcript["input_tokens"].as_u64());
+        assert_eq!(
+            usage.cached_read_tokens,
+            transcript["cache_read_tokens"].as_u64()
+        );
+        assert_eq!(usage.cache_write_tokens, Some(0));
+        assert_eq!(usage.output_tokens, transcript["output_tokens"].as_u64());
     }
 }

@@ -42,6 +42,7 @@ pub(super) struct KeepWarmCase {
 enum KeepWarmCommand {
     /// The organization's stamp, which the loan checks.
     Seed,
+    SeedLegacy,
     /// `count` overrides for other machines, none covering the subject.
     SeedUnrelated {
         count: i64,
@@ -100,7 +101,7 @@ impl From<ScopeInput> for KeepWarmScope {
 )]
 enum PolicyInput {
     Disabled,
-    Enabled { every_minutes: u16, for_hours: u16 },
+    Enabled { every_minutes: u16, max_pings: u16 },
 }
 
 #[derive(Deserialize)]
@@ -180,6 +181,52 @@ async fn apply_command(
     let now =
         DateTime::from_timestamp_millis(input.now_ms).ok_or(KeepWarmCaseError::InvalidFixture)?;
     match input.command {
+        KeepWarmCommand::SeedLegacy => {
+            query("INSERT INTO signin_organization_identity (id,organization_statement,created_at,updated_at) VALUES (?,'keep-warm-fixture',0,0)").bind(organization.as_str()).execute(transaction).await?;
+            let workspace = "019ac1c0-0000-7000-8000-000000000002";
+            let machine = "019ac1c0-0000-7000-8000-000000000003";
+            let session = "019ac1c0-0000-7000-8000-000000000004";
+            query("INSERT INTO directory_workspaces(workspace_id,name,state,created_at,updated_at) VALUES (?,'Workspace','active',?,?)").bind(workspace).bind(FIXED_TIME).bind(FIXED_TIME).execute(transaction).await?;
+            query("INSERT INTO actor_identities(actor_id,actor_kind,created_at,updated_at) VALUES (?,'session',?,?)").bind(session).bind(FIXED_TIME).bind(FIXED_TIME).execute(transaction).await?;
+            query("INSERT INTO actor_machine_sessions(central_session_id,launch_machine_id,launch_enrollment_id,launch_agent_session_id,current_machine_id,current_enrollment_id,current_agent_session_id,attachment_generation,workspace_id,agent_program,session_kind,creator_kind,secret_hash,secret_binding_state,session_state,registered_at,created_at,updated_at) VALUES (?1,?2,?3,'agent',?2,?3,'agent',1,?4,'claude','ordinary','operator','hash','confirmed','active',?5,?5,?5)")
+            .bind(session).bind(machine).bind("019ac1c0-0000-7000-8000-000000000005").bind(workspace).bind(FIXED_TIME).execute(transaction).await?;
+            for (id, kind, owner, harness, minutes, hours) in [
+                (
+                    51,
+                    "org",
+                    organization.as_str(),
+                    "antigravity",
+                    23_i64,
+                    1_i64,
+                ),
+                (52, "org", organization.as_str(), "claude", 55, 3),
+                (53, "machine", machine, "cursor", 20, 1),
+                (54, "workspace", workspace, "antigravity", 120, 1),
+                (55, "org", organization.as_str(), "codex", 0, 0),
+                (56, "session", session, "cursor", 0, 0),
+            ] {
+                query("INSERT INTO keep_warm_overrides VALUES (?,?,?,?,?,?,?,?,?)")
+                    .bind(format!("019ac1c0-0000-7000-8000-{id:012x}"))
+                    .bind(kind)
+                    .bind(owner)
+                    .bind(harness)
+                    .bind(i64::from(minutes > 0))
+                    .bind((minutes > 0).then_some(minutes))
+                    .bind((hours > 0).then_some(hours))
+                    .bind(FIXED_TIME)
+                    .bind(FIXED_TIME)
+                    .execute(transaction)
+                    .await?;
+            }
+            query("INSERT INTO keep_warm_model_overrides VALUES ('019ac1c0-0000-7000-8000-000000000039','org',?,'claude','opus',1,25,3,?,?)").bind(organization.as_str()).bind(FIXED_TIME).bind(FIXED_TIME).execute(transaction).await?;
+            query("INSERT INTO keep_warm_session_toggles VALUES (?,0,?,?)")
+                .bind(session)
+                .bind(FIXED_TIME)
+                .bind(FIXED_TIME)
+                .execute(transaction)
+                .await?;
+            return Ok(json!({"seeded":true}));
+        }
         KeepWarmCommand::Seed => {
             query("INSERT INTO signin_organization_identity (id,organization_statement,created_at,updated_at) VALUES (?,'keep-warm-fixture',0,0)")
                 .bind(organization.as_str()).execute(transaction).await?;
@@ -189,7 +236,7 @@ async fn apply_command(
             if !(1..=10_000).contains(&count) {
                 return Err(KeepWarmCaseError::InvalidFixture);
             }
-            query("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<?) INSERT INTO keep_warm_overrides SELECT printf('019f0000-0000-7000-8000-%012x',i),'machine',printf('019f0000-0000-7000-8000-1%011x',i),'claude',0,NULL,NULL,?,? FROM n")
+            query("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<?) INSERT INTO keep_warm_overrides SELECT printf('019f0000-0000-7000-8000-%012x',i),'machine',printf('019f0000-0000-7000-8000-1%011x',i),'claude',0,NULL,NULL,?,?,NULL FROM n")
                 .bind(count).bind(FIXED_TIME).bind(FIXED_TIME).execute(transaction).await?;
             return Ok(json!({ "seeded": count }));
         }
@@ -199,7 +246,7 @@ async fn apply_command(
             override_id,
         } => {
             let scope = KeepWarmScope::from(scope);
-            query("INSERT INTO keep_warm_overrides VALUES (?,?,?,?,1,NULL,NULL,?,?)")
+            query("INSERT INTO keep_warm_overrides VALUES (?,?,?,?,1,NULL,NULL,?,?,NULL)")
                 .bind(override_id)
                 .bind(scope_tag(&scope))
                 .bind(scope_id(&scope))
@@ -233,8 +280,8 @@ async fn apply_command(
                 PolicyInput::Disabled => KeepWarmPolicy::Disabled,
                 PolicyInput::Enabled {
                     every_minutes,
-                    for_hours,
-                } => match KeepWarmCadence::new(every_minutes, for_hours) {
+                    max_pings,
+                } => match KeepWarmCadence::new(every_minutes, max_pings) {
                     Ok(cadence) => KeepWarmPolicy::Enabled(cadence),
                     Err(refusal) => return Ok(json!({ "result": format!("{refusal:?}") })),
                 },
@@ -291,6 +338,7 @@ async fn apply_command(
             }
         },
         KeepWarmCommand::Seed
+        | KeepWarmCommand::SeedLegacy
         | KeepWarmCommand::SeedUnrelated { .. }
         | KeepWarmCommand::StoreEnabledWithoutCadence { .. } => {
             return Err(KeepWarmCaseError::InvalidFixture);
@@ -350,7 +398,7 @@ fn policy_json(policy: KeepWarmPolicy) -> Value {
         KeepWarmPolicy::Enabled(cadence) => json!({
             "kind": "enabled",
             "everyMinutes": cadence.every_minutes(),
-            "forHours": cadence.for_hours(),
+            "maxPings": cadence.max_pings(),
         }),
     }
 }
@@ -379,7 +427,7 @@ fn effective_json(effective: &EffectiveKeepWarm) -> Value {
         KeepWarmSource::SessionToggleOff { inherited } => json!({
             "kind": "sessionToggleOff",
             "inheritedEveryMinutes": inherited.every_minutes(),
-            "inheritedForHours": inherited.for_hours(),
+            "inheritedMaxPings": inherited.max_pings(),
         }),
     };
     json!({ "policy": policy_json(effective.policy), "source": source })

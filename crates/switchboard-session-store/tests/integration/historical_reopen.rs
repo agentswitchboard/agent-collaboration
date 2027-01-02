@@ -197,7 +197,7 @@ async fn keeps_all_applied_migrations_and_typed_records() -> TestResult {
         (existing_file.dev(), existing_file.ino()),
         "the store must open the existing file",
     );
-    assert_eq!(after.len(), before.len() + 12);
+    assert_eq!(after.len(), before.len() + 13);
     let (original_history, added) = after.split_at(before.len());
     assert_eq!(
         added
@@ -217,6 +217,7 @@ async fn keeps_all_applied_migrations_and_typed_records() -> TestResult {
             (20261229000001, true),
             (20261230000001, true),
             (20261230000002, true),
+            (20270101000001, true),
         ]
     );
     assert_eq!(
@@ -315,10 +316,14 @@ async fn remote_reply_upgrade_preserves_filled_december_store() {
             .unwrap()
             .iter()
             .rev()
-            .take(2)
+            .take(3)
             .map(|row| (row.version, row.success))
             .collect::<Vec<_>>(),
-        [(20261230000002, true), (20261230000001, true)]
+        [
+            (20270101000001, true),
+            (20261230000002, true),
+            (20261230000001, true)
+        ]
     );
 }
 
@@ -480,10 +485,14 @@ async fn filled_store_preserves_old_sessions_and_reopens_confirmed_model_and_eff
             .unwrap()
             .iter()
             .rev()
-            .take(2)
+            .take(3)
             .map(|row| (row.version, row.success))
             .collect::<Vec<_>>(),
-        [(20261230000002, true), (20261230000001, true)]
+        [
+            (20270101000001, true),
+            (20261230000002, true),
+            (20261230000001, true)
+        ]
     );
     let mut reopened = ProviderOperationStore::open(&path).await.unwrap();
     assert_eq!(
@@ -493,6 +502,74 @@ async fn filled_store_preserves_old_sessions_and_reopens_confirmed_model_and_eff
     assert_eq!(
         reopened.list_sessions(&target.endpoint).await.unwrap(),
         vec![other, first]
+    );
+    reopened.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn filled_pre_ping_store_restores_idle_anchor_and_budget() {
+    use switchboard_session_store::{WarmProgress, WarmStop};
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("provider-operations.sqlite");
+    let mut db = SqliteConnection::connect_with(
+        &SqliteConnectOptions::new()
+            .filename(&path)
+            .create_if_missing(true)
+            .pragma("auto_vacuum", "INCREMENTAL"),
+    )
+    .await
+    .unwrap();
+    sqlx::migrate::Migrator::with_migrations(
+        sqlx::migrate!("./migrations")
+            .iter()
+            .filter(|m| m.version <= 20261230000002)
+            .cloned()
+            .collect(),
+    )
+    .run(&mut db)
+    .await
+    .unwrap();
+    let service = "019abcde-f001-7a23-8b45-6789abcdef20";
+    let target: SessionRef = serde_json::from_value(
+        json!({"endpoint":{"serviceId":service,"endpointId":"claude-local"},"sessionId":"preserved"}),
+    ).unwrap();
+    sqlx::query(r#"INSERT INTO provider_session_records(target_service_id,target_endpoint_id,target_session_id,working_directory,requested_policy_json,created_by_json,approver_json,updated_at_ms,last_real_turn_ended_at_ms)
+    VALUES(?,'claude-local','preserved','/fixture','{"access":"write-restricted"}','{"humanId":"creator"}','{"humanId":"approver"}',10,100)"#).bind(service).execute(&mut db).await.unwrap();
+    db.close().await.unwrap();
+    let mut store = ProviderOperationStore::open(&path).await.unwrap();
+    let legacy = WarmProgress {
+        last_real_end_ms: 100,
+        last_turn_end_ms: 100,
+        pings_sent: 0,
+        stopped: None,
+    };
+    assert_eq!(store.warm_progress(&target).await.unwrap(), Some(legacy));
+    let input = "019abcde-f001-7a23-8b45-6789abcdef21";
+    store
+        .reserve_warm_ping(&target, input, 600100, 0)
+        .await
+        .unwrap();
+    let finished = WarmProgress {
+        last_turn_end_ms: 603500,
+        pings_sent: 1,
+        stopped: Some(WarmStop::CacheMissed),
+        ..legacy
+    };
+    assert!(
+        store
+            .finish_warm_ping(&target, input, finished)
+            .await
+            .unwrap()
+    );
+    store.close().await.unwrap();
+    let mut reopened = ProviderOperationStore::open(&path).await.unwrap();
+    assert_eq!(
+        reopened.warm_progress(&target).await.unwrap(),
+        Some(finished)
+    );
+    assert_eq!(
+        reopened.last_real_turn_ended_at(&target).await.unwrap(),
+        Some(100)
     );
     reopened.close().await.unwrap();
 }

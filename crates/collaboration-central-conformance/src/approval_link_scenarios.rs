@@ -41,7 +41,13 @@ pub trait ApprovalLinkFixture {
     }
     fn set_wall_seconds(&self, seconds: i64) -> impl Future<Output = Result<()>>;
     fn set_wall_millis(&self, millis: i64) -> impl Future<Output = Result<()>>;
-    fn connect_without_capabilities(&self) -> impl Future<Output = Result<WebSocket>>;
+    fn connect_without_capabilities(&self) -> impl Future<Output = Result<WebSocket>> {
+        self.connect_with_reader(None)
+    }
+    fn connect_with_reader(
+        &self,
+        reader: Option<central_link_protocol::MacVocabulary>,
+    ) -> impl Future<Output = Result<WebSocket>>;
     fn connect(&self) -> impl Future<Output = Result<WebSocket>> {
         async {
             let mut socket = self.connect_without_capabilities().await?;

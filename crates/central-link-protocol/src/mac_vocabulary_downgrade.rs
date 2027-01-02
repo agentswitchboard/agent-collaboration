@@ -6,6 +6,8 @@
 
 #[path = "mac_vocabulary_downgrade_v5.rs"]
 mod below_five;
+#[path = "mac_vocabulary_downgrade/keep_warm.rs"]
+mod below_seven;
 #[path = "mac_vocabulary_downgrade_v4.rs"]
 mod below_still_waiting;
 #[path = "mac_vocabulary_downgrade_v2.rs"]
@@ -51,6 +53,11 @@ fn adapt_data_frame_for_number(frame: &DataFrame, vocabulary: u16) -> Option<Dat
     // number rather than `MacVocabulary::CURRENT` so a bump never downgrades
     // newer Macs. The step below 3 runs before these, in `adapt_for_reader`,
     // because it can refuse a call; it touches none of the frames changed here.
+    if vocabulary < 7
+        && let Some(older) = below_seven::adapt(frame)
+    {
+        return Some(older);
+    }
     if vocabulary < 6
         && let DataFrame::Welcome {
             machine_id,

@@ -211,7 +211,7 @@ fn claude_startup_carries_the_cache_warm_setting_and_cursor_carries_none() {
         Some(codex_router_host::CacheWarmSetting {
             enabled: true,
             every_minutes: 30,
-            for_hours: 2,
+            max_pings: 3,
         })
     );
     let ExternalProviderStartup::Launch(cursor) = &startups[1] else {
@@ -256,9 +256,9 @@ fn an_antigravity_entry_without_executable_starts_agy_acp_under_its_endpoint() {
     assert_eq!(
         antigravity.cache_warm,
         Some(codex_router_host::CacheWarmSetting {
-            enabled: true,
-            every_minutes: 25,
-            for_hours: 3,
+            enabled: false,
+            every_minutes: 23,
+            max_pings: 2,
         }),
         "Antigravity without a setting carries its 25m / 3h default"
     );
@@ -285,7 +285,7 @@ fn cursor_and_antigravity_startups_carry_their_configured_cache_warm() {
         Some(codex_router_host::CacheWarmSetting {
             enabled: true,
             every_minutes: 20,
-            for_hours: 2,
+            max_pings: 5,
         })
     );
     assert_eq!(
@@ -293,7 +293,7 @@ fn cursor_and_antigravity_startups_carry_their_configured_cache_warm() {
         Some(codex_router_host::CacheWarmSetting {
             enabled: false,
             every_minutes: 10,
-            for_hours: 1,
+            max_pings: 5,
         })
     );
 }
@@ -389,7 +389,7 @@ fn claude_without_the_setting_carries_the_default_on_55_and_3_and_cursor_stays_o
         Some(codex_router_host::CacheWarmSetting {
             enabled: true,
             every_minutes: 55,
-            for_hours: 3,
+            max_pings: 3,
         })
     );
     assert_eq!(cursor.cache_warm, None, "Cursor is off unless configured");

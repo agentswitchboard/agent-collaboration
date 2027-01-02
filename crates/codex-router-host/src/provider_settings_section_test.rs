@@ -91,14 +91,14 @@ fn existing_file_without_cache_warm_loads_with_claude_on_at_55_and_3() {
         CacheWarmSetting {
             enabled: true,
             every_minutes: 55,
-            for_hours: 3,
+            max_pings: 3,
         }
     );
     assert_eq!(providers.cursor().cache_warm, None);
 }
 
 #[test]
-fn an_antigravity_entry_without_cache_warm_runs_at_25_and_3() {
+fn an_antigravity_entry_without_cache_warm_defaults_to_disabled() {
     let providers = load_providers_with_antigravity(
         r#"{"enabled":true,"executable":null,"arguments":["acp"]}"#,
     )
@@ -110,9 +110,9 @@ fn an_antigravity_entry_without_cache_warm_runs_at_25_and_3() {
             .expect("opted in")
             .effective_antigravity_cache_warm(),
         CacheWarmSetting {
-            enabled: true,
-            every_minutes: 25,
-            for_hours: 3,
+            enabled: false,
+            every_minutes: 23,
+            max_pings: 2,
         }
     );
 }
@@ -128,7 +128,7 @@ fn explicit_cache_warm_on_the_claude_entry_is_read() {
         CacheWarmSetting {
             enabled: false,
             every_minutes: 30,
-            for_hours: 2,
+            max_pings: 3,
         }
     );
 }
@@ -145,7 +145,7 @@ fn cache_warm_on_the_cursor_entry_is_accepted_as_written() {
         Some(CacheWarmSetting {
             enabled: true,
             every_minutes: 20,
-            for_hours: 2,
+            max_pings: 5,
         })
     );
 }
@@ -246,7 +246,7 @@ fn cache_warm_on_the_antigravity_entry_is_accepted_as_written() {
         Some(CacheWarmSetting {
             enabled: true,
             every_minutes: 25,
-            for_hours: 4,
+            max_pings: 9,
         })
     );
 }
@@ -377,4 +377,39 @@ fn harness_accounts_v2_defaults_are_absent_and_opt_in_is_explicit() {
     });
     assert!(!config.harness_accounts_v2());
     assert!(config.with_harness_accounts_v2(true).harness_accounts_v2());
+}
+
+#[test]
+fn local_ping_budgets_preserve_wide_values_and_exclusive_deadlines() {
+    for (minutes, hours, expected) in [(1500, 51, 2), (1, 1100, 65999), (20, 1, 2), (120, 1, 1)] {
+        let entry = format!(
+            r#"{{"enabled":true,"executable":null,"arguments":[],"cacheWarm":{{"enabled":true,"everyMinutes":{minutes},"forHours":{hours}}}}}"#
+        );
+        let settings = load_providers(&entry, CURSOR_WITHOUT_CACHE_WARM).unwrap();
+        let actual = settings.claude().effective_cache_warm();
+        assert_eq!(actual.max_pings, expected);
+        assert_eq!(actual.every_minutes, minutes);
+        let canonical = serde_json::to_string(settings.claude()).unwrap();
+        assert!(canonical.contains("maxPings"));
+        assert!(!canonical.contains("forHours"));
+        assert_eq!(
+            load_providers(&canonical, CURSOR_WITHOUT_CACHE_WARM).unwrap(),
+            settings
+        );
+    }
+}
+
+#[test]
+fn ambiguous_or_missing_local_budget_is_refused() {
+    for fields in [
+        "",
+        r#","maxPings":0"#,
+        r#","maxPings":1,"forHours":2"#,
+        r#","maxPings":1,"forHours":null"#,
+    ] {
+        let entry = format!(
+            r#"{{"enabled":true,"executable":null,"arguments":[],"cacheWarm":{{"enabled":true,"everyMinutes":20{fields}}}}}"#
+        );
+        assert!(load_providers(&entry, CURSOR_WITHOUT_CACHE_WARM).is_err());
+    }
 }

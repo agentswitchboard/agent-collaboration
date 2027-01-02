@@ -71,12 +71,12 @@ pub(crate) enum KeepWarmSubcommand {
         /// One model the override is specific to (org, workspace or machine scope).
         #[arg(long)]
         model: Option<String>,
-        #[arg(long, conflicts_with_all = ["every_minutes", "for_hours"])]
+        #[arg(long, conflicts_with_all = ["every_minutes", "max_pings"])]
         disabled: bool,
         #[arg(long)]
         every_minutes: Option<u16>,
-        #[arg(long)]
-        for_hours: Option<u16>,
+        #[arg(long, alias = "pings")]
+        max_pings: Option<u16>,
     },
     /// Clear a stored keep-warm override.
     Clear {
@@ -148,25 +148,25 @@ impl KeepWarmSubcommand {
                 model,
                 disabled,
                 every_minutes,
-                for_hours,
+                max_pings,
             } => {
                 let scope = parse_scope_input(scope, scope_id)?;
-                let policy = match (disabled, every_minutes, for_hours) {
+                let policy = match (disabled, every_minutes, max_pings) {
                     (true, None, None) => KeepWarmPolicyInput::Disabled {},
                     (true, _, _) => {
                         return Err(KeepWarmToolRefusal::InvalidArguments {
                             detail:
-                                "--disabled cannot be combined with --every-minutes or --for-hours"
+                                "--disabled cannot be combined with --every-minutes or --max-pings"
                                     .to_owned(),
                         });
                     }
-                    (false, Some(every_minutes), Some(for_hours)) => KeepWarmPolicyInput::Enabled {
+                    (false, Some(every_minutes), Some(max_pings)) => KeepWarmPolicyInput::Enabled {
                         every_minutes,
-                        for_hours,
+                        max_pings,
                     },
                     (false, _, _) => {
                         return Err(KeepWarmToolRefusal::InvalidArguments {
-                            detail: "enabled override requires both --every-minutes and --for-hours (or pass --disabled)"
+                            detail: "enabled override requires both --every-minutes and --max-pings (or pass --disabled)"
                                 .to_owned(),
                         });
                     }

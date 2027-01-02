@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT override_id,scope_kind,scope_id,harness_kind,enabled,every_minutes,for_hours,created_at,updated_at FROM keep_warm_overrides WHERE scope_kind='org' AND scope_id=?1 AND harness_kind=?5\nUNION ALL\nSELECT override_id,scope_kind,scope_id,harness_kind,enabled,every_minutes,for_hours,created_at,updated_at FROM keep_warm_overrides WHERE scope_kind='workspace' AND scope_id=?2 AND harness_kind=?5\nUNION ALL\nSELECT override_id,scope_kind,scope_id,harness_kind,enabled,every_minutes,for_hours,created_at,updated_at FROM keep_warm_overrides WHERE scope_kind='machine' AND scope_id=?3 AND harness_kind=?5\nUNION ALL\nSELECT override_id,scope_kind,scope_id,harness_kind,enabled,every_minutes,for_hours,created_at,updated_at FROM keep_warm_overrides WHERE scope_kind='session' AND scope_id=?4 AND harness_kind=?5\n",
+  "query": "SELECT override_id,scope_kind,scope_id,harness_kind,model_key,enabled,every_minutes,for_hours,max_pings,created_at,updated_at FROM keep_warm_model_overrides WHERE scope_kind=? AND scope_id=? AND harness_kind=? AND model_key=?\n",
   "describe": {
     "columns": [
       {
@@ -9,7 +9,7 @@
         "type_info": "Text",
         "origin": {
           "Table": {
-            "table": "keep_warm_overrides",
+            "table": "keep_warm_model_overrides",
             "name": "override_id"
           }
         }
@@ -20,7 +20,7 @@
         "type_info": "Text",
         "origin": {
           "Table": {
-            "table": "keep_warm_overrides",
+            "table": "keep_warm_model_overrides",
             "name": "scope_kind"
           }
         }
@@ -31,7 +31,7 @@
         "type_info": "Text",
         "origin": {
           "Table": {
-            "table": "keep_warm_overrides",
+            "table": "keep_warm_model_overrides",
             "name": "scope_id"
           }
         }
@@ -42,69 +42,91 @@
         "type_info": "Text",
         "origin": {
           "Table": {
-            "table": "keep_warm_overrides",
+            "table": "keep_warm_model_overrides",
             "name": "harness_kind"
           }
         }
       },
       {
-        "name": "enabled",
+        "name": "model_key",
         "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "keep_warm_model_overrides",
+            "name": "model_key"
+          }
+        }
+      },
+      {
+        "name": "enabled",
+        "ordinal": 5,
         "type_info": "Integer",
         "origin": {
           "Table": {
-            "table": "keep_warm_overrides",
+            "table": "keep_warm_model_overrides",
             "name": "enabled"
           }
         }
       },
       {
         "name": "every_minutes",
-        "ordinal": 5,
+        "ordinal": 6,
         "type_info": "Integer",
         "origin": {
           "Table": {
-            "table": "keep_warm_overrides",
+            "table": "keep_warm_model_overrides",
             "name": "every_minutes"
           }
         }
       },
       {
         "name": "for_hours",
-        "ordinal": 6,
+        "ordinal": 7,
         "type_info": "Integer",
         "origin": {
           "Table": {
-            "table": "keep_warm_overrides",
+            "table": "keep_warm_model_overrides",
             "name": "for_hours"
           }
         }
       },
       {
+        "name": "max_pings",
+        "ordinal": 8,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "keep_warm_model_overrides",
+            "name": "max_pings"
+          }
+        }
+      },
+      {
         "name": "created_at",
-        "ordinal": 7,
+        "ordinal": 9,
         "type_info": "Text",
         "origin": {
           "Table": {
-            "table": "keep_warm_overrides",
+            "table": "keep_warm_model_overrides",
             "name": "created_at"
           }
         }
       },
       {
         "name": "updated_at",
-        "ordinal": 8,
+        "ordinal": 10,
         "type_info": "Text",
         "origin": {
           "Table": {
-            "table": "keep_warm_overrides",
+            "table": "keep_warm_model_overrides",
             "name": "updated_at"
           }
         }
       }
     ],
     "parameters": {
-      "Right": 5
+      "Right": 4
     },
     "nullable": [
       false,
@@ -112,11 +134,13 @@
       false,
       false,
       false,
+      false,
+      true,
       true,
       true,
       false,
       false
     ]
   },
-  "hash": "cb3184656038963ff922c793d9aa233f4b354608bdbe3326df770ad9c669cacb"
+  "hash": "b62bb53fe84591840b0808eb48b0a1529a4d566a303a141baaabd21bc6ce0f1a"
 }

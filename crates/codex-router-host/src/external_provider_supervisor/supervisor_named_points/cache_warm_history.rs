@@ -29,7 +29,7 @@ use collaboration_runtime::provider_cache_warm::{
     WarmPolicyResolveFuture, WarmPolicyResolver, WarmRun, WarmSessionScope,
 };
 use provider_session_machines::{
-    cache_warm_policy::PolicyWarmCadence, session_setting_machine::SettingValueId,
+    session_setting_machine::SettingValueId, session_warm_machine::WarmCadence as PolicyWarmCadence,
 };
 use router_clock::{ClockNow, ManualClock};
 use std::{
@@ -77,7 +77,7 @@ impl WarmPolicyResolver for Policy {
             WarmPolicyLookup::Resolved(ResolvedSessionWarmPolicy {
                 cadence: enabled.then_some(PolicyWarmCadence {
                     every: EVERY,
-                    keep_warm_for: Duration::from_secs(3600 * 4),
+                    max_pings: 4,
                 }),
                 scope: Some(WarmSessionScope {
                     organization_id: "mock-org".into(),

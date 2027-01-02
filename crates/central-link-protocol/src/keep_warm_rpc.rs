@@ -27,8 +27,8 @@ pub const KEEP_WARM_PAGE_MAX: u16 = 100;
 pub const KEEP_WARM_DEFAULT_PAGE_SIZE: u16 = 50;
 /// Allowed cadence range for warming interval (minutes).
 pub const KEEP_WARM_EVERY_MINUTES: std::ops::RangeInclusive<u16> = 1..=1_440;
-/// Allowed cadence range for keep-warm window (hours).
-pub const KEEP_WARM_FOR_HOURS: std::ops::RangeInclusive<u16> = 1..=168;
+/// Allowed number of warm prompts per idle period.
+pub const KEEP_WARM_MAX_PINGS: std::ops::RangeInclusive<u16> = 1..=1000;
 
 /// Scope addressed by a keep-warm override.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, schemars::JsonSchema)]
@@ -80,7 +80,16 @@ impl<'de> Deserialize<'de> for KeepWarmScopeWire {
 )]
 pub enum KeepWarmPolicyWire {
     Disabled {},
-    Enabled { every_minutes: u16, for_hours: u16 },
+    Enabled {
+        every_minutes: u16,
+        max_pings: u16,
+    },
+    #[serde(rename = "enabled")]
+    #[schemars(skip)]
+    LegacyEnabled {
+        every_minutes: u16,
+        for_hours: u16,
+    },
 }
 
 impl KeepWarmPolicyWire {
@@ -88,40 +97,89 @@ impl KeepWarmPolicyWire {
     pub fn cadence_valid(self) -> bool {
         match self {
             Self::Disabled {} => true,
-            Self::Enabled {
+            Self::LegacyEnabled {
                 every_minutes,
                 for_hours,
+            } => KEEP_WARM_EVERY_MINUTES.contains(&every_minutes) && (1..=168).contains(&for_hours),
+            Self::Enabled {
+                every_minutes,
+                max_pings,
             } => {
                 KEEP_WARM_EVERY_MINUTES.contains(&every_minutes)
-                    && KEEP_WARM_FOR_HOURS.contains(&for_hours)
+                    && KEEP_WARM_MAX_PINGS.contains(&max_pings)
             }
         }
     }
 }
 
-impl<'de> Deserialize<'de> for KeepWarmPolicyWire {
-    fn deserialize<Input: Deserializer<'de>>(input: Input) -> Result<Self, Input::Error> {
-        #[derive(Deserialize)]
-        #[serde(
-            tag = "kind",
-            rename_all = "camelCase",
-            rename_all_fields = "camelCase",
-            deny_unknown_fields
-        )]
-        enum NamedPolicy {
-            Disabled {},
-            Enabled { every_minutes: u16, for_hours: u16 },
+fn present_budget<'de, D: Deserializer<'de>>(input: D) -> Result<Option<u16>, D::Error> {
+    u16::deserialize(input).map(Some)
+}
+
+fn legacy_count<E: serde::de::Error>(minutes: u16, hours: u16) -> Result<u16, E> {
+    if !KEEP_WARM_EVERY_MINUTES.contains(&minutes) || !(1..=168).contains(&hours) {
+        return Err(E::custom("invalid legacy keep-warm cadence"));
+    }
+    Ok(((hours * 60 - 1) / minutes).clamp(1, 1000))
+}
+
+fn read_policy<'de, D: Deserializer<'de>>(input: D) -> Result<KeepWarmPolicyWire, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(
+        tag = "kind",
+        rename_all = "camelCase",
+        rename_all_fields = "camelCase",
+        deny_unknown_fields
+    )]
+    enum NamedPolicy {
+        Disabled {},
+        Enabled {
+            every_minutes: u16,
+            #[serde(default, deserialize_with = "present_budget")]
+            max_pings: Option<u16>,
+            #[serde(default, deserialize_with = "present_budget")]
+            for_hours: Option<u16>,
+        },
+    }
+    match crate::link_typed_calls::named_map(input)? {
+        NamedPolicy::Disabled {} => Ok(KeepWarmPolicyWire::Disabled {}),
+        NamedPolicy::Enabled {
+            every_minutes,
+            max_pings: Some(max_pings),
+            for_hours: None,
+        } => Ok(KeepWarmPolicyWire::Enabled {
+            every_minutes,
+            max_pings,
+        }),
+        NamedPolicy::Enabled {
+            every_minutes,
+            max_pings: None,
+            for_hours: Some(for_hours),
+        } => {
+            legacy_count::<D::Error>(every_minutes, for_hours)?;
+            Ok(KeepWarmPolicyWire::LegacyEnabled {
+                every_minutes,
+                for_hours,
+            })
         }
-        Ok(match crate::link_typed_calls::named_map(input)? {
-            NamedPolicy::Disabled {} => Self::Disabled {},
-            NamedPolicy::Enabled {
+        NamedPolicy::Enabled { .. } => Err(serde::de::Error::custom(
+            "expected exactly one of maxPings and forHours",
+        )),
+    }
+}
+
+impl<'de> Deserialize<'de> for KeepWarmPolicyWire {
+    fn deserialize<D: Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
+        match read_policy(input)? {
+            Self::LegacyEnabled {
                 every_minutes,
                 for_hours,
-            } => Self::Enabled {
+            } => Ok(Self::Enabled {
                 every_minutes,
-                for_hours,
-            },
-        })
+                max_pings: legacy_count(every_minutes, for_hours)?,
+            }),
+            policy @ (Self::Disabled {} | Self::Enabled { .. }) => Ok(policy),
+        }
     }
 }
 
@@ -248,6 +306,12 @@ pub enum KeepWarmSourceWire {
     /// it back on restores.
     SessionToggleOff {
         inherited_every_minutes: u16,
+        inherited_max_pings: u16,
+    },
+    #[serde(rename = "sessionToggleOff")]
+    #[schemars(skip)]
+    LegacyToggleOff {
+        inherited_every_minutes: u16,
         inherited_for_hours: u16,
     },
 }
@@ -271,7 +335,10 @@ impl<'de> Deserialize<'de> for KeepWarmSourceWire {
             },
             SessionToggleOff {
                 inherited_every_minutes: u16,
-                inherited_for_hours: u16,
+                #[serde(default, deserialize_with = "present_budget")]
+                inherited_max_pings: Option<u16>,
+                #[serde(default, deserialize_with = "present_budget")]
+                inherited_for_hours: Option<u16>,
             },
         }
         Ok(match crate::link_typed_calls::named_map(input)? {
@@ -287,10 +354,19 @@ impl<'de> Deserialize<'de> for KeepWarmSourceWire {
             },
             NamedSource::SessionToggleOff {
                 inherited_every_minutes,
+                inherited_max_pings,
                 inherited_for_hours,
             } => Self::SessionToggleOff {
                 inherited_every_minutes,
-                inherited_for_hours,
+                inherited_max_pings: match (inherited_max_pings, inherited_for_hours) {
+                    (Some(pings), None) => pings,
+                    (None, Some(hours)) => legacy_count(inherited_every_minutes, hours)?,
+                    _ => {
+                        return Err(serde::de::Error::custom(
+                            "expected exactly one inherited budget",
+                        ));
+                    }
+                },
             },
         })
     }
@@ -424,6 +500,7 @@ impl<'de> Deserialize<'de> for KeepWarmOperation {
                 harness: HarnessKind,
                 #[serde(default)]
                 model: Option<KeepWarmModelWire>,
+                #[serde(deserialize_with = "read_policy")]
                 policy: KeepWarmPolicyWire,
             },
             Clear {

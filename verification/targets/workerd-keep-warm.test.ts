@@ -24,8 +24,8 @@ const scope = {
   session: { kind: "session", id: subject.session },
 } as const;
 const disabled = { kind: "disabled" } as const;
-const enabled = (everyMinutes: number, forHours: number) =>
-  ({ kind: "enabled", everyMinutes, forHours }) as const;
+const enabled = (everyMinutes: number, maxPings: number) =>
+  ({ kind: "enabled", everyMinutes, maxPings }) as const;
 const claudeDefault = enabled(55, 3);
 
 const jsonSchema = z.json();
@@ -47,10 +47,11 @@ async function fetchCase(
   object: string,
   operation: "keep-warm" | "crash",
   body: JsonValue,
+  migrator = "sessions",
 ): Promise<Response> {
   return fetch(`${central.origin}/test-support/storage/${organization}.${object}/${operation}`, {
     method: "POST",
-    headers: { "x-case-migrator": JSON.stringify("sessions") },
+    headers: { "x-case-migrator": JSON.stringify(migrator) },
     body: JSON.stringify(body),
   });
 }
@@ -199,8 +200,8 @@ test("Workerd refuses a corrupt row, another organization, a non-v7 id and an ou
   assert.deepEqual(await reply(object, set(scope.machine, "claude", enabled(0, 8), 0x403)), {
     result: "EveryMinutesOutOfRange",
   });
-  assert.deepEqual(await reply(object, set(scope.machine, "claude", enabled(55, 169), 0x404)), {
-    result: "ForHoursOutOfRange",
+  assert.deepEqual(await reply(object, set(scope.machine, "claude", enabled(55, 1001), 0x404)), {
+    result: "MaxPingsOutOfRange",
   });
 
   await reply(object, {
@@ -216,4 +217,44 @@ test("Workerd refuses a corrupt row, another organization, a non-v7 id and an ou
   assert.equal(response.status, 409, await response.clone().text());
   const { failure } = z.strictObject({ failure: z.string() }).parse(await response.json());
   assert.match(failure, /keep_warm_overrides\.every_minutes/);
+});
+
+test("Workerd upgrades a filled 0044 store and updates the migrated row", async () => {
+  const object = "keep-warm-upgrade";
+  const seeded = await fetchCase(
+    object,
+    "keep-warm",
+    { nowMs: fixtureTime, command: { kind: "seedLegacy" } },
+    "beforeWarmPings",
+  );
+  assert.equal(seeded.status, 200, await seeded.clone().text());
+  assert.deepEqual(responseSchema.parse(await seeded.json()).reply, { seeded: true });
+  const crash = await fetchCase(object, "crash", null, "beforeWarmPings");
+  assert.equal(crash.ok, false);
+  await crash.text();
+  const page = z
+    .object({ overrides: z.array(z.object({ overrideId: z.string(), policy: jsonSchema })) })
+    .parse(await reply(object, { kind: "list", after: null, size: 10 }));
+  assert.deepEqual(Object.fromEntries(page.overrides.map((row) => [row.overrideId, row.policy])), {
+    [id(51)]: enabled(23, 2),
+    [id(52)]: enabled(55, 3),
+    [id(53)]: enabled(20, 2),
+    [id(54)]: enabled(120, 1),
+    [id(55)]: disabled,
+    [id(56)]: disabled,
+    [id(57)]: enabled(25, 7),
+  });
+  assert.deepEqual(await reply(object, resolve("claude")), {
+    policy: disabled,
+    source: { kind: "sessionToggleOff", inheritedEveryMinutes: 55, inheritedMaxPings: 3 },
+  });
+  const updated = await reply(
+    object,
+    set(scope.workspace, "antigravity", enabled(60, 2), 80),
+    fixtureTime + 1000,
+  );
+  assert.deepEqual(z.object({ overrideId: z.string(), policy: jsonSchema }).parse(updated), {
+    overrideId: id(54),
+    policy: enabled(60, 2),
+  });
 });

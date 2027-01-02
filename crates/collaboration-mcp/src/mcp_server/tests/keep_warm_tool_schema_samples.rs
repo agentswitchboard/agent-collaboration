@@ -7,7 +7,7 @@ pub(super) fn valid_keep_warm_outputs() -> [(&'static str, Value); 5] {
         "overrideId": "019a0000-0000-7000-8000-0000000000a1",
         "scope": {"kind": "org", "id": "019a0000-0000-7000-8000-0000000000a2"},
         "harness": "claude",
-        "policy": {"kind": "enabled", "everyMinutes": 45, "forHours": 6},
+        "policy": {"kind": "enabled", "everyMinutes": 45, "maxPings": 6},
         "createdAt": "2026-12-03T12:00:00Z",
         "updatedAt": "2026-12-03T12:00:00Z"
     });
@@ -52,7 +52,7 @@ pub(super) fn valid_keep_warm_outputs() -> [(&'static str, Value); 5] {
                             "sessionId": "019a0000-0000-7000-8000-0000000000a5",
                             "harness": "claude"
                         },
-                        "policy": {"kind": "enabled", "everyMinutes": 55, "forHours": 4},
+                        "policy": {"kind": "enabled", "everyMinutes": 55, "maxPings": 4},
                         "source": {"kind": "compiledDefault"},
                         "sessionToggleEnabled": true
                     }
@@ -79,7 +79,7 @@ pub(super) fn valid_keep_warm_outputs() -> [(&'static str, Value); 5] {
                         "source": {
                             "kind": "sessionToggleOff",
                             "inheritedEveryMinutes": 20,
-                            "inheritedForHours": 2
+                            "inheritedMaxPings": 2
                         },
                         "sessionToggleEnabled": false
                     }

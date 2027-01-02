@@ -205,7 +205,7 @@ async fn managed_policy_recovers_on_pong_after_three_unavailable_answers() {
         },
         policy: KeepWarmPolicyWire::Enabled {
             every_minutes: 55,
-            for_hours: 3,
+            max_pings: 3,
         },
         source: KeepWarmSourceWire::CompiledDefault {},
         session_toggle_enabled: true,

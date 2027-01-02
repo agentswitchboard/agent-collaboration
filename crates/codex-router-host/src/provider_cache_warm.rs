@@ -24,12 +24,13 @@ pub use supervisor_submitter::WarmAccountPinGate;
 use crate::provider_settings_section::CacheWarmSetting;
 use collaboration_protocol::{EndpointRef, ProviderKind};
 use collaboration_runtime::provider_cache_warm::{
-    ANTIGRAVITY_DEFAULT_POLICY_CADENCE, CLAUDE_DEFAULT_POLICY_CADENCE, ProviderCacheWarmRuntime,
-    WarmChangeNotice, WarmChangeScope, WarmHarness,
+    ANTIGRAVITY_DEFAULT, CLAUDE_DEFAULT_POLICY_CADENCE, ProviderCacheWarmRuntime, WarmChangeNotice,
+    WarmChangeScope, WarmHarness,
 };
 use provider_session_machines::{
-    cache_warm_machine::WarmCadence, cache_warm_policy::PolicyWarmCadence,
-    session_owner::ObservedOwnTurn, session_setting_machine::SettingValueId,
+    session_owner::ObservedOwnTurn,
+    session_setting_machine::SettingValueId,
+    session_warm_machine::{WarmCadence, WarmCadence as PolicyWarmCadence},
 };
 use router_clock::RuntimeClock;
 use session_event_model::{SessionEvent, SessionState, StopReason, TurnOutcome};
@@ -81,14 +82,7 @@ fn warm_notice_from_wire(notice: &KeepWarmChangeNotice) -> Option<WarmChangeNoti
 fn standalone_cadence_from_setting(setting: CacheWarmSetting) -> Option<WarmCadence> {
     setting.enabled.then(|| WarmCadence {
         every: Duration::from_secs(u64::from(setting.every_minutes) * 60),
-        keep_warm_for: Duration::from_secs(u64::from(setting.for_hours) * 3600),
-    })
-}
-
-fn policy_cadence_from_setting(setting: CacheWarmSetting) -> Option<PolicyWarmCadence> {
-    setting.enabled.then(|| PolicyWarmCadence {
-        every: Duration::from_secs(u64::from(setting.every_minutes) * 60),
-        keep_warm_for: Duration::from_secs(u64::from(setting.for_hours) * 3600),
+        max_pings: setting.max_pings,
     })
 }
 
@@ -98,9 +92,9 @@ fn managed_fallback(
     setting: Option<CacheWarmSetting>,
 ) -> Option<PolicyWarmCadence> {
     match (setting, harness) {
-        (Some(setting), _) => policy_cadence_from_setting(setting),
+        (Some(setting), _) => standalone_cadence_from_setting(setting),
         (None, WarmHarness::Claude) => Some(CLAUDE_DEFAULT_POLICY_CADENCE),
-        (None, WarmHarness::Antigravity) => Some(ANTIGRAVITY_DEFAULT_POLICY_CADENCE),
+        (None, WarmHarness::Antigravity) => ANTIGRAVITY_DEFAULT,
         (None, WarmHarness::Cursor | WarmHarness::Codex) => None,
     }
 }
@@ -313,14 +307,7 @@ impl crate::session_owner_door::SessionOwnerSnapshotObserver for ProviderCacheWa
                     },
                 );
             }
-            self.runtime.observe_live_event(
-                session,
-                run,
-                &SessionEvent::TurnEnded {
-                    turn_id: last.turn.0.to_string(),
-                    outcome: last.outcome.clone(),
-                },
-            );
+            self.runtime.observe_turn_end(session, run, last.turn_usage);
         }
         if previous.foreground != current.foreground
             && let Some(active) = &current.foreground

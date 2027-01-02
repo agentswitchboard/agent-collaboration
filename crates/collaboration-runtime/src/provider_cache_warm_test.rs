@@ -36,6 +36,7 @@ impl WarmPromptSubmitter for RecordingSubmitter {
         &self,
         target: SessionRef,
         run: WarmRun,
+        _previous_pings: u32,
         input_id: InputId,
         fence: CancellationToken,
         _model: WarmModelFence,
@@ -79,7 +80,7 @@ fn endpoint() -> EndpointRef {
 fn cadence(every_minutes: u64, for_hours: u64) -> PolicyWarmCadence {
     PolicyWarmCadence {
         every: Duration::from_secs(every_minutes * 60),
-        keep_warm_for: Duration::from_secs(for_hours * 3600),
+        max_pings: u32::try_from(((for_hours * 60 - 1) / every_minutes).max(1)).unwrap(),
     }
 }
 
@@ -99,7 +100,7 @@ fn harness_with(refusals: usize) -> Harness {
         WarmHarness::Claude,
         WarmCadence {
             every: MINUTES_55,
-            keep_warm_for: Duration::from_secs(8 * 3600),
+            max_pings: 8,
         },
         endpoint(),
         clock.clone(),

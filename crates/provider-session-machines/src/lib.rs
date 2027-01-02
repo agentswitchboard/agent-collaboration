@@ -6,7 +6,6 @@
 pub mod approval_notice_history;
 pub mod approval_notice_queue;
 pub mod approval_notice_wake;
-pub mod cache_warm_machine;
 pub mod cache_warm_policy;
 pub mod harness_lifecycle;
 pub mod monotonic_instant;
@@ -28,6 +27,7 @@ pub mod session_owner;
 pub mod session_refusal_answers;
 pub mod session_setting_machine;
 pub mod session_turn_machine;
+pub mod session_warm_machine;
 pub mod tool_ownership;
 pub mod unanswered_ask_queue;
 pub mod uncertainty_cell_machine;

@@ -11,7 +11,7 @@ use collaboration_runtime::provider_cache_warm::{
 };
 use futures_util::{StreamExt as _, stream::BoxStream};
 use provider_session_machines::{
-    cache_warm_policy::PolicyWarmCadence, session_setting_machine::SettingValueId,
+    session_setting_machine::SettingValueId, session_warm_machine::WarmCadence as PolicyWarmCadence,
 };
 use switchboard_coordination_ports::{
     keep_warm_tools::{HarnessKind, KeepWarmPolicyWire},
@@ -91,13 +91,13 @@ impl CentralKeepWarmPolicyResolver {
 
 fn cadence_from_wire(policy: KeepWarmPolicyWire) -> Option<PolicyWarmCadence> {
     match policy {
-        KeepWarmPolicyWire::Disabled {} => None,
+        KeepWarmPolicyWire::Disabled {} | KeepWarmPolicyWire::LegacyEnabled { .. } => None,
         KeepWarmPolicyWire::Enabled {
             every_minutes,
-            for_hours,
+            max_pings,
         } => Some(PolicyWarmCadence {
             every: Duration::from_secs(u64::from(every_minutes) * 60),
-            keep_warm_for: Duration::from_secs(u64::from(for_hours) * 3600),
+            max_pings: u32::from(max_pings),
         }),
     }
 }

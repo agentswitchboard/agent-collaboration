@@ -191,6 +191,7 @@ fn t2_revoke_and_take_report_distinct_dispositions() {
         finished.contains(&OwnerEffect::Reply(SessionOwnerReply::PromptCompleted {
             input: prompt,
             completion: PromptCompletion {
+                turn_usage: None,
                 stop_reason: session_event_model::StopReason::EndTurn,
                 local_cause: None,
                 response: String::new(),

@@ -67,12 +67,13 @@ impl SupervisorWarmPromptSubmitter {
 
 impl WarmPromptSubmitter for SupervisorWarmPromptSubmitter {
     fn history(&self) -> Option<&dyn collaboration_runtime::provider_cache_warm::WarmHistory> {
-        Some(self)
+        Some(&self.store)
     }
     fn submit_warm_prompt(
         &self,
         target: SessionRef,
         run: WarmRun,
+        previous_pings: u32,
         input_id: InputId,
         fence: CancellationToken,
         model: WarmModelFence,
@@ -129,15 +130,22 @@ impl WarmPromptSubmitter for SupervisorWarmPromptSubmitter {
             if fence.is_cancelled() {
                 return Err(WarmPromptRefusalReason::FenceCancelled);
             }
-            // A crash after dispatch must leave enough evidence to skip this exact input.
-            tokio::select! {
+            // Once the write starts, await its outcome even when the policy fence closes.
+            let mut locked = tokio::select! {
                 biased;
                 () = fence.cancelled() => return Err(WarmPromptRefusalReason::FenceCancelled),
-                saved = async {
-                    store.lock().await
-                        .record_last_warm_input_id(&request.target, request.input_id.as_str())
-                        .await
-                } => saved.map_err(|error| match error {
+                locked = store.lock() => locked,
+            };
+            let submitted = supervisor.clock().utc_now().timestamp_millis();
+            let reservation = locked
+                .reserve_warm_ping(
+                    &request.target,
+                    request.input_id.as_str(),
+                    submitted,
+                    previous_pings,
+                )
+                .await
+                .map_err(|error| match error {
                     ProviderOperationStoreError::NotFound => WarmPromptRefusalReason::RecordMissing,
                     ProviderOperationStoreError::Database(_)
                     | ProviderOperationStoreError::Migration(_)
@@ -147,20 +155,24 @@ impl WarmPromptSubmitter for SupervisorWarmPromptSubmitter {
                     | ProviderOperationStoreError::InvalidRecord
                     | ProviderOperationStoreError::TransitionConflict
                     | ProviderOperationStoreError::SessionIdCollision
-                    | ProviderOperationStoreError::SettlementPending => WarmPromptRefusalReason::Unknown,
-                })?,
-            }
+                    | ProviderOperationStoreError::SettlementPending => {
+                        WarmPromptRefusalReason::Unknown
+                    }
+                })?;
+            drop(locked);
             if fence.is_cancelled() {
+                refund_unsent(&store, reservation).await;
                 return Err(WarmPromptRefusalReason::FenceCancelled);
             }
             if let Some(notifier) = &self.helper_turn_notifier {
                 notifier.register_quiet_input(quiet_input_id.clone());
             }
-            let endpoint = &request.target.endpoint.endpoint_id;
-            tracing::debug!(event = "keep_warm_hit", ?endpoint, session_id = ?request.target.session_id);
             let result = supervisor
                 .submit_warm_owner_prompt(request, run, fence.clone(), model)
                 .await;
+            if definitively_unsent(result.as_ref().map_err(|failure| failure.effect)) {
+                refund_unsent(&store, reservation).await;
+            }
             match result {
                 Ok(InputAcceptance::Started) => Ok(()),
                 Ok(InputAcceptance::Unknown) => Err(WarmPromptRefusalReason::Unknown),
@@ -184,40 +196,22 @@ impl WarmPromptSubmitter for SupervisorWarmPromptSubmitter {
     }
 }
 
-impl collaboration_runtime::provider_cache_warm::WarmHistory for SupervisorWarmPromptSubmitter {
-    fn last_end<'a>(
-        &'a self,
-        target: &'a SessionRef,
-    ) -> futures_util::future::BoxFuture<'a, Option<i64>> {
-        Box::pin(async move {
-            let store = self.store.upgrade()?;
-            let mut store = store.lock().await;
-            match store.last_real_turn_ended_at(target).await {
-                Ok(value) => value,
-                Err(_) => {
-                    tracing::warn!(session_id=?target.session_id,"cannot read keep-warm history");
-                    None
-                }
-            }
-        })
-    }
-    fn record_end<'a>(
-        &'a self,
-        target: &'a SessionRef,
-        ended_at_ms: i64,
-    ) -> futures_util::future::BoxFuture<'a, ()> {
-        Box::pin(async move {
-            if let Some(store) = self.store.upgrade()
-                && store
-                    .lock()
-                    .await
-                    .record_last_real_turn_ended_at(target, ended_at_ms)
-                    .await
-                    .is_err()
-            {
-                tracing::warn!(session_id=?target.session_id,"cannot save keep-warm history");
-            }
-        })
+fn definitively_unsent(
+    result: Result<&InputAcceptance, collaboration_protocol::ProviderOperationEffect>,
+) -> bool {
+    matches!(
+        result,
+        Ok(InputAcceptance::Unsent { .. })
+            | Err(collaboration_protocol::ProviderOperationEffect::None)
+    )
+}
+
+async fn refund_unsent(
+    store: &Mutex<ProviderOperationStore>,
+    reservation: switchboard_session_store::WarmReservation,
+) {
+    if let Err(error) = store.lock().await.refund_warm_ping(reservation).await {
+        tracing::warn!(%error, "could not refund unsent warm prompt");
     }
 }
 

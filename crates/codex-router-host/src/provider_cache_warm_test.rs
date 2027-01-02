@@ -13,6 +13,7 @@ impl WarmPromptSubmitter for NoopSubmitter {
         &self,
         _target: SessionRef,
         _run: WarmRun,
+        _previous_pings: u32,
         _input_id: InputId,
         _fence: CancellationToken,
         _model: collaboration_runtime::provider_cache_warm::WarmModelFence,
@@ -31,11 +32,11 @@ fn endpoint() -> EndpointRef {
     }
 }
 
-fn on(every_minutes: u32, for_hours: u32) -> CacheWarmSetting {
+fn on(every_minutes: u32, max_pings: u32) -> CacheWarmSetting {
     CacheWarmSetting {
         enabled: true,
         every_minutes,
-        for_hours,
+        max_pings,
     }
 }
 
@@ -81,18 +82,15 @@ async fn standalone_warming_needs_an_enabled_setting_for_any_provider() {
 
 #[test]
 fn managed_fallback_is_the_local_setting_else_centrals_compiled_default() {
-    let cadence = |minutes: u64, hours: u64| PolicyWarmCadence {
+    let cadence = |minutes: u64, max_pings: u32| PolicyWarmCadence {
         every: Duration::from_secs(minutes * 60),
-        keep_warm_for: Duration::from_secs(hours * 3600),
+        max_pings,
     };
     assert_eq!(
         managed_fallback(WarmHarness::Claude, None),
         Some(cadence(55, 3))
     );
-    assert_eq!(
-        managed_fallback(WarmHarness::Antigravity, None),
-        Some(cadence(25, 3))
-    );
+    assert_eq!(managed_fallback(WarmHarness::Antigravity, None), None);
     assert_eq!(managed_fallback(WarmHarness::Cursor, None), None);
     assert_eq!(managed_fallback(WarmHarness::Codex, None), None);
     assert_eq!(

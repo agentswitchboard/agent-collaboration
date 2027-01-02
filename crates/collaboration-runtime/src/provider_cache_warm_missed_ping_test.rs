@@ -6,7 +6,7 @@ use super::{
     RecordingSubmitter, ScriptedPolicyResolver, WarmChangeNotice, WarmChangeScope, WarmHarness,
     cadence, endpoint, fixture_run, managed_harness, mpsc, scope,
 };
-use provider_session_machines::cache_warm_machine::WarmCadence;
+use provider_session_machines::session_warm_machine::WarmCadence;
 use router_clock::ClockNow;
 
 fn standalone_harness(every_minutes: u64, for_hours: u64) -> super::Harness {
@@ -25,7 +25,7 @@ fn standalone_harness(every_minutes: u64, for_hours: u64) -> super::Harness {
         WarmHarness::Antigravity,
         WarmCadence {
             every: Duration::from_secs(every_minutes * 60),
-            keep_warm_for: Duration::from_secs(for_hours * 3600),
+            max_pings: u32::try_from(((for_hours * 60 - 1) / every_minutes).max(1)).unwrap(),
         },
         endpoint(),
         clock.clone(),

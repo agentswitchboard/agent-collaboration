@@ -54,6 +54,7 @@ async fn a_missed_reply_fails_its_own_prompt_and_the_queued_one_still_runs() {
         &mut setup,
         &owner,
         WireOutcome::Confirmed(PromptCompletion {
+            turn_usage: None,
             stop_reason: StopReason::EndTurn,
             local_cause: Some(LocalCause::Other("outputNotCaptured".to_owned())),
             response: String::new(),

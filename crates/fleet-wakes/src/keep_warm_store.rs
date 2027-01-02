@@ -27,6 +27,7 @@ pub(crate) struct StoredKeepWarmRow {
     pub(crate) enabled: i64,
     pub(crate) every_minutes: Option<i64>,
     pub(crate) for_hours: Option<i64>,
+    pub(crate) max_pings: Option<i64>,
     pub(crate) created_at: String,
     pub(crate) updated_at: String,
 }
@@ -38,6 +39,7 @@ impl StoredKeepWarmRow {
             self.enabled,
             self.every_minutes,
             self.for_hours,
+            self.max_pings,
             "keep_warm_overrides.every_minutes",
         )?;
         let (created_at, updated_at) = decode_times(&self.created_at, &self.updated_at, table)?;
@@ -77,16 +79,18 @@ pub(crate) fn decode_policy(
     enabled: i64,
     every_minutes: Option<i64>,
     for_hours: Option<i64>,
+    max_pings: Option<i64>,
     column: &str,
 ) -> Result<KeepWarmPolicy, StoreFailure> {
     let cadence = || corrupt(column);
-    match (enabled, every_minutes, for_hours) {
-        (0, None, None) => Ok(KeepWarmPolicy::Disabled),
-        (1, Some(minutes), Some(hours)) => Ok(KeepWarmPolicy::Enabled(
+    match (enabled, every_minutes, for_hours, max_pings) {
+        (0, None, None, None) => Ok(KeepWarmPolicy::Disabled),
+        (1, Some(minutes), Some(hours), Some(pings)) => Ok(KeepWarmPolicy::Enabled(
             KeepWarmCadence::new(
                 u16::try_from(minutes).map_err(|_| cadence())?,
-                u16::try_from(hours).map_err(|_| cadence())?,
+                u16::try_from(pings).map_err(|_| cadence())?,
             )
+            .and_then(|value| value.with_compat_hours(u16::try_from(hours).unwrap_or(0)))
             .map_err(|_| cadence())?,
         )),
         _ => Err(cadence()),
@@ -151,13 +155,16 @@ pub(crate) fn decode_harness(stored: &str, column: &str) -> Result<HarnessKind, 
 }
 
 /// The stored `enabled`, `every_minutes` and `for_hours` of a policy.
-pub(crate) fn policy_columns(policy: KeepWarmPolicy) -> (i64, Option<i64>, Option<i64>) {
+pub(crate) fn policy_columns(
+    policy: KeepWarmPolicy,
+) -> (i64, Option<i64>, Option<i64>, Option<i64>) {
     match policy {
-        KeepWarmPolicy::Disabled => (0, None, None),
+        KeepWarmPolicy::Disabled => (0, None, None, None),
         KeepWarmPolicy::Enabled(cadence) => (
             1,
             Some(i64::from(cadence.every_minutes())),
-            Some(i64::from(cadence.for_hours())),
+            Some(i64::from(cadence.compat_hours())),
+            Some(i64::from(cadence.max_pings())),
         ),
     }
 }
@@ -242,7 +249,7 @@ where
         if let Some(model) = &row.model {
             return self.insert_model(row, model).await;
         }
-        let (enabled, every_minutes, for_hours) = policy_columns(row.policy);
+        let (enabled, every_minutes, for_hours, max_pings) = policy_columns(row.policy);
         let inserted = change_rows!(
             self.tx,
             "src/queries/insert_keep_warm_override.sql",
@@ -253,6 +260,7 @@ where
             enabled,
             every_minutes,
             for_hours,
+            max_pings,
             format_utc_millis(row.created_at),
             format_utc_millis(row.updated_at)
         );
@@ -271,19 +279,22 @@ where
         if prior.model.is_some() {
             return self.replace_model_policy(prior, policy, updated_at).await;
         }
-        let (enabled, every_minutes, for_hours) = policy_columns(policy);
-        let (prior_enabled, prior_every_minutes, prior_for_hours) = policy_columns(prior.policy);
+        let (enabled, every_minutes, for_hours, max_pings) = policy_columns(policy);
+        let (prior_enabled, prior_every_minutes, prior_for_hours, prior_max_pings) =
+            policy_columns(prior.policy);
         let updated = change_rows!(
             self.tx,
             "src/queries/update_keep_warm_override.sql",
             enabled,
             every_minutes,
             for_hours,
+            max_pings,
             format_utc_millis(updated_at),
             prior.override_id.as_str().to_owned(),
             prior_enabled,
             prior_every_minutes,
             prior_for_hours,
+            prior_max_pings,
             format_utc_millis(prior.updated_at)
         );
         require_one(updated)

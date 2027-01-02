@@ -196,6 +196,7 @@ async fn a_full_inbox_keeps_the_turn_and_delivers_close_without_another_owner_co
         .send(OwnerEvent::Dispatch(DispatchResult::PromptFinished {
             authorization: prompt,
             outcome: WireOutcome::Confirmed(PromptCompletion {
+                turn_usage: None,
                 stop_reason: StopReason::EndTurn,
                 local_cause: None,
                 response: String::new(),

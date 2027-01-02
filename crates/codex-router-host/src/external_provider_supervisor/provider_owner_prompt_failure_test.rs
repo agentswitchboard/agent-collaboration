@@ -138,6 +138,7 @@ async fn retained_prompt_converts_coded_and_local_causes_to_exact_failures() {
     let completed = |local_cause| SessionOwnerReply::PromptCompleted {
         input: test_owner_input(),
         completion: PromptCompletion {
+            turn_usage: None,
             stop_reason: StopReason::EndTurn,
             local_cause,
             response: String::new(),

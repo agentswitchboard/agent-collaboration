@@ -211,6 +211,10 @@ impl PromptReply {
             Some(Ok(reply)) => {
                 decode_prompt_result(&reply).map_or(WireOutcome::Unknown, |stop_reason| {
                     WireOutcome::Confirmed(PromptCompletion {
+                        turn_usage: crate::provider_prompt_result_codec::decode_prompt_usage(
+                            &reply,
+                        )
+                        .map(Box::new),
                         stop_reason,
                         local_cause,
                         response,

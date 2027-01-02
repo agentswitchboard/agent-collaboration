@@ -137,7 +137,9 @@ pub async fn keep_warm_precedence_and_clear_reversion(
     fixture: &impl ApprovalLinkFixture,
 ) -> Result<()> {
     let target = fixture.target()?;
-    let mut socket = fixture.connect_without_capabilities().await?;
+    let mut socket = fixture
+        .connect_with_reader(Some(central_link_protocol::MacVocabulary::CURRENT))
+        .await?;
     let (central_session_id, secret) =
         register_session(&mut socket, &target.organization_id, CLAUDE_AGENT).await?;
     let workspace_id: WorkspaceId = SESSION_WORKSPACE.parse()?;
@@ -164,7 +166,9 @@ pub async fn keep_warm_precedence_and_clear_reversion(
     // Determine the registered session's harness from its compiled default
     // (Codex/Cursor -> Disabled, Claude -> Enabled(55, 3)).
     let registered_harness = match session_default.policy {
-        KeepWarmPolicyWire::Enabled { .. } => HarnessKind::Claude,
+        KeepWarmPolicyWire::Enabled { .. } | KeepWarmPolicyWire::LegacyEnabled { .. } => {
+            HarnessKind::Claude
+        }
         KeepWarmPolicyWire::Disabled {} => HarnessKind::Codex,
     };
 
@@ -182,15 +186,15 @@ pub async fn keep_warm_precedence_and_clear_reversion(
 
     let org_policy = KeepWarmPolicyWire::Enabled {
         every_minutes: 40,
-        for_hours: 6,
+        max_pings: 6,
     };
     let workspace_policy = KeepWarmPolicyWire::Enabled {
         every_minutes: 30,
-        for_hours: 4,
+        max_pings: 4,
     };
     let machine_policy = KeepWarmPolicyWire::Enabled {
         every_minutes: 20,
-        for_hours: 3,
+        max_pings: 3,
     };
     let session_policy = KeepWarmPolicyWire::Disabled {};
 
@@ -319,7 +323,9 @@ pub async fn keep_warm_list_pagination_and_validation(
     fixture: &impl ApprovalLinkFixture,
 ) -> Result<()> {
     let target = fixture.target()?;
-    let mut socket = fixture.connect_without_capabilities().await?;
+    let mut socket = fixture
+        .connect_with_reader(Some(central_link_protocol::MacVocabulary::CURRENT))
+        .await?;
     let (central_session_id, secret) =
         register_session(&mut socket, &target.organization_id, CLAUDE_AGENT).await?;
 
@@ -331,7 +337,7 @@ pub async fn keep_warm_list_pagination_and_validation(
             HarnessKind::Claude,
             KeepWarmPolicyWire::Enabled {
                 every_minutes: 45,
-                for_hours: 6,
+                max_pings: 6,
             },
         ),
         (
@@ -341,7 +347,7 @@ pub async fn keep_warm_list_pagination_and_validation(
             HarnessKind::Cursor,
             KeepWarmPolicyWire::Enabled {
                 every_minutes: 20,
-                for_hours: 2,
+                max_pings: 2,
             },
         ),
         (
@@ -421,19 +427,19 @@ pub async fn keep_warm_list_pagination_and_validation(
     for invalid_policy in [
         KeepWarmPolicyWire::Enabled {
             every_minutes: 0,
-            for_hours: 4,
+            max_pings: 4,
         },
         KeepWarmPolicyWire::Enabled {
             every_minutes: 1_441,
-            for_hours: 4,
+            max_pings: 4,
         },
         KeepWarmPolicyWire::Enabled {
             every_minutes: 30,
-            for_hours: 0,
+            max_pings: 0,
         },
         KeepWarmPolicyWire::Enabled {
             every_minutes: 30,
-            for_hours: 169,
+            max_pings: 1001,
         },
     ] {
         let refused = send_session_op(
@@ -477,7 +483,7 @@ pub async fn keep_warm_list_pagination_and_validation(
             model: None,
             policy: KeepWarmPolicyWire::Enabled {
                 every_minutes: 30,
-                for_hours: 4,
+                max_pings: 4,
             },
         },
     )
@@ -545,7 +551,9 @@ pub async fn keep_warm_cross_organization_scope_is_refused(
 ) -> Result<()> {
     let target = fixture.target()?;
     let foreign_org = OrganizationId::try_from(FOREIGN_ORG.to_owned())?;
-    let mut socket = fixture.connect_without_capabilities().await?;
+    let mut socket = fixture
+        .connect_with_reader(Some(central_link_protocol::MacVocabulary::CURRENT))
+        .await?;
     let (central_session_id, secret) =
         register_session(&mut socket, &target.organization_id, CLAUDE_AGENT).await?;
 

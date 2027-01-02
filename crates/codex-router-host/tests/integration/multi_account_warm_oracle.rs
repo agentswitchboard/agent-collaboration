@@ -7,7 +7,7 @@ use uuid::Uuid;
 
 const CADENCE_MINUTES: u64 = 25;
 const MISSED_FIRE_GRACE_MINUTES: u64 = 2;
-const WINDOW_MINUTES: u64 = 4 * 60;
+const MAX_PINGS: u32 = 4;
 
 struct Session {
     account: Uuid,
@@ -15,7 +15,7 @@ struct Session {
     busy: bool,
     disabled: bool,
     confirmed_model: Option<&'static str>,
-    last_real_end: Option<u64>,
+    pings_sent: u32,
     last_activity_at: Option<u64>,
     armed_deadline: Option<u64>,
 }
@@ -28,15 +28,13 @@ pub(super) struct WarmOracle {
 
 impl WarmOracle {
     /// Recomputes `armed_deadline` for a session at `now`. Returns `true` when an
-    /// otherwise-eligible session inside its keep-warm window dropped a missed ping.
+    /// otherwise-eligible session with remaining budget dropped a missed ping.
     fn reschedule(session: &mut Session, now: u64) -> bool {
         let eligible = session.live
             && !session.busy
             && !session.disabled
             && session.confirmed_model != Some(OPUS)
-            && session
-                .last_real_end
-                .is_some_and(|end| now - end < WINDOW_MINUTES);
+            && session.pings_sent < MAX_PINGS;
         if eligible && let Some(ended_at) = session.last_activity_at {
             // Whole-minute advances mean within SCHEDULE_MISSED_WARM_GRACE (30s) is <= 0m late.
             if now <= ended_at + CADENCE_MINUTES {
@@ -58,7 +56,7 @@ impl WarmOracle {
             busy: false,
             disabled: false,
             confirmed_model: Some(GEMINI),
-            last_real_end: None,
+            pings_sent: 0,
             last_activity_at: None,
             armed_deadline: None,
         });
@@ -70,7 +68,7 @@ impl WarmOracle {
         for session in self.sessions.values_mut().filter(|s| s.account == account) {
             session.live = false;
             session.busy = false;
-            session.last_real_end = None;
+            session.pings_sent = 0;
             session.last_activity_at = None;
             session.armed_deadline = None;
         }
@@ -131,7 +129,7 @@ impl WarmOracle {
         assert!(session.live);
         session.busy = false;
         session.last_activity_at = Some(now);
-        session.last_real_end = Some(now);
+        session.pings_sent = 0;
         Self::reschedule(session, now);
     }
 
@@ -139,7 +137,7 @@ impl WarmOracle {
         self.minutes += u64::from(minutes);
     }
 
-    // A warm reply restarts the cadence, but only a real turn extends the window.
+    // A warm reply restarts the cadence, but only a real turn renews the budget.
     // An armed timer that wakes past `missed_fire_grace` (2m) drops to cold instead of firing.
     pub(super) fn due(&self, busy: Option<&SessionRef>) -> BTreeSet<String> {
         let busy = busy.map(sid);
@@ -151,9 +149,7 @@ impl WarmOracle {
                     && !session.disabled
                     && session.confirmed_model != Some(OPUS)
                     && busy.as_ref() != Some(*id)
-                    && session
-                        .last_real_end
-                        .is_some_and(|end| self.minutes - end < WINDOW_MINUTES)
+                    && session.pings_sent < MAX_PINGS
                     && session.armed_deadline.is_some_and(|deadline| {
                         self.minutes >= deadline
                             && self.minutes - deadline <= MISSED_FIRE_GRACE_MINUTES
@@ -184,10 +180,7 @@ impl WarmOracle {
                     .armed_deadline
                     .is_some_and(|deadline| self.minutes >= deadline)
             {
-                if session
-                    .last_real_end
-                    .is_some_and(|end| self.minutes - end < WINDOW_MINUTES)
-                {
+                if session.pings_sent < MAX_PINGS {
                     reach.mark("missed_ping_dropped");
                 }
                 session.armed_deadline = None;
@@ -197,6 +190,7 @@ impl WarmOracle {
             let session = self.sessions.get_mut(&id).expect("warm recipient");
             assert!(session.live && !session.disabled && session.confirmed_model != Some(OPUS));
             session.last_activity_at = Some(self.minutes);
+            session.pings_sent += 1;
             Self::reschedule(session, self.minutes);
             if advanced {
                 reach.mark("due_session_warmed");

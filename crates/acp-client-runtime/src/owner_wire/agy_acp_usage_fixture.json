@@ -1,0 +1,89 @@
+{
+  "capturedAt": "2027-01-02T00:40:58Z",
+  "source": "live agy acp --process-per-session against loopback mock Gemini HTTP server (3 turns in one session)",
+  "provenSemantics": {
+    "perTurnNotCumulative": true,
+    "inputTokensExclusiveOfCachedReadTokens": true,
+    "matchesTranscriptJsonl": true
+  },
+  "turns": [
+    {
+      "turn": 1,
+      "mockUsageMetadata": {
+        "promptTokenCount": 12000,
+        "cachedContentTokenCount": 11400,
+        "candidatesTokenCount": 50,
+        "totalTokenCount": 12050
+      },
+      "acpPromptResult": {
+        "stopReason": "end_turn",
+        "usage": {
+          "inputTokens": 600,
+          "outputTokens": 50,
+          "cachedReadTokens": 11400,
+          "cachedWriteTokens": 0,
+          "thoughtTokens": 0,
+          "totalTokens": 12050
+        }
+      },
+      "transcriptRow": {
+        "input_tokens": 600,
+        "cache_read_tokens": 11400,
+        "output_tokens": 50
+      },
+      "expectedClassification": "hit"
+    },
+    {
+      "turn": 2,
+      "mockUsageMetadata": {
+        "promptTokenCount": 15000,
+        "cachedContentTokenCount": 0,
+        "candidatesTokenCount": 60,
+        "totalTokenCount": 15060
+      },
+      "acpPromptResult": {
+        "stopReason": "end_turn",
+        "usage": {
+          "inputTokens": 15000,
+          "outputTokens": 60,
+          "cachedReadTokens": 0,
+          "cachedWriteTokens": 0,
+          "thoughtTokens": 0,
+          "totalTokens": 15060
+        }
+      },
+      "transcriptRow": {
+        "input_tokens": 15000,
+        "cache_read_tokens": 0,
+        "output_tokens": 60
+      },
+      "expectedClassification": "miss"
+    },
+    {
+      "turn": 3,
+      "mockUsageMetadata": {
+        "promptTokenCount": 15000,
+        "cachedContentTokenCount": 0,
+        "candidatesTokenCount": 60,
+        "totalTokenCount": 15060
+      },
+      "acpPromptResult": {
+        "stopReason": "end_turn",
+        "usage": {
+          "inputTokens": 15000,
+          "outputTokens": 60,
+          "cachedReadTokens": 0,
+          "cachedWriteTokens": 0,
+          "thoughtTokens": 0,
+          "totalTokens": 15060
+        }
+      },
+      "transcriptRow": {
+        "input_tokens": 15000,
+        "cache_read_tokens": 0,
+        "output_tokens": 60
+      },
+      "expectedClassification": "miss"
+    }
+  ]
+}

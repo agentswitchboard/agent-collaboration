@@ -34,7 +34,7 @@ pub(super) async fn assert_model_override(
             None,
             KeepWarmPolicyWire::Enabled {
                 every_minutes: 4,
-                for_hours: 3,
+                max_pings: 3,
             },
         ),
     ] {

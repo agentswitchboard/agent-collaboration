@@ -24,6 +24,7 @@ async fn stale_warm_submission_completion_cannot_clear_newer_submission_fence() 
             &self,
             _target: SessionRef,
             _run: WarmRun,
+            _previous_pings: u32,
             _input_id: InputId,
             fence: CancellationToken,
             _model: WarmModelFence,
@@ -138,8 +139,8 @@ async fn stale_warm_submission_completion_cannot_clear_newer_submission_fence() 
             "stale attempt #1 completion must not clear attempt #2's fence"
         );
         assert!(matches!(
-            cell.managed.phase(),
-            provider_session_machines::cache_warm_policy::ManagedWarmPhase::Warming { .. }
+            &cell.machine.phase,
+            provider_session_machines::session_warm_machine::SessionWarmState::SubmittingWarm { .. }
         ));
     }
     assert!(

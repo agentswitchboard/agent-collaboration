@@ -177,7 +177,9 @@ async fn keep_warm_client_mcp_link_and_central_store_end_to_end() {
         panic!("expected CompiledDefault effective policy, got {initial_effective:?}");
     };
     let registered_harness = match default_policy {
-        KeepWarmPolicyWire::Enabled { .. } => HarnessKind::Claude,
+        KeepWarmPolicyWire::Enabled { .. } | KeepWarmPolicyWire::LegacyEnabled { .. } => {
+            HarnessKind::Claude
+        }
         KeepWarmPolicyWire::Disabled {} => HarnessKind::Codex,
     };
     assert_eq!(hook_hits.load(Ordering::SeqCst), 0);
@@ -191,7 +193,7 @@ async fn keep_warm_client_mcp_link_and_central_store_end_to_end() {
             harness: registered_harness.clone(),
             policy: KeepWarmPolicyInput::Enabled {
                 every_minutes: 40,
-                for_hours: 6,
+                max_pings: 6,
             },
         })
         .await
@@ -212,7 +214,7 @@ async fn keep_warm_client_mcp_link_and_central_store_end_to_end() {
             harness: registered_harness.clone(),
             policy: KeepWarmPolicyInput::Enabled {
                 every_minutes: 30,
-                for_hours: 4,
+                max_pings: 4,
             },
         })
         .await
@@ -231,7 +233,7 @@ async fn keep_warm_client_mcp_link_and_central_store_end_to_end() {
             harness: registered_harness.clone(),
             policy: KeepWarmPolicyInput::Enabled {
                 every_minutes: 4,
-                for_hours: 3,
+                max_pings: 3,
             },
         })
         .await
@@ -270,7 +272,7 @@ async fn keep_warm_client_mcp_link_and_central_store_end_to_end() {
             harness: HarnessKind::Cursor,
             policy: KeepWarmPolicyInput::Enabled {
                 every_minutes: 15,
-                for_hours: 2,
+                max_pings: 2,
             },
         })
         .await
@@ -379,7 +381,7 @@ async fn keep_warm_client_mcp_link_and_central_store_end_to_end() {
                 subject: _,
                 policy: KeepWarmPolicyWire::Enabled {
                     every_minutes: 4,
-                    for_hours: 3,
+                    max_pings: 3,
                 },
                 source: KeepWarmSourceWire::Override {
                     scope: KeepWarmScopeWire::Machine { .. },
@@ -407,7 +409,7 @@ async fn keep_warm_client_mcp_link_and_central_store_end_to_end() {
     armed.end_real_turn().unwrap();
     let machine_cadence = KeepWarmPolicyWire::Enabled {
         every_minutes: 4,
-        for_hours: 3,
+        max_pings: 3,
     };
     assert_eq!(armed.next_answer().await, Ok(machine_cadence));
     // Settled: the session's Central scope is known and its warm prompt is armed.
@@ -440,7 +442,7 @@ async fn keep_warm_client_mcp_link_and_central_store_end_to_end() {
         paused.source,
         KeepWarmSourceWire::SessionToggleOff {
             inherited_every_minutes: 4,
-            inherited_for_hours: 3,
+            inherited_max_pings: 3,
         }
     );
     let hits_after_off = hook_hits.load(Ordering::SeqCst);

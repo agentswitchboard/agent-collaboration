@@ -81,7 +81,7 @@ impl KeepWarmCoordinationPort for KeepWarmFixture {
                     model: None,
                     policy: KeepWarmPolicyWire::Enabled {
                         every_minutes: 25,
-                        for_hours: 4,
+                        max_pings: 4,
                     },
                     created_at: now,
                     updated_at: now,
@@ -128,7 +128,7 @@ fn effective(
         (
             KeepWarmPolicyWire::Enabled {
                 every_minutes: 25,
-                for_hours: 4,
+                max_pings: 4,
             },
             KeepWarmSourceWire::Override {
                 scope: KeepWarmScopeWire::Org { id: org.clone() },
@@ -141,7 +141,7 @@ fn effective(
             KeepWarmPolicyWire::Disabled {},
             KeepWarmSourceWire::SessionToggleOff {
                 inherited_every_minutes: 25,
-                inherited_for_hours: 4,
+                inherited_max_pings: 4,
             },
         )
     };
@@ -192,7 +192,7 @@ async fn keep_warm_cli_subcommands_require_caller_and_round_trip_through_coordin
             "claude",
             "--every-minutes",
             "25",
-            "--for-hours",
+            "--max-pings",
             "4",
             "--json",
         ],
@@ -213,7 +213,7 @@ async fn keep_warm_cli_subcommands_require_caller_and_round_trip_through_coordin
                 harness: HarnessKind::Claude,
                 policy: KeepWarmPolicyWire::Enabled {
                     every_minutes: 25,
-                    for_hours: 4,
+                    max_pings: 4,
                 },
                 ..
             }
@@ -269,7 +269,7 @@ async fn keep_warm_cli_subcommands_require_caller_and_round_trip_through_coordin
             effective: EffectiveKeepWarmView {
                 policy: KeepWarmPolicyWire::Enabled {
                     every_minutes: 25,
-                    for_hours: 4,
+                    max_pings: 4,
                 },
                 ..
             }
@@ -413,7 +413,7 @@ async fn keep_warm_cli_subcommands_require_caller_and_round_trip_through_coordin
                 effective.source,
                 KeepWarmSourceWire::SessionToggleOff {
                     inherited_every_minutes: 25,
-                    inherited_for_hours: 4,
+                    inherited_max_pings: 4,
                 }
             );
         }

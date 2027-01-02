@@ -530,7 +530,7 @@ fn downgrade_step_below_one_translates_nested_applied_wake_operation_failure() {
 #[test]
 fn stored_schema_diffs_are_covered_by_samples() {
     let ids = SampleIds::fixed();
-    let sample_values: Vec<(&'static str, Value)> = (0..TOTAL_VARIANTS)
+    let mut sample_values: Vec<(&'static str, Value)> = (0..TOTAL_VARIANTS)
         .filter_map(|variant| {
             let (label, frame) = sample_frame_with_ids(&ids, variant);
             let text = encode_text(&frame, FrameDirection::ToRouter).unwrap();
@@ -542,6 +542,39 @@ fn stored_schema_diffs_are_covered_by_samples() {
         })
         .collect();
 
+    for (policy, source, enabled) in [
+        (
+            json!({"kind":"enabled","everyMinutes":55,"maxPings":3}),
+            json!({"kind":"compiledDefault"}),
+            true,
+        ),
+        (
+            json!({"kind":"disabled"}),
+            json!({"kind":"sessionToggleOff","inheritedEveryMinutes":55,"inheritedMaxPings":3}),
+            false,
+        ),
+    ] {
+        let frame = samples::call_reply(
+            &ids.id,
+            "keepWarmCommand",
+            json!(ids.org),
+            json!({"result":{"kind":"answered","answer":{"kind":"effective","effective":{
+                "subject":{"organizationId":ids.org,"workspaceId":ids.other,"machineId":ids.machine,"sessionId":ids.id,"harness":"claude"},
+                "policy":policy,"source":source,"sessionToggleEnabled":enabled
+            }}}}),
+        );
+        let text = encode_text(&frame, FrameDirection::ToRouter).unwrap();
+        let value = serde_json::from_str(&text).unwrap();
+        assert!(load_validator(7).is_valid(&value));
+        for version in 0..7 {
+            let old = encode_central_egress(&frame, EgressReader::Mac(MacVocabulary::new(version)))
+                .unwrap()
+                .into_parts()
+                .0;
+            assert!(load_validator(version).is_valid(&serde_json::from_str(&old).unwrap()));
+        }
+        sample_values.push(("reply:keepWarmCommand", value));
+    }
     for number in 1..=MacVocabulary::CURRENT.number() {
         let prev = load_schema(number - 1);
         let curr = load_schema(number);

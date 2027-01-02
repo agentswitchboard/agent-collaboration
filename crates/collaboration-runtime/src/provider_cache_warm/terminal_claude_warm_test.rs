@@ -2,7 +2,7 @@ use super::{
     Arc, BoxFuture, Duration, PolicyWarmCadence, TerminalClaudePeerPort,
     TerminalClaudeWarmCoordinator, TerminalKeepWarmPolicyPort, TerminalPeerSnapshot,
     TerminalPeerStatus, TerminalWarmPolicyLookup, TerminalWarmWriteOutcome,
-    WARM_IN_FLIGHT_SETTLE_GRACE, WARM_PROMPT_TEXT, WINDOW,
+    WARM_IN_FLIGHT_SETTLE_GRACE, WARM_PROMPT_TEXT,
 };
 use router_clock::ManualClock;
 use std::sync::{
@@ -11,6 +11,7 @@ use std::sync::{
 };
 
 const SESSION: &str = "019f0000-0000-7000-8000-000000000001";
+const WINDOW: Duration = Duration::from_secs(3 * 3600);
 const EVERY: Duration = Duration::from_secs(240);
 const SECOND: Duration = Duration::from_secs(1);
 
@@ -60,7 +61,7 @@ impl TerminalKeepWarmPolicyPort for Terminal {
         self.reads.fetch_add(1, Ordering::SeqCst);
         let cadence = PolicyWarmCadence {
             every: EVERY,
-            keep_warm_for: WINDOW * 2,
+            max_pings: 44,
         };
         Box::pin(std::future::ready(
             if self.unavailable.load(Ordering::SeqCst) {

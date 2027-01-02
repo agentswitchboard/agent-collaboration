@@ -1,0 +1,62 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT last_real_turn_ended_at_ms, warm_last_turn_ended_at_ms, warm_pings_sent, warm_stopped_reason\nFROM provider_session_records\nWHERE target_service_id = ?1 AND target_endpoint_id = ?2 AND target_session_id = ?3\n  AND desired_state = 'open' AND (registration_phase IS NULL OR registration_phase = 'registered')\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "last_real_turn_ended_at_ms",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "provider_session_records",
+            "name": "last_real_turn_ended_at_ms"
+          }
+        }
+      },
+      {
+        "name": "warm_last_turn_ended_at_ms",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "provider_session_records",
+            "name": "warm_last_turn_ended_at_ms"
+          }
+        }
+      },
+      {
+        "name": "warm_pings_sent",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "provider_session_records",
+            "name": "warm_pings_sent"
+          }
+        }
+      },
+      {
+        "name": "warm_stopped_reason",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "provider_session_records",
+            "name": "warm_stopped_reason"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      true,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "8daba0f2b20dc227cb66382513389cf52c6117a775d0d8402e98c01d059309e0"
+}

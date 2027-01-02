@@ -233,7 +233,10 @@ impl StorageCaseObject {
                     &statement_store::read(&self.connection, read.statement().into()).await,
                 )
             }
-            "sessions" | "keep-warm" if migrator == CaseMigrator::Sessions => {
+            "sessions" | "keep-warm"
+                if migrator == CaseMigrator::Sessions
+                    || (operation == "keep-warm" && migrator == CaseMigrator::BeforeWarmPings) =>
+            {
                 let Some(name) = request.headers().get("x-case-object")? else {
                     return Response::error("missing organization object", 400);
                 };

@@ -284,6 +284,7 @@ async fn submit_warm(
                 owner: snapshot.owner,
                 generation,
             },
+            0,
             input,
             CancellationToken::new(),
             WarmModelFence::AnyModel,

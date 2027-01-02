@@ -58,7 +58,7 @@ fn operations_round_trip_and_an_absent_model_is_omitted() {
             model: Some(gpt()),
             policy: KeepWarmPolicyWire::Enabled {
                 every_minutes: 20,
-                for_hours: 2,
+                max_pings: 2,
             },
         },
         KeepWarmOperation::Clear {
@@ -208,11 +208,11 @@ fn an_effective_model_source_must_match_the_asked_model() {
 fn a_toggle_reply_is_capped_and_reports_the_inherited_cadence_only_when_off() {
     let paused = KeepWarmSourceWire::SessionToggleOff {
         inherited_every_minutes: 55,
-        inherited_for_hours: 4,
+        inherited_max_pings: 4,
     };
     let warm = KeepWarmPolicyWire::Enabled {
         every_minutes: 55,
-        for_hours: 4,
+        max_pings: 4,
     };
     let off = toggle_request(false);
     let on = toggle_request(true);
@@ -254,7 +254,7 @@ fn a_toggle_reply_is_capped_and_reports_the_inherited_cadence_only_when_off() {
             KeepWarmPolicyWire::Disabled {},
             KeepWarmSourceWire::SessionToggleOff {
                 inherited_every_minutes: 0,
-                inherited_for_hours: 4,
+                inherited_max_pings: 4,
             }
         )
     ));
@@ -280,7 +280,7 @@ fn a_toggle_naming_a_model_is_answered_for_that_model_only() {
             },
             policy: KeepWarmPolicyWire::Enabled {
                 every_minutes: 20,
-                for_hours: 2,
+                max_pings: 2,
             },
             source: KeepWarmSourceWire::Override {
                 scope: KeepWarmScopeWire::Machine {

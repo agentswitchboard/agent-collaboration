@@ -1,0 +1,153 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT override_id,scope_kind,scope_id,harness_kind,model_specific AS \"model_specific!: i64\",model_key,enabled,every_minutes,for_hours,max_pings,created_at,updated_at FROM (\nSELECT * FROM (SELECT override_id,scope_kind,scope_id,harness_kind,0 AS model_specific,'' AS model_key,enabled,every_minutes,for_hours,max_pings,created_at,updated_at FROM keep_warm_overrides\nWHERE (scope_kind,scope_id,harness_kind)>(COALESCE(?1,''),COALESCE(?2,''),COALESCE(?3,''))\nORDER BY scope_kind,scope_id,harness_kind LIMIT ?5)\nUNION ALL\nSELECT * FROM (SELECT override_id,scope_kind,scope_id,harness_kind,1 AS model_specific,model_key,enabled,every_minutes,for_hours,max_pings,created_at,updated_at FROM keep_warm_model_overrides\nWHERE (scope_kind,scope_id,harness_kind,model_key)>(COALESCE(?1,''),COALESCE(?2,''),COALESCE(?3,''),COALESCE(?4,''))\nORDER BY scope_kind,scope_id,harness_kind,model_key LIMIT ?5)\n) ORDER BY scope_kind,scope_id,harness_kind,model_key LIMIT ?5\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "override_id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "keep_warm_model_overrides",
+            "name": "override_id"
+          }
+        }
+      },
+      {
+        "name": "scope_kind",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "keep_warm_model_overrides",
+            "name": "scope_kind"
+          }
+        }
+      },
+      {
+        "name": "scope_id",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "keep_warm_model_overrides",
+            "name": "scope_id"
+          }
+        }
+      },
+      {
+        "name": "harness_kind",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "keep_warm_model_overrides",
+            "name": "harness_kind"
+          }
+        }
+      },
+      {
+        "name": "model_specific!: i64",
+        "ordinal": 4,
+        "type_info": "Null",
+        "origin": "Expression"
+      },
+      {
+        "name": "model_key",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "keep_warm_model_overrides",
+            "name": "model_key"
+          }
+        }
+      },
+      {
+        "name": "enabled",
+        "ordinal": 6,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "keep_warm_model_overrides",
+            "name": "enabled"
+          }
+        }
+      },
+      {
+        "name": "every_minutes",
+        "ordinal": 7,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "keep_warm_model_overrides",
+            "name": "every_minutes"
+          }
+        }
+      },
+      {
+        "name": "for_hours",
+        "ordinal": 8,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "keep_warm_model_overrides",
+            "name": "for_hours"
+          }
+        }
+      },
+      {
+        "name": "max_pings",
+        "ordinal": 9,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "keep_warm_model_overrides",
+            "name": "max_pings"
+          }
+        }
+      },
+      {
+        "name": "created_at",
+        "ordinal": 10,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "keep_warm_model_overrides",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "updated_at",
+        "ordinal": 11,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "keep_warm_model_overrides",
+            "name": "updated_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      null,
+      false,
+      false,
+      true,
+      true,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "d71b6d0e1186b1611a1c6929c40a3e19ccc7f28778d64f14261d7956056ea66a"
+}

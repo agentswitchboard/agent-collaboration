@@ -321,6 +321,7 @@ impl Line {
                     self.deliver(OwnerEvent::Dispatch(DispatchResult::PromptFinished {
                         authorization,
                         outcome: WireOutcome::Confirmed(PromptCompletion {
+                            turn_usage: None,
                             stop_reason: session_event_model::StopReason::EndTurn,
                             local_cause: None,
                             response: String::new(),

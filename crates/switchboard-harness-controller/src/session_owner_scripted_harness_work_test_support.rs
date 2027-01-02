@@ -339,6 +339,7 @@ pub(super) fn finish_prompt_as(
 
 fn prompt_completion() -> PromptCompletion {
     PromptCompletion {
+        turn_usage: None,
         stop_reason: StopReason::EndTurn,
         local_cause: None,
         response: "scripted answer".into(),

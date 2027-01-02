@@ -116,6 +116,7 @@ fn turn_finished(authorization: DispatchAuthorization, stop_reason: StopReason) 
     WorkReply::Dispatch(DispatchResult::PromptFinished {
         authorization,
         outcome: WireOutcome::Confirmed(PromptCompletion {
+            turn_usage: None,
             stop_reason,
             local_cause: Some(LocalCause::Other("outputNotCaptured".to_owned())),
             response: String::new(),

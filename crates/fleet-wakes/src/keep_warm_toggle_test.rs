@@ -158,18 +158,22 @@ fn owner_disable_caps_the_toggle(case: &hegel::TestCase, reach: &mut ReachTracke
 
 #[test]
 fn a_disabled_compiled_default_stays_off_whatever_the_toggle() {
-    for harness in [HarnessKind::Cursor, HarnessKind::Codex] {
+    for harness in [
+        HarnessKind::Cursor,
+        HarnessKind::Codex,
+        HarnessKind::Antigravity,
+    ] {
         for toggle in [true, false] {
             let resolved = resolve_keep_warm(&subject(harness.clone()), &[], toggle).unwrap();
             assert_eq!(resolved.policy, KeepWarmPolicy::Disabled);
             assert_eq!(resolved.source, KeepWarmSource::CompiledDefault);
         }
     }
-    let paused = resolve_keep_warm(&subject(HarnessKind::Antigravity), &[], false).unwrap();
+    let paused = resolve_keep_warm(&subject(HarnessKind::Claude), &[], false).unwrap();
     assert_eq!(
         paused.source,
         KeepWarmSource::SessionToggleOff {
-            inherited: KeepWarmCadence::new(25, 3).unwrap()
+            inherited: KeepWarmCadence::new(55, 3).unwrap()
         }
     );
 }

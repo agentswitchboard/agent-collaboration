@@ -7,7 +7,7 @@ use std::{future::Future, pin::Pin};
 
 pub use central_link_protocol::keep_warm_rpc::{
     CentralSessionId, EffectiveKeepWarmView, HarnessKind, KEEP_WARM_DEFAULT_PAGE_SIZE,
-    KEEP_WARM_EVERY_MINUTES, KEEP_WARM_FOR_HOURS, KEEP_WARM_PAGE_MAX, KeepWarmAnswer,
+    KEEP_WARM_EVERY_MINUTES, KEEP_WARM_MAX_PINGS, KEEP_WARM_PAGE_MAX, KeepWarmAnswer,
     KeepWarmCallRequest, KeepWarmModelWire, KeepWarmOperation, KeepWarmOverrideKeyWire,
     KeepWarmOverrideView, KeepWarmPolicyWire, KeepWarmRefusalCode, KeepWarmScopeWire,
     KeepWarmSourceWire, KeepWarmSubjectView, MachineId, OrganizationId, Timestamp, WorkspaceId,
@@ -51,7 +51,7 @@ pub const KEEP_WARM_CLI_HELP: &str = "\
 Manage Central prompt-cache keep-warm overrides and this session's own keep-warm
 
 Usage:
-  agent-collaboration keep-warm set --scope <org|workspace|machine|session> [--scope-id <ID>] --harness <claude|codex|cursor|antigravity> [--model <MODEL>] (--every-minutes <1..1440> --for-hours <1..168> | --disabled) [--json]
+  agent-collaboration keep-warm set --scope <org|workspace|machine|session> [--scope-id <ID>] --harness <claude|codex|cursor|antigravity> [--model <MODEL>] (--every-minutes <1..1440> --max-pings <1..1000> | --disabled) [--json]
   agent-collaboration keep-warm clear --scope <org|workspace|machine|session> [--scope-id <ID>] --harness <claude|codex|cursor|antigravity> [--model <MODEL>] [--json]
   agent-collaboration keep-warm list [--limit <1..100>] [--after-scope <SCOPE> --after-scope-id <ID> --after-harness <HARNESS> [--after-model <MODEL>]] [--json]
   agent-collaboration keep-warm effective --session-id <CENTRAL_SESSION_ID> [--model <MODEL>] [--json]
@@ -106,8 +106,8 @@ pub enum KeepWarmPolicyInput {
     Enabled {
         #[schemars(range(min = 1, max = 1440))]
         every_minutes: u16,
-        #[schemars(range(min = 1, max = 168))]
-        for_hours: u16,
+        #[schemars(range(min = 1, max = 1000))]
+        max_pings: u16,
     },
 }
 
@@ -256,15 +256,15 @@ impl KeepWarmSetArguments {
             KeepWarmPolicyInput::Disabled {} => KeepWarmPolicyWire::Disabled {},
             KeepWarmPolicyInput::Enabled {
                 every_minutes,
-                for_hours,
+                max_pings,
             } => {
                 let wire = KeepWarmPolicyWire::Enabled {
                     every_minutes,
-                    for_hours,
+                    max_pings,
                 };
                 if !wire.cadence_valid() {
                     return Err(KeepWarmToolRefusal::InvalidArguments {
-                        detail: "everyMinutes must be 1..=1440 and forHours must be 1..=168"
+                        detail: "everyMinutes must be 1..=1440 and maxPings must be 1..=1000"
                             .to_owned(),
                     });
                 }

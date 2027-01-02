@@ -723,6 +723,11 @@ impl OwnerTransition {
         self.retire_turn_tools(input.generation, input.turn);
         if let Some(observed) = observed {
             self.next.ports.last_live_turn = Some(LastLiveTurn {
+                turn_usage: self
+                    .completing_prompt
+                    .as_ref()
+                    .filter(|(id, _)| id == &input.input)
+                    .and_then(|(_, result)| result.as_ref().ok()?.turn_usage.as_deref().copied()),
                 operation: input.operation,
                 generation: input.generation,
                 turn: input.turn,

@@ -34,7 +34,7 @@ mod wake_timer;
 pub use due_queries::due_wakes;
 pub use finish::{WakeFinish, wake_finish_store};
 pub use keep_warm::{
-    EffectiveKeepWarm, KEEP_WARM_EVERY_MINUTES, KEEP_WARM_FOR_HOURS, KeepWarmCadence,
+    EffectiveKeepWarm, KEEP_WARM_EVERY_MINUTES, KEEP_WARM_MAX_PINGS, KeepWarmCadence,
     KeepWarmCadenceRefusal, KeepWarmConflict, KeepWarmIdRefusal, KeepWarmOverride,
     KeepWarmOverrideId, KeepWarmPolicy, KeepWarmScope, KeepWarmScopeKind, KeepWarmSessionToggle,
     KeepWarmSource, KeepWarmSubject, compiled_keep_warm_default, resolve_keep_warm,

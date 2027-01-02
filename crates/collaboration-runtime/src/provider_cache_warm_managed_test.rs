@@ -591,20 +591,20 @@ mod missed_ping_tests;
 #[tokio::test]
 async fn restored_policy_counts_the_two_hours_before_clock_origin() {
     use router_clock::ClockNow;
-    let window = Duration::from_secs(3 * 3600);
+
     for (age, every, delay, expected) in [
         // 2h before origin + 3599s = 10799s < 3h window: on-time cadence fires 1.
         (7200, Duration::from_secs(10_799), 3599, 1),
-        // 2h before origin + 3600s = 10800s == 3h window: expired window fires 0.
-        (7200, Duration::from_secs(10_800), 3600, 0),
+        // 2h before origin + 3600s reaches the deadline even after three hours.
+        (7200, Duration::from_secs(10_800), 3600, 1),
         // 2h before origin on 55m cadence: target_fire was missed 65m ago -> fires 0.
         (7200, Duration::from_secs(55 * 60), 3599, 0),
-        // Beyond the 3h HISTORY_WINDOW -> ignored, fires 0.
+        // Outside schedule grace even without a history cutoff.
         (10_801, Duration::from_secs(55 * 60), 0, 0),
     ] {
         let resolver = ScriptedPolicyResolver::new(Some(Some(PolicyWarmCadence {
             every,
-            keep_warm_for: window,
+            max_pings: 3,
         })));
         let harness = managed_harness(WarmHarness::Claude, None, resolver);
         let id = "restored";
@@ -693,7 +693,7 @@ async fn policy_push_disables_an_armed_antigravity_fallback() {
     let resolver = ScriptedPolicyResolver::new(None);
     let mut harness = managed_harness(
         WarmHarness::Antigravity,
-        Some(crate::provider_cache_warm::ANTIGRAVITY_DEFAULT_POLICY_CADENCE),
+        Some(cadence(25, 3)),
         resolver.clone(),
     );
     harness.real_turn("session-ag", "first");
